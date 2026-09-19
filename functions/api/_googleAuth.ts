@@ -1,3 +1,5 @@
+import firebaseAppletConfig from '../../firebase-applet-config.json';
+import { isAdminEmail } from '../../shared/adminEmails';
 // Assina uma credencial de servidor do Google (JWT) e troca por um token
 // de acesso — usado tanto para mandar notificação push (Firebase Cloud
 // Messaging) quanto para gravar direto no Firestore a partir de uma
@@ -74,6 +76,18 @@ export async function getGoogleAccessToken(env: GoogleServiceAccountEnv, scope: 
   return data.access_token;
 }
 
+// O id do documento vem, em alguns endpoints, de parâmetros da URL
+// (ex: /api/quotes?product=...&state=...). Sem esta checagem, um id como
+// "x/../../subscriptions/UID?" montava um caminho para OUTRA coleção, e a
+// gravação era feita com a credencial de servidor (que ignora as regras
+// do Firestore). Agora ids com barra, "..", "?" ou "#" são recusados.
+export function caminhoSeguro(collection: string, docId: string): string {
+  if (!docId || docId.length > 700 || /[\/?#]/.test(docId) || docId === '.' || docId === '..' || /^__.*__$/.test(docId)) {
+    throw new Error(`Id de documento inválido: ${JSON.stringify(docId.slice(0, 80))}`);
+  }
+  return `${collection}/${encodeURIComponent(docId)}`;
+}
+
 export async function firestoreGetDoc(
   env: GoogleServiceAccountEnv,
   collection: string,
@@ -81,7 +95,7 @@ export async function firestoreGetDoc(
 ): Promise<Record<string, any> | null> {
   const accessToken = await getGoogleAccessToken(env, 'https://www.googleapis.com/auth/datastore');
   const projectId = env.FIREBASE_PROJECT_ID;
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${DATABASE_ID}/documents/${collection}/${docId}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${DATABASE_ID}/documents/${caminhoSeguro(collection, docId)}`;
   const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Falha ao ler do Firestore: ${await res.text()}`);
@@ -129,7 +143,7 @@ export async function firestoreMergeDoc(
     firestoreFields[key] = toFirestoreValue(value);
   }
 
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${DATABASE_ID}/documents/${collection}/${docId}?` +
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${DATABASE_ID}/documents/${caminhoSeguro(collection, docId)}?` +
     fieldPaths.map(p => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join('&');
 
   const res = await fetch(url, {
@@ -177,7 +191,7 @@ function toFirestoreValue(value: any): any {
 // verificação, qualquer pessoa poderia chamar os endpoints de criação de
 // assinatura fingindo ser outro usuário, só informando um uid arbitrário
 // no corpo da requisição.
-export async function verifyFirebaseIdToken(idToken: string, projectId: string): Promise<{ uid: string; email?: string } | null> {
+export async function verifyFirebaseIdToken(idToken: string, projectId: string): Promise<{ uid: string; email?: string; email_verified?: boolean } | null> {
   try {
     const [headerB64, payloadB64, signatureB64] = idToken.split('.');
     if (!headerB64 || !payloadB64 || !signatureB64) return null;
@@ -210,9 +224,48 @@ export async function verifyFirebaseIdToken(idToken: string, projectId: string):
     const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', publicKey, signature, signedData);
     if (!valid) return null;
 
-    return { uid: payload.sub, email: payload.email };
+    return { uid: payload.sub, email: payload.email, email_verified: payload.email_verified === true };
   } catch {
     return null;
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Guardas de autenticação reutilizáveis pelos endpoints.
+// ---------------------------------------------------------------------------
+
+
+export type VerifiedUser = { uid: string; email?: string; email_verified?: boolean };
+
+const jsonError = (status: number, error: string) =>
+  new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': 'application/json' } });
+
+/**
+ * Exige um ID token válido do Firebase no header Authorization.
+ * Devolve o usuário verificado, ou uma Response 401 pronta para retornar.
+ * O projectId não é segredo: se a variável FIREBASE_PROJECT_ID não estiver
+ * configurada, usa o do firebase-applet-config.json (o mesmo do app).
+ */
+export async function requireUser(
+  request: Request,
+  env: { FIREBASE_PROJECT_ID?: string },
+): Promise<VerifiedUser | Response> {
+  const projectId = env.FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId;
+  const idToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  if (!idToken) return jsonError(401, 'Faça login para usar este recurso.');
+  const verified = await verifyFirebaseIdToken(idToken, projectId);
+  if (!verified) return jsonError(401, 'Sessão inválida ou expirada. Entre novamente.');
+  return verified;
+}
+
+/** Igual a requireUser, mas só deixa passar administradores do sistema. */
+export async function requireAdmin(
+  request: Request,
+  env: { FIREBASE_PROJECT_ID?: string },
+): Promise<VerifiedUser | Response> {
+  const result = await requireUser(request, env);
+  if (result instanceof Response) return result;
+  if (!isAdminEmail(result.email, result.email_verified)) return jsonError(403, 'Não autorizado.');
+  return result;
+}

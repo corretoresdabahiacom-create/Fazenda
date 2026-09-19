@@ -14,6 +14,8 @@ import 'flag-icons/css/flag-icons.min.css';
 import {
   TrendingUp, TrendingDown, Search, RefreshCw, ExternalLink, AlertTriangle, MapPin, Navigation, Globe,
 } from 'lucide-react';
+import { safeUrl } from '../lib/safeUrl';
+import { mencionaNome, mencionaUf } from '../lib/estadoMatch';
 
 interface ProductDef { id: string; label: string; backendKey: string; filter?: RegExp }
 
@@ -147,11 +149,11 @@ const CIDADES_PRIORITARIAS: Record<string, string[]> = {
 
 const FUTURES_PATTERN = /pregão|futuro|vencimento/i;
 
-function checkPriceAnomaly(produto: string, row: string[] | undefined): { isAnomaly: boolean; value: number | null } {
+function checkPriceAnomaly(produto: string, row: string[] | undefined, contextoUnidade?: string): { isAnomaly: boolean; value: number | null } {
   if (!row) return { isAnomaly: false, value: null };
   const priceCell = findPriceCell(row);
   if (!priceCell) return { isAnomaly: false, value: null };
-  return { isAnomaly: isPriceAnomalous(produto, priceCell), value: extractNumber(priceCell) };
+  return { isAnomaly: isPriceAnomalous(produto, priceCell, contextoUnidade), value: extractNumber(priceCell) };
 }
 
 function checkSimplePriceAnomaly(produto: string, priceStr: string | undefined): boolean {
@@ -199,12 +201,11 @@ interface RegionMatch { row: string[]; exact: boolean }
 
 function findRegionRow(table: ParsedTable, region: string, uf?: string, estadoNome?: string): RegionMatch | null {
   if (!region) return null;
-  const term = region.toLowerCase();
-  const exactMatch = table.rows.slice(1).find(row => row.some(cell => cell.toLowerCase().includes(term)));
+  const exactMatch = table.rows.slice(1).find(row => row.some(cell => mencionaNome(cell, region)));
   if (exactMatch) return { row: exactMatch, exact: true };
   const nearestMatch = table.rows.slice(1).find(row => row.some(cell => {
-    if (uf && new RegExp(`\\b${uf}\\b`, 'i').test(cell)) return true;
-    if (estadoNome && cell.toLowerCase().includes(estadoNome.toLowerCase())) return true;
+    if (uf && mencionaUf(cell, uf)) return true;
+    if (estadoNome && mencionaNome(cell, estadoNome)) return true;
     return false;
   }));
   if (nearestMatch) return { row: nearestMatch, exact: false };
@@ -219,7 +220,7 @@ function buildEstadosTable(tables: ParsedTable[]): { estado: string; valor: stri
       for (const estado of ESTADOS) {
         if (found.has(estado)) continue;
         const uf = UF_POR_ESTADO[estado];
-        const matches = row.some(cell => cell.toLowerCase().includes(estado.toLowerCase()) || new RegExp(`\\b${uf}\\b`).test(cell));
+        const matches = row.some(cell => mencionaNome(cell, estado) || mencionaUf(cell, uf));
         if (matches) {
           const priceCell = findPriceCell(row);
           if (priceCell) found.set(estado, priceCell);
@@ -285,7 +286,7 @@ function VerFonte({ fonte, dataHora, url }: { fonte: string; dataHora?: string; 
         <p className="text-theme-secondary"><span className="font-bold">Fonte:</span> {fonte}</p>
         {dataHora && <p className="text-theme-secondary"><span className="font-bold">Data/hora:</span> {dataHora}</p>}
         {url ? (
-          <a href={url} target="_blank" rel="noopener noreferrer" className="text-[var(--primary)] font-semibold underline break-all">
+          <a href={safeUrl(url)} target="_blank" rel="noopener noreferrer" className="text-[var(--primary)] font-semibold underline break-all">
             {url}
           </a>
         ) : (
@@ -839,7 +840,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
         const primaryAtual = atualTables[0];
         const regionMatch = primaryAtual ? findRegionRow(primaryAtual, localBusca, uf, estado) : null;
         const displayRow = regionMatch?.row || primaryAtual?.rows[1];
-        const priceCheck = checkPriceAnomaly(produto, displayRow);
+        const priceCheck = checkPriceAnomaly(produto, displayRow, `${primaryAtual?.heading || ''} ${(primaryAtual?.rows[0] || []).join(' ')}`);
 
         // Quando o estado escolhido tem uma fonte OFICIAL real (SP, ES,
         // SC, Bahia), ela deve ser o valor PRINCIPAL mostrado — não a
@@ -1307,7 +1308,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                       <p className="text-[10px] font-bold text-theme-secondary uppercase">🇺🇸 Estados Unidos</p>
                       {data.mercadoInternacional ? (
                         <>
-                          <p className="text-sm font-bold text-theme-primary mt-1">{data.mercadoInternacional.valor.toFixed(4)}</p>
+                          <p className="text-sm font-bold text-theme-primary mt-1">{data.mercadoInternacional.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</p>
                           <p className="text-[9px] text-theme-secondary">{data.mercadoInternacional.unidade}</p>
                         </>
                       ) : <p className="text-xs text-theme-secondary mt-1">Sem contrato de referência para este produto</p>}
@@ -1337,7 +1338,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
               )}
             </div>
 
-            <a href={data.sourceUrl} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-1.5 text-xs font-semibold text-theme-secondary py-2">
+            <a href={safeUrl(data.sourceUrl)} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-1.5 text-xs font-semibold text-theme-secondary py-2">
               Ver dados completos <ExternalLink size={12} />
             </a>
             <p className="text-[10px] text-theme-secondary text-center">

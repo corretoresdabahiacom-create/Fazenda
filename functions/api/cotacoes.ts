@@ -51,14 +51,18 @@ const PRODUCT_SLUGS: Record<string, string> = {
 // Chicago, ICE em Nova York, CME). Não encontramos uma fonte gratuita e
 // confiável equivalente para China e Europa até o momento — sinalizado
 // como indisponível em vez de inventar um número.
-const US_FUTURES_TICKER: Record<string, { ticker: string; unidade: string }> = {
-  boi_gordo: { ticker: 'LE=F', unidade: 'US$/lb (CME)' },
-  soja: { ticker: 'ZS=F', unidade: 'US$/bushel (CBOT)' },
-  milho: { ticker: 'ZC=F', unidade: 'US$/bushel (CBOT)' },
-  trigo: { ticker: 'ZW=F', unidade: 'US$/bushel (CBOT)' },
-  cafe: { ticker: 'KC=F', unidade: 'US$/lb (ICE-NY)' },
-  algodao: { ticker: 'CT=F', unidade: 'US$/lb (ICE-NY)' },
-  acucar: { ticker: 'SB=F', unidade: 'US$/lb (ICE-NY)' },
+// ATENÇÃO À UNIDADE: o Yahoo informa esses contratos em CENTAVOS de dólar
+// (meta.currency = "USX"). Antes o valor ia direto para a tela como
+// "US$/bushel" — a soja aparecia a "US$ 1050/bushel" em vez de US$ 10,50,
+// 100 vezes maior. Agora converte para dólar quando vier em centavos.
+const US_FUTURES_TICKER: Record<string, { ticker: string; unidade: string; centavosPorPadrao: boolean }> = {
+  boi_gordo: { ticker: 'LE=F', unidade: 'US$/lb (CME)', centavosPorPadrao: true },
+  soja: { ticker: 'ZS=F', unidade: 'US$/bushel (CBOT)', centavosPorPadrao: true },
+  milho: { ticker: 'ZC=F', unidade: 'US$/bushel (CBOT)', centavosPorPadrao: true },
+  trigo: { ticker: 'ZW=F', unidade: 'US$/bushel (CBOT)', centavosPorPadrao: true },
+  cafe: { ticker: 'KC=F', unidade: 'US$/lb (ICE-NY)', centavosPorPadrao: true },
+  algodao: { ticker: 'CT=F', unidade: 'US$/lb (ICE-NY)', centavosPorPadrao: true },
+  acucar: { ticker: 'SB=F', unidade: 'US$/lb (ICE-NY)', centavosPorPadrao: true },
 };
 
 const OTHER_PRODUCT_KEYWORDS: Record<string, RegExp> = {
@@ -72,15 +76,25 @@ interface ParsedTable {
   rows: string[][];
 }
 
+const ENTIDADES: Record<string, string> = {
+  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", ordm: 'º', ordf: 'ª', deg: '°',
+  aacute: 'á', eacute: 'é', iacute: 'í', oacute: 'ó', uacute: 'ú',
+  Aacute: 'Á', Eacute: 'É', Iacute: 'Í', Oacute: 'Ó', Uacute: 'Ú',
+  atilde: 'ã', otilde: 'õ', Atilde: 'Ã', Otilde: 'Õ',
+  acirc: 'â', ecirc: 'ê', ocirc: 'ô', Acirc: 'Â', Ecirc: 'Ê', Ocirc: 'Ô',
+  agrave: 'à', Agrave: 'À', ccedil: 'ç', Ccedil: 'Ç',
+};
+
+// Antes só 7 entidades eram decodificadas: textos como "Pre&ccedil;o" ou
+// "&#231;" apareciam crus nos títulos e cabeçalhos das tabelas.
 function decodeEntities(s: string): string {
-  return s
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&ordm;/g, 'º');
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+    if (e[0] === '#') {
+      const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    }
+    return ENTIDADES[e] ?? m;
+  });
 }
 
 function stripTags(html: string): string {
@@ -119,8 +133,10 @@ function parseTables(html: string): ParsedTable[] {
     }
     if (lastHeadingMatch) heading = stripTags(lastHeadingMatch[2]);
 
-    const sourceMatch = gap.match(SOURCE_RE);
-    const source = sourceMatch ? stripTags(sourceMatch[1]) : '';
+    // Usa a "Fonte:" mais PRÓXIMA da tabela (a última antes dela). Antes
+    // pegava a primeira do trecho, que podia ser de outra seção da página.
+    const fontes = [...gap.matchAll(new RegExp(SOURCE_RE.source, 'gi'))];
+    const source = fontes.length ? stripTags(fontes[fontes.length - 1][1]) : '';
 
     const rows: string[][] = [];
     let rowMatch: RegExpExecArray | null;
@@ -158,9 +174,12 @@ async function fetchMercadoInternacional(produto: string): Promise<{ pais: strin
     });
     if (!res.ok) return null;
     const data = (await res.json()) as any;
-    const price = data?.chart?.result?.[0]?.meta?.regularMarketPrice;
-    if (!price) return null;
-    return { pais: 'Estados Unidos', valor: price, unidade: config.unidade, fonte: 'Yahoo Finance' };
+    const meta = data?.chart?.result?.[0]?.meta;
+    const price = meta?.regularMarketPrice;
+    if (typeof price !== 'number' || !(price > 0)) return null;
+    const moeda = String(meta?.currency || '');
+    const emCentavos = moeda === 'USX' || (!moeda && config.centavosPorPadrao);
+    return { pais: 'Estados Unidos', valor: emCentavos ? price / 100 : price, unidade: config.unidade, fonte: 'Yahoo Finance' };
   } catch {
     return null;
   }
@@ -189,8 +208,7 @@ export const onRequestGet: PagesFunction = async (context) => {
     });
 
     if (!res.ok) {
-      const bodyText = await res.text().catch(() => '');
-      return new Response(JSON.stringify({ error: `Falha ao buscar cotações (status ${res.status}): ${bodyText.slice(0, 200)}`, sourceUrl }), {
+      return new Response(JSON.stringify({ error: `Falha ao buscar cotações (status ${res.status}).`, sourceUrl }), {
         status: 502,
         headers: { 'Content-Type': 'application/json' },
       });

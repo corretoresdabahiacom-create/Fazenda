@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { fetchWeatherSnapshot } from '../lib/weatherRules';
 import { answerRuralQuestion } from '../lib/ruralAdvisor';
+import { authFetch } from '../lib/authFetch';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -93,8 +94,9 @@ export default function ConsultorRuralIA({
       // chave de IA configurada, a chamada falhar, ou a resposta vier
       // vazia. Assim nada quebra se a IA estiver fora do ar.
       let respostaIA: string | null = null;
+      let respostaUsouDadosReais = false;
       try {
-        const res = await fetch('/api/consultor-rural', {
+        const res = await authFetch('/api/consultor-rural', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ question: q, context: contextoFazenda }),
@@ -108,15 +110,20 @@ export default function ConsultorRuralIA({
           // válida, a lógica local (que resolve vários tópicos bem)
           // nunca seria usada — o produtor receberia uma mensagem
           // inútil no lugar de uma resposta de verdade.
-          const ehRespostaGenerica = /não consegui processar sua pergunta agora/i.test(texto);
-          if (texto && !ehRespostaGenerica) respostaIA = texto;
+          const ehRespostaGenerica = json?.__reserva === true || /não consegui processar sua pergunta agora/i.test(texto);
+          if (texto && !ehRespostaGenerica) {
+            respostaIA = texto;
+            respostaUsouDadosReais = json?.basedOnRealData === true;
+          }
         }
       } catch {
         // IA indisponível — segue pro caminho local, sem alarde.
       }
 
       if (respostaIA) {
-        setMessages(prev => [...prev, { role: 'assistant', text: respostaIA, basedOnRealData: true }]);
+        // Antes marcava SEMPRE "baseado em dados reais", mesmo quando a
+        // própria IA dizia que era orientação geral.
+        setMessages(prev => [...prev, { role: 'assistant', text: respostaIA, basedOnRealData: respostaUsouDadosReais }]);
       } else {
         const result = await answerRuralQuestion(q, contextoFazenda);
         setMessages(prev => [...prev, { role: 'assistant', text: result.answer, basedOnRealData: result.basedOnRealData }]);

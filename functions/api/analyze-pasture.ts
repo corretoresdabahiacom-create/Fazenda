@@ -1,6 +1,8 @@
-import { analyzeImage } from "./aiClient";
+import { requireUser } from './_googleAuth';
+import { analyzeImage, AIUnavailableError } from "./aiClient";
 
 interface Env {
+  FIREBASE_PROJECT_ID?: string;
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
@@ -16,6 +18,10 @@ interface Env {
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
     const { request, env } = context;
+    // Só usuários logados (ou só admin) — sem isso, qualquer pessoa na
+    // internet podia chamar este endpoint e gastar a cota paga das APIs.
+    const auth = await requireUser(request, env);
+    if (auth instanceof Response) return auth;
     const { image } = await request.json() as { image?: string };
     
     if (!image) {
@@ -25,6 +31,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       });
     }
 
+    // Limite de tamanho (~6 MB de imagem) — evita custo alto por chamada.
+    if (typeof image !== "string" || image.length > 8_000_000) {
+      return new Response(JSON.stringify({ error: "Imagem grande demais. Use uma foto menor." }), {
+        status: 413,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
     const base64Data = image.replace(/^data:image\/\w+;base64,/, "");
 
     const prompt = `Perform a high-precision, surgical agrostological analysis of the pasture image.
@@ -76,6 +89,12 @@ Format your response strictly as a JSON object matching this schema:
     });
   } catch (error: any) {
     console.error("Pasture Analysis Error:", error);
+    if (error instanceof AIUnavailableError) {
+      return new Response(JSON.stringify({ error: "A análise por foto está indisponível no momento (nenhum serviço de IA respondeu). Tente novamente mais tarde." }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
     return new Response(JSON.stringify({ error: "Failed to analyze pasture: " + (error.message || String(error)) }), {
       status: 500,
       headers: { "Content-Type": "application/json" }

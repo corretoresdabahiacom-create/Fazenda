@@ -5,18 +5,12 @@
 // Variável de ambiente necessária no Cloudflare Pages:
 //   STRIPE_SECRET_KEY  (Dashboard do Stripe > Developers > API keys)
 
-import { verifyFirebaseIdToken } from './_googleAuth';
+import { verifyFirebaseIdToken, GoogleServiceAccountEnv } from './_googleAuth';
+import { resolverPrecoDoPlano } from './_planPrice';
 
-interface Env {
+interface Env extends Partial<GoogleServiceAccountEnv> {
   STRIPE_SECRET_KEY?: string;
-  FIREBASE_PROJECT_ID?: string;
 }
-
-const PLAN_PRICES: Record<string, number> = {
-  '1 Fazenda': 29.9,
-  '3 Fazendas': 49.9,
-  '5 Fazendas': 79.9,
-};
 
 function toFormBody(obj: Record<string, any>, prefix = ''): string[] {
   const parts: string[] = [];
@@ -73,15 +67,21 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       });
     }
 
-    const value = plan === 'Agro Total' ? customPrice : PLAN_PRICES[plan];
-    if (!value || value <= 0) {
-      return new Response(JSON.stringify({ error: 'Valor do plano inválido.' }), {
-        status: 400,
+    // Valor sempre decidido no servidor — customPrice do cliente é ignorado.
+    void customPrice;
+    const preco = await resolverPrecoDoPlano(env, uid, plan);
+    if ('error' in preco) {
+      return new Response(JSON.stringify({ error: preco.error }), {
+        status: preco.status,
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    const value = preco.value;
 
-    const origin = appUrl ? appUrl.replace(/\/$/, '') : '';
+    // Endereço de retorno sempre o do próprio app (antes vinha do cliente e
+    // podia apontar para qualquer site depois do pagamento).
+    void appUrl;
+    const origin = new URL(request.url).origin;
 
     const body = toFormBody({
       mode: 'subscription',
@@ -89,8 +89,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       cancel_url: `${origin}/?checkout=cancelado`,
       customer_email: email,
       client_reference_id: uid,
-      metadata: { uid },
-      subscription_data: { metadata: { uid }, trial_period_days: 7 },
+      metadata: { uid, plan },
+      subscription_data: { metadata: { uid, plan }, trial_period_days: 7 },
       line_items: [
         {
           quantity: 1,
