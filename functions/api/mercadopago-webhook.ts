@@ -12,6 +12,7 @@
 //   FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY (mesmas do push)
 
 import { firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
+import { iguaisTempoConstante, planoValido, respostaOk, respostaParaRetentar } from './_webhookUtil';
 
 interface Env extends GoogleServiceAccountEnv {
   MERCADOPAGO_ACCESS_TOKEN?: string;
@@ -49,7 +50,7 @@ async function verifyMpSignature(
   );
   const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(manifest));
   const hex = Array.from(new Uint8Array(signature)).map((b) => b.toString(16).padStart(2, '0')).join('');
-  return hex === v1;
+  return iguaisTempoConstante(hex, v1);
 }
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
@@ -87,47 +88,65 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       return new Response('ok', { status: 200 });
     }
 
-    if (type === 'subscription_preapproval' || type === 'preapproval') {
-      const res = await fetch(`https://api.mercadopago.com/preapproval/${dataId}`, {
-        headers: { Authorization: `Bearer ${env.MERCADOPAGO_ACCESS_TOKEN}` },
-      });
-      const preapproval = (await res.json()) as any;
-      const uid = preapproval.external_reference;
-      if (uid) {
-        const statusMap: Record<string, string> = {
-          authorized: 'Ativa',
-          paused: 'Suspensa',
-          cancelled: 'Cancelada',
-          pending: 'Teste',
-        };
-        await firestoreMergeDoc(env, 'subscriptions', uid, {
-          status: statusMap[preapproval.status] || 'Teste',
-          gateway: 'mercadopago',
-          externalSubscriptionId: preapproval.id,
-          currentPeriodStart: preapproval.auto_recurring?.start_date,
-          currentPeriodEnd: preapproval.auto_recurring?.end_date,
+    // Aviso autêntico daqui em diante: erro nosso -> 500 para o Mercado
+    // Pago reenviar (antes devolvia 200 e o pagamento se perdia).
+    try {
+      if (type === 'subscription_preapproval' || type === 'preapproval') {
+        const res = await fetch(`https://api.mercadopago.com/preapproval/${encodeURIComponent(dataId)}`, {
+          headers: { Authorization: `Bearer ${env.MERCADOPAGO_ACCESS_TOKEN}` },
         });
+        if (!res.ok) throw new Error(`Mercado Pago respondeu ${res.status} ao consultar a assinatura.`);
+        const preapproval = (await res.json()) as any;
+        const uid = preapproval.external_reference;
+        if (uid) {
+          const statusMap: Record<string, string> = {
+            authorized: 'Ativa',
+            paused: 'Suspensa',
+            cancelled: 'Cancelada',
+            pending: 'Teste',
+          };
+          // O plano vem do título criado no checkout: "Agro Gestão — Plano X".
+          const plan = planoValido(String(preapproval.reason || '').split('Plano ').pop());
+          await firestoreMergeDoc(env, 'subscriptions', uid, {
+            status: statusMap[preapproval.status] || 'Teste',
+            gateway: 'mercadopago',
+            externalSubscriptionId: preapproval.id,
+            currentPeriodStart: preapproval.auto_recurring?.start_date,
+            currentPeriodEnd: preapproval.auto_recurring?.end_date,
+            ...(plan && preapproval.status === 'authorized' ? { plan } : {}),
+          });
+        }
       }
+
+      if (type === 'payment') {
+        const res = await fetch(`https://api.mercadopago.com/v1/payments/${encodeURIComponent(dataId)}`, {
+          headers: { Authorization: `Bearer ${env.MERCADOPAGO_ACCESS_TOKEN}` },
+        });
+        if (!res.ok) throw new Error(`Mercado Pago respondeu ${res.status} ao consultar o pagamento.`);
+        const payment = (await res.json()) as any;
+        const uid = payment.external_reference;
+        // ANTES: qualquer status diferente de "approved" virava "Atrasada" —
+        // inclusive "pending"/"in_process" (Pix/boleto ainda não compensado),
+        // marcando como inadimplente quem acabou de pagar. Agora só recusa,
+        // cancelamento, estorno e chargeback contam como problema.
+        const problemas = ['rejected', 'cancelled', 'refunded', 'charged_back'];
+        if (uid && payment.status === 'approved') {
+          await firestoreMergeDoc(env, 'subscriptions', uid, {
+            status: 'Ativa',
+            gateway: 'mercadopago',
+            lastPaymentDate: payment.date_approved || payment.date_created,
+            lastPaymentValue: payment.transaction_amount,
+          });
+        } else if (uid && problemas.includes(payment.status)) {
+          await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Atrasada', gateway: 'mercadopago' });
+        }
+      }
+    } catch (error: any) {
+      console.error('mercadopago-webhook: falha ao processar aviso autêntico:', error);
+      return respostaParaRetentar();
     }
 
-    if (type === 'payment') {
-      const res = await fetch(`https://api.mercadopago.com/v1/payments/${dataId}`, {
-        headers: { Authorization: `Bearer ${env.MERCADOPAGO_ACCESS_TOKEN}` },
-      });
-      const payment = (await res.json()) as any;
-      const uid = payment.external_reference;
-      if (uid) {
-        const isApproved = payment.status === 'approved';
-        await firestoreMergeDoc(env, 'subscriptions', uid, {
-          status: isApproved ? 'Ativa' : 'Atrasada',
-          gateway: 'mercadopago',
-          lastPaymentDate: payment.date_approved || payment.date_created,
-          lastPaymentValue: payment.transaction_amount,
-        });
-      }
-    }
-
-    return new Response('ok', { status: 200 });
+    return respostaOk();
   } catch (error: any) {
     console.error('mercadopago-webhook error:', error);
     // Mesmo em erro, responde 200 para o Mercado Pago não ficar retentando

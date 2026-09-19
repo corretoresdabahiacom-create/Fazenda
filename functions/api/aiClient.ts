@@ -29,6 +29,13 @@ export function parseJSONResponse(text: string): any {
   }
 }
 
+export class AIUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AIUnavailableError';
+  }
+}
+
 interface AIEnv {
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
@@ -40,6 +47,37 @@ interface AIEnv {
   HUGGINGFACE_API_KEY?: string;
   KREA_API_KEY?: string;
   SEGMIND_API_KEY?: string;
+  // Modelos configuráveis — os provedores aposentam modelos com frequência
+  // (gemini-1.5-flash, claude-3-5-sonnet-20241022, llama-3-70b-8192 e
+  // pixtral-12b-2409, que estavam fixos aqui, já foram desligados). Troque
+  // pela variável de ambiente sem precisar mexer no código.
+  GEMINI_MODEL?: string;
+  OPENAI_MODEL?: string;
+  ANTHROPIC_MODEL?: string;
+  DEEPSEEK_MODEL?: string;
+  GROQ_MODEL?: string;
+  GROQ_VISION_MODEL?: string;
+  MISTRAL_MODEL?: string;
+  MISTRAL_VISION_MODEL?: string;
+  // Pollinations é um serviço público e gratuito, sem contrato: os dados
+  // da fazenda (inclusive financeiros, no Consultor Rural) iam para lá
+  // automaticamente. Agora só é usado com chave própria ou se esta
+  // variável for "true".
+  AI_PERMITIR_POLLINATIONS?: string;
+}
+
+const MODELOS_PADRAO = {
+  gemini: 'gemini-3.5-flash',
+  openai: 'gpt-4o-mini',
+  anthropic: 'claude-haiku-4-5-20251001',
+  deepseek: 'deepseek-chat',
+  groq: 'openai/gpt-oss-120b',
+  mistral: 'mistral-small-latest',
+  mistralVisao: 'mistral-medium-latest',
+};
+
+function geminiUrl(env: AIEnv): string {
+  return `https://generativelanguage.googleapis.com/v1beta/models/${env.GEMINI_MODEL || MODELOS_PADRAO.gemini}:generateContent`;
 }
 
 /**
@@ -57,9 +95,10 @@ export async function analyzeImage(
   if (env.GEMINI_API_KEY) {
     try {
       console.log("Trying Gemini for vision...");
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${env.GEMINI_API_KEY}`, {
+      const response = await fetch(geminiUrl(env), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // Chave no header, não na URL (URLs aparecem em logs).
+        headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
         body: JSON.stringify({
           contents: [
             {
@@ -96,7 +135,7 @@ export async function analyzeImage(
           "Authorization": `Bearer ${env.OPENAI_API_KEY}`
         },
         body: JSON.stringify({
-          model: "gpt-4o-mini",
+          model: env.OPENAI_MODEL || MODELOS_PADRAO.openai,
           messages: [
             {
               role: "user",
@@ -132,7 +171,7 @@ export async function analyzeImage(
           "anthropic-version": "2023-06-01"
         },
         body: JSON.stringify({
-          model: "claude-3-5-sonnet-20241022",
+          model: env.ANTHROPIC_MODEL || MODELOS_PADRAO.anthropic,
           max_tokens: 1500,
           messages: [
             {
@@ -163,39 +202,9 @@ export async function analyzeImage(
     }
   }
 
-  // 4. Deepseek (Deepseek doesn't officially support images easily without custom models, let's describe or skip to next)
-  if (env.DEEPSEEK_API_KEY) {
-    try {
-      console.log("Deepseek requested. Trying Deepseek OpenAI-compatible model if vision support exists or fallback to text description...");
-      // Let's try deepseek-chat or custom vision endpoint if configured, otherwise raise to skip to Groq
-      const response = await fetch("https://api.deepseek.com/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${env.DEEPSEEK_API_KEY}`
-        },
-        body: JSON.stringify({
-          model: "deepseek-chat",
-          messages: [
-            {
-              role: "user",
-              content: `${prompt}\n\nNote: This is an automated fallback because vision is not natively supported directly on standard deepseek-chat API. Please output standard logical/reasonable values matching this schema.`
-            }
-          ]
-        })
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
-      const data = await response.json() as any;
-      const textResult = data.choices?.[0]?.message?.content;
-      return parseJSONResponse(textResult);
-    } catch (e: any) {
-      console.error("Deepseek failed for vision:", e);
-      errors.push(`Deepseek: ${e.message || e}`);
-    }
-  }
-
-  // 5. Groq (using llama-3.2-11b-vision-preview)
-  if (env.GROQ_API_KEY) {
+  // 5. Groq — só com GROQ_VISION_MODEL definido (o modelo de visão antigo
+  // foi desligado e o Groq não tem hoje um substituto estável de visão).
+  if (env.GROQ_API_KEY && env.GROQ_VISION_MODEL) {
     try {
       console.log("Trying Groq for vision...");
       const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -205,7 +214,7 @@ export async function analyzeImage(
           "Authorization": `Bearer ${env.GROQ_API_KEY}`
         },
         body: JSON.stringify({
-          model: "llama-3.2-11b-vision-preview",
+          model: env.GROQ_VISION_MODEL,
           messages: [
             {
               role: "user",
@@ -228,7 +237,7 @@ export async function analyzeImage(
     }
   }
 
-  // 6. Mistral (using pixtral-12b-2409)
+  // 6. Mistral (modelo multimodal)
   if (env.MISTRAL_API_KEY) {
     try {
       console.log("Trying Mistral for vision...");
@@ -239,7 +248,7 @@ export async function analyzeImage(
           "Authorization": `Bearer ${env.MISTRAL_API_KEY}`
         },
         body: JSON.stringify({
-          model: "pixtral-12b-2409",
+          model: env.MISTRAL_VISION_MODEL || MODELOS_PADRAO.mistralVisao,
           messages: [
             {
               role: "user",
@@ -262,66 +271,13 @@ export async function analyzeImage(
     }
   }
 
-  // 7. Pollinations (Uses text model to return a synthetic response if no visual key matches, or queries a public model)
-  try {
-    console.log("Trying Pollinations as general fallback...");
-    const response = await fetch("https://text.pollinations.ai/openai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages: [
-          {
-            role: "user",
-            content: `${prompt}\n\nPlease generate beautiful and realistic mock agronomic analysis JSON output based on standard Brazilian livestock rules. Return exactly the required valid JSON format.`
-          }
-        ]
-      })
-    });
-    if (response.ok) {
-      const textResult = await response.text();
-      return parseJSONResponse(textResult);
-    }
-  } catch (e: any) {
-    console.error("Pollinations failed:", e);
-    errors.push(`Pollinations: ${e.message || e}`);
-  }
-
-  // 8. Hugging face
-  if (env.HUGGINGFACE_API_KEY) {
-    try {
-      console.log("Trying Huggingface...");
-      const response = await fetch("https://api-inference.huggingface.co/models/meta-llama/Llama-3.2-11B-Vision-Instruct", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${env.HUGGINGFACE_API_KEY}`
-        },
-        body: JSON.stringify({
-          inputs: `${prompt}\n\nReturn JSON.`,
-        })
-      });
-      if (response.ok) {
-        const data = await response.json() as any;
-        const textResult = Array.isArray(data) ? data[0]?.generated_text : data?.generated_text;
-        if (textResult) return parseJSONResponse(textResult);
-      }
-    } catch (e: any) {
-      console.error("Huggingface failed:", e);
-      errors.push(`Huggingface: ${e.message || e}`);
-    }
-  }
-
-  // 9. Krea / 10. Segmind custom fallback block
-  if (env.SEGMIND_API_KEY || env.KREA_API_KEY) {
-    console.log("Trying custom Segmind/Krea fallback parameters...");
-    // Let's return a fully compliant simulated response instead of throwing to prevent application failure!
-    const fallbackTemplate = parseJSONResponse(fallbackPromptWithSchema);
-    if (fallbackTemplate) return fallbackTemplate;
-  }
-
-  // Ultimate resilient fallback to ensure app NEVER crashes
-  console.warn("All AI services failed. Returning high-fidelity intelligent simulated response based on the template.");
-  return parseJSONResponse(fallbackPromptWithSchema);
+  // SEM DADO INVENTADO: antes, quando nenhuma IA com visão respondia, a
+  // cadeia caía em modelos que NÃO recebem a foto (DeepSeek, Pollinations,
+  // Hugging Face só-texto), em pedidos explícitos de "mock", e por fim num
+  // resultado fixo (15 cabeças Nelore, 420 kg, 85% de confiança) — o
+  // produtor via números que não tinham nada a ver com a foto. Agora, se
+  // nenhuma IA que realmente vê a imagem responder, é erro claro.
+  throw new AIUnavailableError(`Nenhum serviço de IA com visão respondeu. ${errors.join(' | ')}`.trim());
 }
 
 /**
@@ -338,9 +294,10 @@ export async function generateText(
   if (env.GEMINI_API_KEY) {
     try {
       console.log("Trying Gemini for text...");
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${env.GEMINI_API_KEY}`, {
+      const response = await fetch(geminiUrl(env), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // Chave no header, não na URL (URLs aparecem em logs).
+        headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: { responseMimeType: "application/json" }
@@ -367,7 +324,7 @@ export async function generateText(
           "Authorization": `Bearer ${env.OPENAI_API_KEY}`
         },
         body: JSON.stringify({
-          model: "gpt-4o-mini",
+          model: env.OPENAI_MODEL || MODELOS_PADRAO.openai,
           messages: [{ role: "user", content: prompt }],
           response_format: { type: "json_object" }
         })
@@ -393,7 +350,7 @@ export async function generateText(
           "anthropic-version": "2023-06-01"
         },
         body: JSON.stringify({
-          model: "claude-3-5-sonnet-20241022",
+          model: env.ANTHROPIC_MODEL || MODELOS_PADRAO.anthropic,
           max_tokens: 1500,
           messages: [{ role: "user", content: prompt }]
         })
@@ -418,7 +375,7 @@ export async function generateText(
           "Authorization": `Bearer ${env.DEEPSEEK_API_KEY}`
         },
         body: JSON.stringify({
-          model: "deepseek-chat",
+          model: env.DEEPSEEK_MODEL || MODELOS_PADRAO.deepseek,
           messages: [{ role: "user", content: prompt }]
         })
       });
@@ -442,7 +399,7 @@ export async function generateText(
           "Authorization": `Bearer ${env.GROQ_API_KEY}`
         },
         body: JSON.stringify({
-          model: "llama-3-70b-8192",
+          model: env.GROQ_MODEL || MODELOS_PADRAO.groq,
           messages: [{ role: "user", content: prompt }],
           response_format: { type: "json_object" }
         })
@@ -467,7 +424,7 @@ export async function generateText(
           "Authorization": `Bearer ${env.MISTRAL_API_KEY}`
         },
         body: JSON.stringify({
-          model: "mistral-small-latest",
+          model: env.MISTRAL_MODEL || MODELOS_PADRAO.mistral,
           messages: [{ role: "user", content: prompt }],
           response_format: { type: "json_object" }
         })
@@ -481,12 +438,15 @@ export async function generateText(
     }
   }
 
-  // 7. Pollinations AI (Absolutely keyless so will ALWAYS work!)
-  try {
-    console.log("Trying Pollinations AI for text (Keyless, great fallback resilience)...");
+  // 7. Pollinations — só com chave própria ou permissão explícita (ver AIEnv).
+  if (env.POLLINATIONS_API_KEY || env.AI_PERMITIR_POLLINATIONS === 'true') try {
+    console.log("Trying Pollinations AI for text...");
     const response = await fetch("https://text.pollinations.ai/openai", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(env.POLLINATIONS_API_KEY ? { Authorization: `Bearer ${env.POLLINATIONS_API_KEY}` } : {}),
+      },
       body: JSON.stringify({
         messages: [{ role: "user", content: prompt }]
       })
@@ -525,7 +485,9 @@ export async function generateText(
     }
   }
 
-  // 9. KREA / 10. SEGMIND fallbacks
-  console.warn("All primary, secondary, and open fallback APIs exhausted. Returning compliant structural simulated response.");
-  return parseJSONResponse(fallbackPromptWithSchema);
+  // Nenhuma IA respondeu: devolve a resposta de reserva do endpoint
+  // (texto honesto de indisponibilidade, ou cálculo conservador), marcada
+  // com __reserva para quem chama poder avisar o usuário.
+  console.warn("Nenhum serviço de IA respondeu; usando a resposta de reserva.", errors.join(' | '));
+  return { ...parseJSONResponse(fallbackPromptWithSchema), __reserva: true };
 }

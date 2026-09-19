@@ -33,7 +33,8 @@ export type SourceKind = 'oficial' | 'mercado' | 'internacional';
 const FAIXAS_SANIDADE: Record<string, [number, number]> = {
   boi_gordo: [150, 600], vaca: [130, 550], novilho: [130, 550], novilha: [130, 550],
   soja: [60, 250], milho: [20, 130], cafe: [400, 3500], cafe_arabica: [400, 3500], cafe_conilon: [300, 2500],
-  algodao: [60, 280], trigo: [30, 150], arroz: [40, 170], feijao: [100, 600], acucar: [50, 200],
+  // algodão: R$/@ (~140) ou centavos de R$/libra-peso no CEPEA (~430 em set/2026)
+  algodao: [60, 700], trigo: [30, 150], arroz: [40, 170], feijao: [100, 600], acucar: [50, 200],
   suinos: [2, 18], frango: [2, 15], leite: [0.8, 6], sorgo: [20, 100],
 };
 

@@ -96,14 +96,17 @@ export default function AIAnalyzer({ onResult, onClose, type, title }: Props) {
         body: JSON.stringify({ image: capturedImage }),
       });
 
-      if (!response.ok) throw new Error("Falha na análise");
+      if (!response.ok) {
+        const corpo = await response.json().catch(() => ({} as any));
+        throw new Error(corpo?.error || (response.status === 401 ? 'Faça login para usar a análise por foto.' : 'Falha na análise'));
+      }
 
       const result = await response.json();
       onResult(result);
       onClose();
     } catch (err) {
       console.error("Analysis error:", err);
-      setError("Erro ao analisar imagem. Tente novamente.");
+      setError(err instanceof Error && err.message !== 'Falha na análise' ? err.message : "Erro ao analisar imagem. Tente novamente.");
     } finally {
       setIsAnalyzing(false);
     }

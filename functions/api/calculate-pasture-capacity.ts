@@ -77,12 +77,19 @@ Format your response strictly as a JSON object matching this schema:
     const fallback = JSON.parse(fallbackResponseTemplate);
     const aguas = Math.round(Number((parsedResult as any)?.capacityAguas));
     const seca = Math.round(Number((parsedResult as any)?.capacitySeca));
-    const plausivel = Number.isFinite(aguas) && Number.isFinite(seca)
+    const veioDaReserva = (parsedResult as any)?.__reserva === true;
+    const plausivel = !veioDaReserva && Number.isFinite(aguas) && Number.isFinite(seca)
       && aguas >= 0 && seca >= 0
       && aguas <= size * 12 && seca <= size * 5 && seca <= aguas;
     const resultado = plausivel
       ? { ...(parsedResult as any), capacityAguas: aguas, capacitySeca: seca }
-      : { ...fallback, justification: `${fallback.justification} (A estimativa automática veio fora da faixa plausível e foi substituída por este cálculo conservador.)` };
+      : {
+          ...fallback,
+          estimativaConservadora: true,
+          justification: veioDaReserva
+            ? `${fallback.justification} (IA indisponível no momento — este é um cálculo conservador padrão, não uma análise do seu pasto.)`
+            : `${fallback.justification} (A estimativa automática veio fora da faixa plausível e foi substituída por este cálculo conservador.)`,
+        };
 
     return new Response(JSON.stringify(resultado), {
       headers: { "Content-Type": "application/json" }

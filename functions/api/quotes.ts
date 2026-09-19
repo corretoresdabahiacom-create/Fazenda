@@ -106,6 +106,13 @@ const PRODUCT_LABELS: Record<string, string> = {
   ovos: 'Ovos', mandioca: 'Mandioca', frutas: 'Frutas',
 };
 
+const ESTADOS_ACEITOS = new Set([
+  'Acre', 'Alagoas', 'Amapá', 'Amazonas', 'Bahia', 'Ceará', 'Distrito Federal', 'Espírito Santo',
+  'Goiás', 'Maranhão', 'Mato Grosso', 'Mato Grosso do Sul', 'Minas Gerais', 'Pará', 'Paraíba',
+  'Paraná', 'Pernambuco', 'Piauí', 'Rio de Janeiro', 'Rio Grande do Norte', 'Rio Grande do Sul',
+  'Rondônia', 'Roraima', 'Santa Catarina', 'São Paulo', 'Sergipe', 'Tocantins',
+]);
+
 const STATE_TO_ADAPTERS: Record<string, string[]> = {
   'São Paulo': ['iea-sp'],
   'Espírito Santo': ['incaper-es'],
@@ -132,6 +139,15 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     const origin = url.origin;
     const produto = url.searchParams.get('product') || url.searchParams.get('produto') || 'boi_gordo';
     const state = url.searchParams.get('state') || url.searchParams.get('estado') || '';
+    // Produto e estado vêm da URL e viram id de documento no histórico:
+    // só aceita um identificador simples e um estado da lista (antes
+    // qualquer texto ia parar no caminho do documento no Firestore).
+    if (!/^[a-z0-9_]{2,80}$/.test(produto) || (state && !ESTADOS_ACEITOS.has(state))) {
+      return new Response(JSON.stringify({ error: 'Produto ou estado não reconhecido.' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     const productLabel = PRODUCT_LABELS[produto] || produto;
 
     const backendKey = ['vaca', 'novilho', 'novilha'].includes(produto) ? 'boi_gordo'

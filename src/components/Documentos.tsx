@@ -8,6 +8,7 @@ import { Plus, Trash2, X, FileText, Download, AlertTriangle, Upload } from 'luci
 import { FarmDocument, DocumentCategory } from '../types';
 import { format, differenceInCalendarDays } from 'date-fns';
 import { compressImageIfNeeded } from '../lib/imageCompression';
+import { safeUrl } from '../lib/safeUrl';
 
 interface Props {
   documents: FarmDocument[];
@@ -107,7 +108,7 @@ export default function Documentos({ documents, saveDocument, deleteDocument }: 
             {d.fileName && <p className="text-xs text-theme-secondary truncate">{d.fileName}</p>}
             <div className="flex gap-3 pt-2">
               {d.fileUrl && (
-                <a href={d.fileUrl} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold text-[var(--primary)] flex items-center gap-1">
+                <a href={safeUrl(d.fileUrl)} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold text-[var(--primary)] flex items-center gap-1">
                   <Download size={12} /> Abrir arquivo
                 </a>
               )}

@@ -78,7 +78,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     }
     const value = preco.value;
 
-    const origin = appUrl ? appUrl.replace(/\/$/, '') : '';
+    // Endereço de retorno sempre o do próprio app (antes vinha do cliente e
+    // podia apontar para qualquer site depois do pagamento).
+    void appUrl;
+    const origin = new URL(request.url).origin;
 
     const body = toFormBody({
       mode: 'subscription',
@@ -86,8 +89,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       cancel_url: `${origin}/?checkout=cancelado`,
       customer_email: email,
       client_reference_id: uid,
-      metadata: { uid },
-      subscription_data: { metadata: { uid }, trial_period_days: 7 },
+      metadata: { uid, plan },
+      subscription_data: { metadata: { uid, plan }, trial_period_days: 7 },
       line_items: [
         {
           quantity: 1,

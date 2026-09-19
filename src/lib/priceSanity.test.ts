@@ -74,3 +74,20 @@ describe('findPriceCell (bug real: confundir rótulo de contrato com preço)', (
     expect(findPriceCell([])).toBeUndefined();
   });
 });
+
+describe('Revisão de Cotações (set/2026)', () => {
+  it('cacau a R$ 257/@ (preço real da BA) não é anomalia', () => {
+    expect(isPriceAnomalous('cacau', '257,00')).toBe(false);
+  });
+  it('algodão CEPEA em centavos/libra (~427) não é anomalia', () => {
+    expect(isPriceAnomalous('algodao', '427,13')).toBe(false);
+  });
+  it('trigo em R$/tonelada não é julgado pela faixa da saca', () => {
+    expect(isPriceAnomalous('trigo', '1.510,24', 'Trigo - Média Paraná (R$/tonelada)')).toBe(false);
+    expect(isPriceAnomalous('trigo', '1.510,24')).toBe(true);
+  });
+  it('extractNumber prefere o número com vírgula decimal', () => {
+    expect(extractNumber('Saca 60kg: 161,89')).toBe(161.89);
+    expect(extractNumber('1.546,58')).toBe(1546.58);
+  });
+});

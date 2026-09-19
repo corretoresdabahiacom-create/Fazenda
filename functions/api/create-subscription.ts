@@ -64,7 +64,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     }
     const value = preco.value;
 
-    const backUrl = appUrl ? `${appUrl.replace(/\/$/, '')}/` : undefined;
+    // Endereço de retorno sempre o do próprio app (antes vinha do cliente).
+    void appUrl;
+    const backUrl = `${new URL(request.url).origin}/`;
 
     const res = await fetch('https://api.mercadopago.com/preapproval', {
       method: 'POST',

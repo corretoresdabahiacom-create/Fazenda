@@ -8,6 +8,7 @@ import { collection, onSnapshot, query as fsQuery, where } from 'firebase/firest
 import { db } from '../lib/firebase';
 import { Advertisement, AdContentType } from '../types';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { safeUrl } from '../lib/safeUrl';
 
 // Carrossel de publicidade, gerenciado pelo Painel Admin. Troca sozinho a
 // cada 5 segundos; o usuário também pode navegar manualmente com as setas.
@@ -68,7 +69,7 @@ export default function AdCarousel() {
     <div className="bg-theme-card border border-theme rounded-2xl relative mt-4">
       <p className="text-[9px] uppercase font-bold text-theme-secondary px-4 pt-2">Publicidade</p>
       {ad.linkUrl ? (
-        <a href={ad.linkUrl} target="_blank" rel="noopener noreferrer sponsored" className="block hover:opacity-90 transition-opacity">
+        <a href={safeUrl(ad.linkUrl)} target="_blank" rel="noopener noreferrer sponsored" className="block hover:opacity-90 transition-opacity">
           {content}
         </a>
       ) : content}

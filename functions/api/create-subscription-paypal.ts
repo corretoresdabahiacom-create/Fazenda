@@ -158,7 +158,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const accessToken = await getPaypalAccessToken(env, apiBase);
     const planId = await getOrCreatePlanId(env, apiBase, accessToken, plan, value);
 
-    const origin = appUrl ? appUrl.replace(/\/$/, '') : '';
+    // Endereço de retorno sempre o do próprio app (antes vinha do cliente e
+    // podia apontar para qualquer site depois do pagamento).
+    void appUrl;
+    const origin = new URL(request.url).origin;
 
     const subRes = await fetch(`${apiBase}/v1/billing/subscriptions`, {
       method: 'POST',
@@ -169,7 +172,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       },
       body: JSON.stringify({
         plan_id: planId,
-        custom_id: uid,
+        custom_id: `${uid}|${plan}`, // o webhook separa uid e plano
         subscriber: { email_address: email },
         application_context: {
           brand_name: 'Agro Gestão',

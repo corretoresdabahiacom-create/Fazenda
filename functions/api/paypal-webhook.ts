@@ -9,6 +9,7 @@
 //   PAYPAL_WEBHOOK_ID (mostrado ao criar o webhook no painel)
 
 import { firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
+import { lerReferencia, respostaOk, respostaParaRetentar } from './_webhookUtil';
 
 interface Env extends GoogleServiceAccountEnv {
   PAYPAL_CLIENT_ID?: string;
@@ -67,49 +68,71 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const verifyData = (await verifyRes.json()) as { verification_status?: string };
     if (verifyData.verification_status !== 'SUCCESS') {
       console.warn('Assinatura de webhook do PayPal inválida — notificação ignorada.');
-      return new Response('ok', { status: 200 });
+      return new Response('assinatura inválida', { status: 400 });
     }
 
     const resource = event.resource;
 
-    if (event.event_type === 'BILLING.SUBSCRIPTION.ACTIVATED') {
-      const uid = resource.custom_id;
-      if (uid) {
-        await firestoreMergeDoc(env, 'subscriptions', uid, {
-          status: 'Ativa',
-          gateway: 'paypal',
-          externalSubscriptionId: resource.id,
+    // Aviso autêntico daqui em diante: erro nosso -> 500 para o PayPal
+    // reenviar (antes devolvia 200 e o pagamento confirmado se perdia).
+    try {
+      // Antes de marcar "Ativa", confere no PayPal se a assinatura está
+      // ATIVA agora — protege contra avisos repetidos ou fora de ordem
+      // (ex: um "ACTIVATED" antigo chegando depois do cancelamento).
+      const assinaturaAtiva = async (subscriptionId: unknown): Promise<boolean> => {
+        if (typeof subscriptionId !== 'string' || !subscriptionId) return false;
+        const res = await fetch(`${apiBase}/v1/billing/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
         });
+        if (!res.ok) throw new Error(`PayPal respondeu ${res.status} ao consultar a assinatura.`);
+        const sub = (await res.json()) as { status?: string };
+        return sub.status === 'ACTIVE';
+      };
+
+      if (event.event_type === 'BILLING.SUBSCRIPTION.ACTIVATED') {
+        const { uid, plan } = lerReferencia(resource.custom_id);
+        if (uid && (await assinaturaAtiva(resource.id))) {
+          await firestoreMergeDoc(env, 'subscriptions', uid, {
+            status: 'Ativa',
+            gateway: 'paypal',
+            externalSubscriptionId: resource.id,
+            ...(plan ? { plan } : {}),
+          });
+        }
       }
+
+      if (event.event_type === 'PAYMENT.SALE.COMPLETED') {
+        const { uid, plan } = lerReferencia(resource.custom || resource.custom_id);
+        if (uid && (await assinaturaAtiva(resource.billing_agreement_id))) {
+          await firestoreMergeDoc(env, 'subscriptions', uid, {
+            status: 'Ativa',
+            gateway: 'paypal',
+            lastPaymentDate: resource.create_time,
+            lastPaymentValue: resource.amount?.total ? Number(resource.amount.total) : undefined,
+            ...(plan ? { plan } : {}),
+          });
+        }
+      }
+
+      if (event.event_type === 'PAYMENT.SALE.REFUSED') {
+        const { uid } = lerReferencia(resource.custom || resource.custom_id);
+        if (uid) {
+          await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Atrasada', gateway: 'paypal' });
+        }
+      }
+
+      if (event.event_type === 'BILLING.SUBSCRIPTION.CANCELLED') {
+        const { uid } = lerReferencia(resource.custom_id);
+        if (uid) {
+          await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Cancelada', gateway: 'paypal' });
+        }
+      }
+    } catch (error: any) {
+      console.error('paypal-webhook: falha ao processar aviso autêntico:', error);
+      return respostaParaRetentar();
     }
 
-    if (event.event_type === 'PAYMENT.SALE.COMPLETED') {
-      const uid = resource.custom || resource.custom_id;
-      if (uid) {
-        await firestoreMergeDoc(env, 'subscriptions', uid, {
-          status: 'Ativa',
-          gateway: 'paypal',
-          lastPaymentDate: resource.create_time,
-          lastPaymentValue: resource.amount?.total ? Number(resource.amount.total) : undefined,
-        });
-      }
-    }
-
-    if (event.event_type === 'PAYMENT.SALE.REFUSED') {
-      const uid = resource.custom || resource.custom_id;
-      if (uid) {
-        await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Atrasada', gateway: 'paypal' });
-      }
-    }
-
-    if (event.event_type === 'BILLING.SUBSCRIPTION.CANCELLED') {
-      const uid = resource.custom_id;
-      if (uid) {
-        await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Cancelada', gateway: 'paypal' });
-      }
-    }
-
-    return new Response('ok', { status: 200 });
+    return respostaOk();
   } catch (error: any) {
     console.error('paypal-webhook error:', error);
     return new Response('ok', { status: 200 });

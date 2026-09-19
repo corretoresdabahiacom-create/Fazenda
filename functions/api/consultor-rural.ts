@@ -30,6 +30,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       context?: Record<string, unknown>;
     };
 
+    if (typeof question === "string" && (question.length > 2000 || JSON.stringify(farmContext || {}).length > 60000)) {
+      return new Response(JSON.stringify({ error: "Pergunta ou dados grandes demais." }), {
+        status: 413,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     if (!question || !question.trim()) {
       return new Response(JSON.stringify({ error: "Pergunta vazia." }), {
         status: 400,
