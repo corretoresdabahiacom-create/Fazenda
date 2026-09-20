@@ -12,7 +12,11 @@ const ACTIVE_SOURCES = [
   { nome: 'Epagri/Cepa', tipo: 'oficial', cobertura: 'Só Santa Catarina', status: 'ativa' },
   { nome: 'AIBA', tipo: 'mercado', cobertura: 'Oeste da Bahia — grãos', status: 'ativa' },
   { nome: 'Scot Consultoria (Boi no Mundo)', tipo: 'internacional', cobertura: 'Comparativo internacional (8 países)', status: 'ativa' },
-  { nome: 'TradingEconomics', tipo: 'internacional', cobertura: 'Boi Gordo — referência EUA', status: 'ativa' },
+  // NÃO é referência dos EUA: espelha o mesmo indicador nacional B3/CEPEA
+  // (ver comentário em functions/api/_marketQuote.ts normalizeTradingEconomics)
+  // — corrigido de "referência EUA"/"internacional" depois de confirmado
+  // que o valor é sempre o mesmo do Cepea/Esalq, só via outro agregador.
+  { nome: 'TradingEconomics', tipo: 'mercado', cobertura: 'Boi Gordo — mesmo indicador B3/CEPEA, via agregador americano', status: 'ativa' },
   { nome: 'Yahoo Finance', tipo: 'internacional', cobertura: 'Futuros EUA (CBOT/ICE/CME)', status: 'ativa' },
   { nome: 'Frankfurter (BCE)', tipo: 'oficial', cobertura: 'Câmbio — todas as moedas', status: 'ativa' },
   { nome: 'Banco Central do Brasil (PTAX)', tipo: 'oficial', cobertura: 'Câmbio — reserva', status: 'ativa' },
