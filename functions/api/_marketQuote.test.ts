@@ -246,11 +246,81 @@ describe('Cenário 14: Bahia não possui determinada cotação', () => {
 });
 
 describe('Cenário 15: Fonte possui somente preço nacional', () => {
-  it('TradingEconomics não define estado (é referência nacional/internacional) — nunca finge ser de um estado específico', () => {
+  it('TradingEconomics não define estado (é referência nacional) — nunca finge ser de um estado específico', () => {
     const data = { preco: 347.7, unidade: 'R$/@ (15kg)', sourceUrl: 'x', fetchedAt: '2026-09-09T00:00:00.000Z' };
     const result = normalizeTradingEconomics(data, 'boi_gordo', 'Boi Gordo');
     expect(result[0].state).toBeNull();
-    expect(result[0].sourceKind).toBe('internacional');
+    // sourceKind 'mercado', não 'internacional' — ver bug abaixo.
+    expect(result[0].sourceKind).toBe('mercado');
+  });
+});
+
+describe('Bug real reportado em auditoria: TradingEconomics rotulado como "Estados Unidos"', () => {
+  it('NÃO marca marketPlace como "Estados Unidos" nem sourceKind como "internacional" — é o mesmo indicador B3/CEPEA, só espelhado por outro agregador (não é preço americano de verdade)', () => {
+    const data = { preco: 352.9, unidade: 'R$/@ (15kg)', sourceUrl: 'https://tradingeconomics.com/commodity/beef', fetchedAt: '2026-09-20T16:01:01.917Z' };
+    const result = normalizeTradingEconomics(data, 'boi_gordo', 'Boi Gordo');
+    expect(result).toHaveLength(1);
+    expect(result[0].marketPlace).not.toBe('Estados Unidos');
+    expect(result[0].marketPlace).toBeNull();
+    expect(result[0].sourceKind).not.toBe('internacional');
+    expect(result[0].sourceKind).toBe('mercado');
+    // A fonte e a URL continuam presentes — só o rótulo de país/tipo mudou.
+    expect(result[0].source).toBe('TradingEconomics');
+    expect(result[0].sourceUrl).toBe('https://tradingeconomics.com/commodity/beef');
+  });
+});
+
+describe('Bug real reportado em auditoria: "Boi no Mundo" descartava 7 de 8 países', () => {
+  it('valida preço em US$/@ contra a faixa em dólar, não a faixa em real — sem isso, todo país com preço abaixo de 150 (a faixa BRL do boi gordo) era descartado como "inválido"', () => {
+    // Valores reais observados em produção (US$/@) — todos exceto a
+    // China ficavam abaixo do piso da faixa em real (150) e eram
+    // descartados por engano antes desta correção.
+    const data = {
+      paises: [
+        { pais: 'Brasil', atual: '67,93', haUmAno: '60,00' },
+        { pais: 'Argentina', atual: '82,11', haUmAno: '70,00' },
+        { pais: 'Uruguai', atual: '87,00', haUmAno: '75,00' },
+        { pais: 'Paraguai', atual: '82,65', haUmAno: '70,00' },
+        { pais: 'Austrália', atual: '99,16', haUmAno: '90,00' },
+        { pais: 'Irlanda', atual: '110,64', haUmAno: '100,00' },
+        { pais: 'Estados Unidos', atual: '114,37', haUmAno: '105,00' },
+        { pais: 'China', atual: '159,79', haUmAno: '150,00' },
+      ],
+      unidade: 'US$/@ (15kg)', sourceUrl: 'x', fetchedAt: '2026-09-20T15:58:44.008Z',
+    };
+    const result = normalizeBoiMundo(data, 'boi_gordo', 'Boi Gordo');
+    expect(result).toHaveLength(8);
+    expect(result.every(q => q.isAvailable)).toBe(true);
+    expect(result.every(q => q.price !== null)).toBe(true);
+    expect(result.find(q => q.marketPlace === 'Brasil')?.price).toBe(67.93);
+    expect(result.find(q => q.marketPlace === 'Estados Unidos')?.price).toBe(114.37);
+    expect(result.find(q => q.marketPlace === 'China')?.price).toBe(159.79);
+  });
+
+  it('continua descartando valor grosseiramente errado em dólar (ex: erro de leitura que gera 3 ou 5000)', () => {
+    const data = {
+      paises: [
+        { pais: 'Brasil', atual: '67,93', haUmAno: '60,00' },
+        { pais: 'Erro de leitura (perto de zero)', atual: '3,00', haUmAno: '60,00' },
+        { pais: 'Erro de leitura (absurdo)', atual: '5000,00', haUmAno: '60,00' },
+      ],
+      unidade: 'US$/@ (15kg)', sourceUrl: 'x', fetchedAt: '2026-09-20T15:58:44.008Z',
+    };
+    const result = normalizeBoiMundo(data, 'boi_gordo', 'Boi Gordo');
+    expect(result.find(q => q.marketPlace === 'Brasil')?.isAvailable).toBe(true);
+    expect(result.find(q => q.marketPlace === 'Erro de leitura (perto de zero)')?.isAvailable).toBe(false);
+    expect(result.find(q => q.marketPlace === 'Erro de leitura (absurdo)')?.isAvailable).toBe(false);
+  });
+
+  it('isValidPrice: mesmo valor numérico pode ser válido em USD e inválido em BRL (e vice-versa) — a faixa depende da moeda', () => {
+    // 68 é plausível como boi gordo em US$/@ mas bem abaixo da faixa em R$/@.
+    expect(isValidPrice(68, 'boi_gordo', 'USD')).toBe(true);
+    expect(isValidPrice(68, 'boi_gordo', 'BRL')).toBe(false);
+    // 352,90 é plausível em R$/@ mas muito acima de qualquer boi em US$/@.
+    expect(isValidPrice(352.9, 'boi_gordo', 'BRL')).toBe(true);
+    expect(isValidPrice(352.9, 'boi_gordo', 'USD')).toBe(false);
+    // Sem moeda especificada, mantém o comportamento antigo (assume BRL).
+    expect(isValidPrice(352.9, 'boi_gordo')).toBe(true);
   });
 });
 

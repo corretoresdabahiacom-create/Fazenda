@@ -30,6 +30,9 @@ export type SourceKind = 'oficial' | 'mercado' | 'internacional';
 // duplicada aqui de propósito (não importada) porque functions/ e src/
 // podem ter resolução de caminho diferente na build da Cloudflare
 // Function — mais seguro manter uma cópia pequena e local.
+//
+// IMPORTANTE: estas faixas foram pensadas pra preço em REAL (BRL). Ver
+// FAIXAS_SANIDADE_USD logo abaixo pra quem vem em dólar.
 const FAIXAS_SANIDADE: Record<string, [number, number]> = {
   boi_gordo: [150, 600], vaca: [130, 550], novilho: [130, 550], novilha: [130, 550],
   soja: [60, 250], milho: [20, 130], cafe: [400, 3500], cafe_arabica: [400, 3500], cafe_conilon: [300, 2500],
@@ -38,9 +41,33 @@ const FAIXAS_SANIDADE: Record<string, [number, number]> = {
   suinos: [2, 18], frango: [2, 15], leite: [0.8, 6], sorgo: [20, 100],
 };
 
-export function isValidPrice(price: unknown, produto?: string): price is number {
+// BUG CRÍTICO ENCONTRADO E CORRIGIDO: normalizeBoiMundo() (Scot
+// Consultoria — comparativo internacional) devolve preço em US$/@, mas
+// isValidPrice() estava aplicando SEMPRE a faixa em R$ (150-600) — que
+// é ~5x maior que qualquer valor em dólar. Resultado real observado em
+// produção: dos 8 países da tabela, só a China (159,79 US$/@, que por
+// coincidência cai dentro de 150-600) passava; Brasil (67,93), Argentina
+// (82,11), Uruguai (87,00), Paraguai (82,65), Austrália (99,16), Irlanda
+// (110,64) e Estados Unidos (114,37) eram todos descartados em silêncio
+// como "preço inválido" — o comparativo internacional virava um único
+// país sem nenhum aviso do motivo.
+//
+// Faixa em dólar com a mesma folga generosa da faixa em real (a faixa
+// BRL do boi gordo vai de 150 a 600 pra um valor real de ~350, quase 4x
+// de margem pra cima e pra baixo) — aqui, 30 a 300 US$/@ cobre com folga
+// os 8 países realmente observados (67,93 a 159,79) sem deixar de pegar
+// erro grosseiro de leitura. "Boi no Mundo" só publica preço de boi
+// gordo (não tem série própria de vaca/novilho/novilha), por isso os
+// quatro aliases apontam pra mesma faixa — mesmo critério já usado na
+// tabela em real acima.
+const FAIXAS_SANIDADE_USD: Record<string, [number, number]> = {
+  boi_gordo: [30, 300], vaca: [30, 300], novilho: [30, 300], novilha: [30, 300],
+};
+
+export function isValidPrice(price: unknown, produto?: string, currency: 'BRL' | 'USD' = 'BRL'): price is number {
   if (typeof price !== 'number' || isNaN(price) || !isFinite(price) || price <= 0) return false;
-  const faixa = produto ? FAIXAS_SANIDADE[produto] : undefined;
+  const tabela = currency === 'USD' ? FAIXAS_SANIDADE_USD : FAIXAS_SANIDADE;
+  const faixa = produto ? tabela[produto] : undefined;
   if (faixa && (price < faixa[0] || price > faixa[1])) return false;
   return true;
 }
@@ -323,16 +350,34 @@ export function normalizeAiba(data: any, productId: string, productLabel: string
   });
 }
 
+// BUG CRÍTICO ENCONTRADO E CORRIGIDO: esta função rotulava a cotação
+// como marketPlace "Estados Unidos" e sourceKind "internacional" — mas
+// a TradingEconomics (ver comentário no topo de tradingeconomics.ts)
+// não publica preço de boi americano nenhum: ela espelha o MESMO
+// indicador brasileiro B3/CEPEA (a página tem "Beef" só porque é como o
+// site em inglês chama o contrato de Boi Gordo da B3), convertido pra
+// R$/@. Ou seja, o valor aqui é sempre idêntico (ou quase) ao de
+// Cepea/Esalq, só que buscado por um agregador diferente.
+//
+// Rotulado como "Estados Unidos" ao lado do comparativo internacional
+// real (Scot "Boi no Mundo", que TEM China/Argentina/EUA/etc. de
+// verdade), isso criava a falsa impressão de uma segunda fonte
+// internacional independente confirmando o preço — quando na prática é
+// o MESMO dado nacional contado duas vezes. Agora: sourceKind "mercado"
+// (é dado nacional, como Notícias Agrícolas) e marketPlace null (não é
+// uma praça/local — é o indicador nacional inteiro, sem localização
+// própria). O nome da fonte ("TradingEconomics") e a URL continuam
+// aparecendo normalmente pra quem quiser conferir a origem.
 export function normalizeTradingEconomics(data: any, productId: string, productLabel: string): MarketQuote[] {
   if (!isValidPrice(data?.preco, productId)) return [];
   return [{
     productId, productLabel,
-    state: null, stateCode: null, region: null, municipality: null, marketPlace: 'Estados Unidos',
+    state: null, stateCode: null, region: null, municipality: null, marketPlace: null,
     price: data.preco,
     currency: 'BRL', unit: data.unidade || 'R$/@',
     priceType: 'indicador',
     date: null, fetchedAt: data.fetchedAt || new Date().toISOString(),
-    source: 'TradingEconomics', sourceUrl: data.sourceUrl, sourceKind: 'internacional',
+    source: 'TradingEconomics', sourceUrl: data.sourceUrl, sourceKind: 'mercado',
     isOfficial: false, isEstimated: false, isAvailable: true,
   }];
 }
@@ -349,12 +394,15 @@ export function normalizeBoiMundo(data: any, productId: string, productLabel: st
     return {
       productId, productLabel,
       state: null, stateCode: null, region: null, municipality: null, marketPlace: p.pais,
-      price: isValidPrice(price, productId) ? price : null,
+      // Preço vem em US$/@ — precisa validar contra a faixa em dólar
+      // (FAIXAS_SANIDADE_USD), não a faixa em real. Antes usava a faixa
+      // padrão em BRL (150-600), que descartava 7 dos 8 países da tabela.
+      price: isValidPrice(price, productId, 'USD') ? price : null,
       currency: 'USD', unit: data.unidade || 'US$/@',
       priceType: 'indicador',
       date: null, fetchedAt: data.fetchedAt || new Date().toISOString(),
       source: 'Scot Consultoria (Boi no Mundo)', sourceUrl: data.sourceUrl, sourceKind: 'internacional',
-      isOfficial: false, isEstimated: false, isAvailable: isValidPrice(price, productId),
+      isOfficial: false, isEstimated: false, isAvailable: isValidPrice(price, productId, 'USD'),
     };
   });
 }

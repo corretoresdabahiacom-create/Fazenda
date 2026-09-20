@@ -739,7 +739,9 @@ const FONTES_ATIVAS = [
   { nome: 'Epagri/Cepa', cobertura: 'Só Santa Catarina', tipo: 'Oficial (Governo de SC)' },
   { nome: 'AIBA', cobertura: 'Oeste da Bahia — grãos', tipo: 'Associação de produtores' },
   { nome: 'Scot Consultoria (Boi no Mundo)', cobertura: 'Comparativo internacional', tipo: 'Mercado' },
-  { nome: 'TradingEconomics', cobertura: 'Boi Gordo — referência EUA', tipo: 'Mercado (internacional)' },
+  // NÃO é referência dos EUA — espelha o mesmo indicador nacional
+  // B3/CEPEA (mesmo dado do Notícias Agrícolas, via outro agregador).
+  { nome: 'TradingEconomics', cobertura: 'Boi Gordo — mesmo indicador B3/CEPEA, via agregador americano', tipo: 'Mercado (agregador)' },
   { nome: 'Yahoo Finance', cobertura: 'Futuros dos EUA (CBOT/ICE/CME)', tipo: 'Mercado (internacional)' },
   { nome: 'Frankfurter (BCE)', cobertura: 'Câmbio — todas as moedas', tipo: 'Oficial (Banco Central Europeu)' },
   { nome: 'Banco Central do Brasil (PTAX)', cobertura: 'Câmbio — reserva', tipo: 'Oficial (BCB)' },
