@@ -83,6 +83,28 @@ export function isValidPrice(price: unknown, produto?: string, currency: 'BRL' |
 // produtos totalmente diferentes como se fossem o mesmo. Essa função
 // filtra a linha ANTES de virar um MarketQuote; se não achar o nome do
 // produto no texto da linha, descarta (nunca assume).
+//
+// BUG CRÍTICO ENCONTRADO E CORRIGIDO (auditoria externa, item 3): o \b
+// (limite de palavra) do JavaScript só reconhece [A-Za-z0-9_] como
+// "caractere de palavra" — uma letra acentuada como "é" NÃO conta. Por
+// isso /\bcaf[ée]\b/i NUNCA casava com "Café" (a grafia real usada por
+// toda fonte), porque o \b logo depois do "é" cai entre dois caracteres
+// "não-palavra" (o "é" e o espaço/fim de texto seguinte) e a asserção
+// falha silenciosamente — sem erro, só zero resultado. Consequência
+// real em produção: /api/quotes?product=cafe sempre devolvia 0
+// cotações (totalEncontradas: 0), mesmo com /api/cotacoes?produto=cafe
+// trazendo Arábica, Robusta e 7 praças físicas de verdade — porque só o
+// primeiro endpoint filtra linha/tabela pelo nome do produto usando
+// este alias.
+//
+// limitePalavra() resolve isso tratando também as letras acentuadas
+// latinas (À-ÿ, que cobre á é í ó ú â ê ô ã õ ç e maiúsculas) como
+// "caractere de palavra" nas bordas do casamento, via lookaround em vez
+// de \b.
+function limitePalavra(padraoInterno: string): RegExp {
+  return new RegExp(`(?<![\\wÀ-ÿ])(?:${padraoInterno})(?![\\wÀ-ÿ])`, 'i');
+}
+
 const PRODUTO_ALIASES: Record<string, RegExp> = {
   boi_gordo: /boi gordo(?!\s*\(china\))|indicador do boi\b/i,
   vaca: /vaca gorda|indicador da vaca/i,
@@ -92,7 +114,7 @@ const PRODUTO_ALIASES: Record<string, RegExp> = {
   milho: /\bmilho\b/i,
   sorgo: /\bsorgo\b/i,
   algodao: /algod[ãa]o/i,
-  cafe: /\bcaf[ée]\b/i,
+  cafe: limitePalavra('caf[ée]'),
   cafe_arabica: /caf[ée].*ar[áa]bic[ao]/i,
   cafe_conilon: /caf[ée].*(conilon|robusta)/i,
   arroz: /\barroz\b/i,
@@ -145,6 +167,30 @@ export interface MarketQuote {
 
 // ---- Normalizadores: um por fonte, cada um sabendo ler o formato
 // específico daquela API e devolver MarketQuote[] ----
+
+// BUG CRÍTICO ENCONTRADO E CORRIGIDO (auditoria externa, item 4): os
+// normalizadores de IEA-SP, Incaper e AIBA convertiam preço BR pra
+// número fazendo só `.replace(',', '.')`, sem antes remover o PONTO de
+// milhar. Isso funciona pra preço pequeno tipo "342,50" (vira "342.50",
+// certo), mas quebra qualquer preço com milhar: "1.497,50" (café real
+// da AIBA) virava "1.497.50" — dois pontos — e Number() disso é NaN,
+// então isValidPrice rejeita e a cotação some em silêncio (nenhum
+// erro, só o valor nunca aparece). Confirmado com dado real em
+// produção: Café R$ 1.497,50/sc e Caroço de Algodão R$ 1.000,00/t da
+// AIBA nunca chegavam ao usuário.
+//
+// parsePrecoBR() centraliza a conversão certa: SÓ remove os pontos
+// (tratando como milhar) quando o texto também tem vírgula — se não
+// tiver vírgula nenhuma, mantém o ponto como está (pode já ser
+// decimal), pra não corromper um valor que por acaso venha nesse
+// formato de outra fonte no futuro.
+function parsePrecoBR(texto: unknown): number {
+  let limpo = String(texto ?? '').replace(/[^\d,.-]/g, '');
+  if (limpo.includes(',')) {
+    limpo = limpo.replace(/\./g, '').replace(',', '.');
+  }
+  return Number(limpo);
+}
 
 // Acha a célula de preço numa linha — prioriza formato "123,45" (preço
 // de verdade), e só cai pro critério largo (qualquer célula com dígito)
@@ -201,6 +247,14 @@ function detectarEstado(texto: string): string | null {
 // como "a prazo" que são um número diferente por natureza, não uma
 // fonte "discordando") na mesma lista, causando alertas de divergência
 // completamente falsos — bug real reportado em produção.
+//
+// "cafe" usa limitePalavra() (definida acima, junto de PRODUTO_ALIASES)
+// em vez de \b direto — é a MESMA causa raiz do item 3: \bcaf[ée]\b
+// nunca casava com "Café" (grafia real das fontes) por causa do limite
+// de palavra do JS não reconhecer "é" como caractere de palavra. Aqui
+// o efeito era ainda mais direto: TODAS as tabelas de café ficavam de
+// fora do filtro, e normalizeNoticiasAgricolas('cafe') sempre devolvia
+// lista vazia.
 const TABELA_ALIASES: Record<string, RegExp> = {
   boi_gordo: /\bboi gordo\b|indicador do boi\b/i,
   vaca: /vaca gorda|indicador da vaca/i,
@@ -210,7 +264,7 @@ const TABELA_ALIASES: Record<string, RegExp> = {
   milho: /\bmilho\b/i,
   sorgo: /\bsorgo\b/i,
   algodao: /algod[ãa]o/i,
-  cafe: /\bcaf[ée]\b/i,
+  cafe: limitePalavra('caf[ée]'),
   arroz: /\barroz\b/i,
   feijao: /feij[ãa]o/i,
   trigo: /\btrigo\b/i,
@@ -246,7 +300,10 @@ export function normalizeNoticiasAgricolas(data: any, productId: string, product
     const isFuturo = /pregão|futuro|vencimento/i.test(table.heading || '');
     for (const row of (table.rows || []).slice(1)) {
       const priceCell = findPriceCell(row);
-      const price = priceCell ? Number(priceCell.replace(/[^\d,.-]/g, '').replace('.', '').replace(',', '.')) : null;
+      // Usa parsePrecoBR() (mesmo motivo do item 4: essa linha já
+      // tratava o ponto de milhar antes, mas só o PRIMEIRO — sem /g —
+      // então um valor de 7 dígitos como "1.234.567,89" ainda quebraria.
+      const price = priceCell ? parsePrecoBR(priceCell) : null;
       const localTexto = row[0] || '';
       const estadoDetectado = detectarEstado(localTexto);
       quotes.push({
@@ -280,7 +337,7 @@ export function normalizeIeaSp(data: any, productId: string, productLabel: strin
   return data.recebidosPelosProdutores
     .filter((row: any) => rowMatchesProduct(String(row.produto || ''), productId))
     .map((row: any) => {
-    const price = Number(String(row.preco).replace(',', '.'));
+    const price = parsePrecoBR(row.preco); // item 4: "1.546,58" não virava mais NaN
     return {
       productId, productLabel,
       state: 'São Paulo', stateCode: 'SP', region: null, municipality: null, marketPlace: null,
@@ -299,7 +356,9 @@ export function normalizeIncaperEs(data: any, productId: string, productLabel: s
   return data.precos
     .filter((row: any) => rowMatchesProduct(String(row.produto || ''), productId))
     .map((row: any) => {
-    const price = Number(String(row.medio).replace('R$', '').replace(',', '.').trim());
+    // parsePrecoBR já remove "R$", espaços e qualquer outro símbolo —
+    // não precisa mais tirar "R$" manualmente antes (item 4).
+    const price = parsePrecoBR(row.medio);
     return {
       productId, productLabel,
       state: 'Espírito Santo', stateCode: 'ES', region: null, municipality: null, marketPlace: row.produto || null,
@@ -336,7 +395,10 @@ export function normalizeAiba(data: any, productId: string, productLabel: string
   return data.rows
     .filter((row: any) => rowMatchesProduct(String(row.produto || ''), productId))
     .map((row: any) => {
-    const price = Number(String(row.preco).replace(',', '.'));
+    // Item 4: valores reais da AIBA como "1.497,50" (Café) e "1.000,00"
+    // (Caroço de Algodão) viravam NaN aqui e a cotação sumia — confirmado
+    // em produção. parsePrecoBR corrige.
+    const price = parsePrecoBR(row.preco);
     return {
       productId, productLabel,
       state: 'Bahia', stateCode: 'BA', region: 'Oeste da Bahia', municipality: null, marketPlace: null,
@@ -390,7 +452,10 @@ export function normalizeTradingEconomics(data: any, productId: string, productL
 export function normalizeBoiMundo(data: any, productId: string, productLabel: string): MarketQuote[] {
   if (!data?.paises?.length) return [];
   return data.paises.map((p: any): MarketQuote => {
-    const price = Number(String(p.atual).replace(',', '.'));
+    // Mesma correção do item 4 aplicada por consistência (nenhum valor
+    // real observado aqui passou de milhar até agora, mas evita o
+    // mesmo bug se um país aparecer com preço maior no futuro).
+    const price = parsePrecoBR(p.atual);
     return {
       productId, productLabel,
       state: null, stateCode: null, region: null, municipality: null, marketPlace: p.pais,

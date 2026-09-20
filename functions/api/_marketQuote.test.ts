@@ -400,3 +400,79 @@ describe('unidadeCanonica / filtrarPorUnidade (histórico sem misturar unidades)
     expect(r.unidade).toBeNull();
   });
 });
+
+describe('Bug real reportado em auditoria (item 3): /api/quotes?product=cafe sempre devolvia 0 resultados', () => {
+  it('normalizeNoticiasAgricolas reconhece tabela de "Café" (com acento) — antes o \\b do JS nunca casava com "é"', () => {
+    // Dado real observado em produção: /api/cotacoes?produto=cafe traz
+    // essas tabelas, mas /api/quotes?product=cafe devolvia 0 porque
+    // TABELA_ALIASES.cafe usava /\bcaf[ée]\b/i, que nunca casa com
+    // "Café" seguido de espaço (limite de palavra do JS não reconhece
+    // letra acentuada como caractere de palavra).
+    const data = {
+      tables: [
+        { heading: 'Indicador Café Arábica - Cepea/Esalq', source: 'Cepea/Esalq', rows: [['Data', 'Valor R$'], ['18/09/2026', '1.546,58']] },
+        { heading: 'Milho - Referência CEPEA', source: 'Cepea/Esalq', rows: [['Data', 'R$/sc'], ['18/09/2026', '69,29']] },
+      ],
+      sourceUrl: 'x', fetchedAt: '2026-09-20T00:00:00.000Z',
+    };
+    const result = normalizeNoticiasAgricolas(data, 'cafe', 'Café');
+    expect(result).toHaveLength(1);
+    expect(result[0].price).toBe(1546.58);
+    expect(result[0].source).toBe('Cepea/Esalq');
+  });
+
+  it('não volta a casar "Cafeeiro" ou outra palavra que só começa com "café" — a correção não pode ficar frouxa demais', () => {
+    const data = {
+      tables: [
+        { heading: 'Cafeeiro - Mudas e Insumos', source: 'x', rows: [['Item', 'Preço'], ['Muda', '5,00']] },
+      ],
+      sourceUrl: 'x', fetchedAt: '2026-09-20T00:00:00.000Z',
+    };
+    expect(normalizeNoticiasAgricolas(data, 'cafe', 'Café')).toEqual([]);
+  });
+
+  it('continua reconhecendo produtos sem acento na borda (controle — não pode ter regredido)', () => {
+    const data = {
+      tables: [{ heading: 'Indicador do Boi Gordo Esalq / B3', source: 'Cepea/Esalq', rows: [['Data', 'R$/@'], ['18/09/2026', '352,90']] }],
+      sourceUrl: 'x', fetchedAt: '2026-09-20T00:00:00.000Z',
+    };
+    expect(normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo')).toHaveLength(1);
+  });
+});
+
+describe('Bug real reportado em auditoria (item 4): preço com separador de milhar virava NaN e a cotação sumia', () => {
+  it('AIBA: "1.497,50" (Café) e "1.000,00" (Caroço de Algodão) — valores reais observados em produção', () => {
+    const data = {
+      rows: [
+        { produto: 'Café', unidade: 'Saca 60kg', preco: '1.497,50', variacaoPct: '+1,70', data: '' },
+        { produto: 'Caroço de Algodão', unidade: 'Tonelada', preco: '1.000,00', variacaoPct: '+2,56', data: '' },
+      ],
+      sourceUrl: 'https://aiba.org.br/cotacoes/',
+    };
+    const resultadoCafe = normalizeAiba(data, 'cafe', 'Café');
+    expect(resultadoCafe).toHaveLength(1);
+    expect(resultadoCafe[0].price).toBe(1497.5);
+    expect(resultadoCafe[0].isAvailable).toBe(true);
+  });
+
+  it('IEA-SP: preço de 4 dígitos com milhar não vira NaN', () => {
+    const data = { recebidosPelosProdutores: [{ produto: 'Boi gordo', unidade: '@', preco: '1.234,56' }] };
+    // Fora da faixa de sanidade do boi gordo de propósito (testa só o parsing) —
+    // usa um produto sem faixa de sanidade configurada pra isolar o teste.
+    const result = normalizeIeaSp(data, 'produto_sem_faixa_configurada', 'X');
+    expect(result[0].price).toBe(1234.56);
+    expect(result[0].isAvailable).toBe(true);
+  });
+
+  it('Incaper: "R$ 1.234,56" (com prefixo de moeda e milhar) é parseado corretamente', () => {
+    const data = { precos: [{ produto: 'Boi Gordo Castrado', minimo: 'R$ 1.000,00', medio: 'R$ 1.234,56', maximo: 'R$ 1.500,00' }] };
+    const result = normalizeIncaperEs(data, 'produto_sem_faixa_configurada', 'X');
+    expect(result[0].price).toBe(1234.56);
+  });
+
+  it('continua funcionando pra preço pequeno sem milhar (controle — não pode ter regredido)', () => {
+    const data = { rows: [{ produto: 'Soja Disponível', unidade: 'Saca 60kg', preco: '145,88', data: '' }], sourceUrl: 'x' };
+    const result = normalizeAiba(data, 'soja', 'Soja');
+    expect(result[0].price).toBe(145.88);
+  });
+});
