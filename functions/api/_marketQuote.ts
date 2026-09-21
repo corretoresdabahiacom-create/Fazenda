@@ -151,11 +151,20 @@ export interface MarketQuote {
   region: string | null;      // região dentro do estado, quando existir (ex: "Oeste da Bahia")
   municipality: string | null;
   marketPlace: string | null; // praça específica citada pela fonte, se houver
+  // Rótulo que a fonte usa na primeira coluna quando ele NÃO é um lugar
+  // — hoje só o mês do contrato futuro ("Setembro/2026"). Antes esse
+  // texto era gravado como se fosse município/praça (item 6); agora ele
+  // tem um campo próprio, então a informação não se perde nem
+  // contamina o seletor de localização.
+  referenceLabel: string | null;
   price: number | null;       // null = sem cotação disponível (nunca 0 por padrão ausente)
   currency: 'BRL' | 'USD';
   unit: string;               // unidade tal como a fonte informou (ex: "R$/@", "Saca 60kg")
   priceType: PriceType;
-  date: string | null;        // data da cotação em si (quando a fonte informar)
+  // Data em que a FONTE publicou este preço, em ISO "AAAA-MM-DD"
+  // (item 5). null = a fonte não informa data — nunca preencher com a
+  // hora da busca, que é o que `fetchedAt` significa.
+  date: string | null;
   fetchedAt: string;          // quando o app buscou o dado (sempre presente)
   source: string;             // nome da fonte
   sourceUrl: string;          // URL de onde veio
@@ -190,6 +199,177 @@ function parsePrecoBR(texto: unknown): number {
     limpo = limpo.replace(/\./g, '').replace(',', '.');
   }
   return Number(limpo);
+}
+
+// ---- Data da cotação (itens 5, 6, 7 e 8 da auditoria externa) ----
+//
+// CONTEXTO DO BUG (item 5): o campo `date` do MarketQuote era preenchido
+// com `data.fetchedAt` — ou seja, com a hora em que O APP BUSCOU o dado,
+// não com a data em que A FONTE publicou aquele preço. Na prática isso
+// fazia a tela dizer "Atualizado em 21/09/2026 14:15" pra um Indicador
+// CEPEA que a própria página do Notícias Agrícolas rotula como
+// "Atualizado em: 18/09/2026" — três dias mais velho. Pra quem usa o
+// preço pra negociar boi, essa diferença é o tipo de coisa que faz o
+// produtor fechar negócio com um número errado achando que é de hoje.
+//
+// A data real SEMPRE existe no dado bruto: cada tabela do Notícias
+// Agrícolas termina com uma linha de rodapé no formato
+// ["Atualizado em: 18/09/2026", "Ver histórico"], e algumas variam pra
+// "Valores do dia: 18/09/2026" ou "Última atualização: 14:02 (21/09)".
+// Tabelas do tipo indicador ainda trazem a data na PRIMEIRA COLUNA da
+// própria linha de preço (["18/09/2026", "352,90", "0,10%"]).
+//
+// Formatos observados de verdade nas respostas de produção — nenhum
+// destes é hipotético:
+//   "Atualizado em: 18/09/2026"            (maioria das tabelas)
+//   "Valores do dia: 18/09/2026"           (INDICADORES CEPEA)
+//   "Última atualização: 14:02 (21/09)"    (CHICAGO/NYBOT/B3 — sem ano)
+//   "... prazo de 20 dias Atualizado em: 17/09/2026"  (nota longa + data)
+const MESES_PT: Record<string, number> = {
+  janeiro: 1, fevereiro: 2, março: 3, marco: 3, abril: 4, maio: 5, junho: 6,
+  julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12,
+  jan: 1, fev: 2, mar: 3, abr: 4, mai: 5, jun: 6,
+  jul: 7, ago: 8, set: 9, out: 10, nov: 11, dez: 12,
+};
+
+const DATA_COMPLETA_RE = /(\d{1,2})\/(\d{1,2})\/(\d{4})/;
+const DATA_ANO_CURTO_RE = /(\d{1,2})\/(\d{1,2})\/(\d{2})(?!\d)/;
+// "(21/09)" de "Última atualização: 14:02 (21/09)" — dia/mês sem ano.
+const DATA_SEM_ANO_RE = /\((\d{1,2})\/(\d{1,2})\)/;
+
+function montarIso(ano: number, mes: number, dia: number): string | null {
+  if (!(mes >= 1 && mes <= 12) || !(dia >= 1 && dia <= 31)) return null;
+  const d = new Date(Date.UTC(ano, mes - 1, dia));
+  // Rejeita data que "estoura" o mês (ex: 31/02 viraria 03/03).
+  if (d.getUTCFullYear() !== ano || d.getUTCMonth() !== mes - 1 || d.getUTCDate() !== dia) return null;
+  return d.toISOString().slice(0, 10);
+}
+
+// Converte o horário UTC pro dia do calendário no Brasil (UTC-3) antes
+// de extrair só a parte da data. Sem isso, uma consulta feita às 22h de
+// Brasília (01h UTC do dia seguinte) seria comparada como se fosse do
+// dia seguinte, criando um "1 dia de atraso" que não existe.
+export function diaLocalBR(iso?: string | null): string | null {
+  if (!iso) return null;
+  const t = new Date(iso).getTime();
+  if (!isFinite(t)) return null;
+  return new Date(t - 3 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * Extrai a data da cotação de um texto solto da fonte e devolve no
+ * formato ISO "AAAA-MM-DD" (ou null quando não há data reconhecível).
+ *
+ * `referencia` é o instante da busca (fetchedAt), usado só pra decidir o
+ * ANO quando a fonte publica a data sem ele (caso do "(21/09)"): usa o
+ * ano da referência e, se isso jogar a data pra mais de 2 dias no
+ * futuro, assume que é do ano anterior (vira a virada de ano, quando a
+ * página ainda mostra "(30/12)" e já estamos em janeiro).
+ */
+export function parseDataCotacao(texto: unknown, referencia?: string | null): string | null {
+  const s = String(texto ?? '');
+  if (!s) return null;
+
+  const completa = s.match(DATA_COMPLETA_RE);
+  if (completa) return montarIso(Number(completa[3]), Number(completa[2]), Number(completa[1]));
+
+  const anoCurto = s.match(DATA_ANO_CURTO_RE);
+  if (anoCurto) return montarIso(2000 + Number(anoCurto[3]), Number(anoCurto[2]), Number(anoCurto[1]));
+
+  const semAno = s.match(DATA_SEM_ANO_RE);
+  if (semAno) {
+    const base = diaLocalBR(referencia) || new Date().toISOString().slice(0, 10);
+    const anoBase = Number(base.slice(0, 4));
+    const candidata = montarIso(anoBase, Number(semAno[2]), Number(semAno[1]));
+    if (!candidata) return null;
+    const diff = (Date.parse(candidata) - Date.parse(base)) / 86400000;
+    if (diff > 2) return montarIso(anoBase - 1, Number(semAno[2]), Number(semAno[1]));
+    return candidata;
+  }
+  return null;
+}
+
+/**
+ * Normaliza pra ISO uma data que a fonte já entrega em campo próprio
+ * (AIBA, Epagri). Se o formato não for reconhecido, devolve o texto
+ * original limpo em vez de null — melhor mostrar "18-set" do que
+ * esconder a informação. Quem compara datas (resumirAtualidade) só
+ * considera valores no formato ISO, então texto solto nunca vira conta
+ * errada.
+ */
+export function normalizarDataIso(texto: unknown, referencia?: string | null): string | null {
+  const s = String(texto ?? '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) return s.slice(0, 10);
+  return parseDataCotacao(s, referencia) || s;
+}
+
+// BUG ENCONTRADO E CORRIGIDO (item 6): a primeira célula da linha era
+// copiada direto pra `municipality` e `marketPlace` sem nenhuma checagem
+// de que aquilo era mesmo um LUGAR. Como várias tabelas do Notícias
+// Agrícolas usam a primeira coluna pra data ("18/09/2026") ou pro mês do
+// contrato futuro ("Setembro/2026"), o app acabava oferecendo "18/09/2026"
+// e "Setembro/2026" como se fossem praças/municípios — inclusive dentro
+// do seletor de localização montado a partir de /api/quotes.
+//
+// Só considera "rótulo de data/período" quando o texto INTEIRO é isso —
+// "SP Barretos", "MG Triângulo" e "Rio Grande do Sul" continuam sendo
+// tratados como local normalmente.
+export function textoEhDataOuPeriodo(texto: unknown): boolean {
+  const s = String(texto ?? '').trim();
+  if (!s) return false;
+  if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(s)) return true;          // 18/09/2026
+  if (/^\(?\d{1,2}\/\d{1,2}\)?$/.test(s)) return true;             // (21/09) ou 21/09
+  if (/^\d{1,2}\/\d{4}$/.test(s)) return true;                     // 09/2026
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return true;                  // 2026-09-18
+  // "Setembro/2026", "Set/26", "SET 2026", "Out 2026"
+  const mesAno = s.match(/^([a-zà-ÿ]{3,9})[\s/\-.]*(\d{2,4})$/i);
+  if (mesAno && MESES_PT[mesAno[1].toLowerCase()] !== undefined) return true;
+  return false;
+}
+
+// Linhas de rodapé que as fontes colocam DENTRO da <table> — não são
+// cotação nenhuma, são a legenda/data da tabela. Antes elas viravam uma
+// "cotação" fantasma: findPriceCell() pegava "Atualizado em: 18/09/2026"
+// como se fosse a célula de preço, parsePrecoBR() devolvia 18092026, e o
+// registro só não aparecia na tela porque a faixa de sanidade do produto
+// descartava o número. Pra produto SEM faixa cadastrada (ovos, cacau,
+// mandioca, laranja...) não havia nada segurando: o número da data
+// entrava como preço de verdade. Agora a linha é descartada antes disso.
+const RODAPE_RE = /atualizad[oa] em|[úu]ltima atualiza[çc][ãa]o|valores do dia|ver hist[óo]rico|mais cota[çc]|^fonte:/i;
+
+export function isLinhaRodape(row: string[]): boolean {
+  return RODAPE_RE.test((row || []).join(' '));
+}
+
+/**
+ * Data que a própria tabela declara ("Atualizado em: 18/09/2026" e
+ * variantes), procurada de baixo pra cima porque o rodapé é sempre a
+ * última linha. Devolve ISO ou null — nunca inventa a data de hoje.
+ */
+export function extrairDataTabela(table: any, referencia?: string | null): string | null {
+  const linhas: string[][] = table?.rows || [];
+  for (let i = linhas.length - 1; i >= 0; i--) {
+    const texto = (linhas[i] || []).join(' ');
+    const marcador = texto.match(/(?:atualizad[oa] em|[úu]ltima atualiza[çc][ãa]o|valores do dia)\s*:?\s*(.*)$/i);
+    if (marcador) {
+      const data = parseDataCotacao(marcador[1], referencia);
+      if (data) return data;
+    }
+  }
+  // Sem rodapé com data: tabela de indicador traz a data na 1ª coluna da
+  // linha de preço. (Mesma ordem usada por dataDaTabela() em
+  // src/lib/dataCotacao.ts — as duas cópias precisam concordar.)
+  for (const linha of linhas.slice(1)) {
+    if (isLinhaRodape(linha)) continue;
+    const primeira = (linha[0] || '').trim();
+    if (textoEhDataOuPeriodo(primeira)) {
+      const data = parseDataCotacao(primeira, referencia);
+      if (data) return data;
+    }
+  }
+  return null;
 }
 
 // Acha a célula de preço numa linha — prioriza formato "123,45" (preço
@@ -298,27 +478,44 @@ export function normalizeNoticiasAgricolas(data: any, productId: string, product
   const quotes: MarketQuote[] = [];
   for (const table of [...tabelasAtualFiltradas, ...tabelasFuturo]) {
     const isFuturo = /pregão|futuro|vencimento/i.test(table.heading || '');
+    // Data que a tabela declara no próprio rodapé (item 5) — vale pra
+    // todas as linhas dela que não tenham data própria na 1ª coluna.
+    const dataTabela = extrairDataTabela(table, data.fetchedAt);
     for (const row of (table.rows || []).slice(1)) {
+      // Rodapé ("Atualizado em: …", "Ver histórico") não é cotação —
+      // ver comentário em isLinhaRodape (itens 5 e 6).
+      if (isLinhaRodape(row)) continue;
       const priceCell = findPriceCell(row);
       // Usa parsePrecoBR() (mesmo motivo do item 4: essa linha já
       // tratava o ponto de milhar antes, mas só o PRIMEIRO — sem /g —
       // então um valor de 7 dígitos como "1.234.567,89" ainda quebraria.
       const price = priceCell ? parsePrecoBR(priceCell) : null;
-      const localTexto = row[0] || '';
-      const estadoDetectado = detectarEstado(localTexto);
+      const localTexto = (row[0] || '').trim();
+      // Item 5: tabela de indicador traz a data da cotação na 1ª coluna
+      // (["18/09/2026", "352,90", "0,10%"]) — essa é a data mais precisa
+      // que existe pra essa linha, melhor até que a do rodapé.
+      const dataDaLinha = textoEhDataOuPeriodo(localTexto) ? parseDataCotacao(localTexto, data.fetchedAt) : null;
+      // Item 6: "18/09/2026" e "Setembro/2026" não são lugares.
+      const ehRotuloDeData = textoEhDataOuPeriodo(localTexto);
+      const estadoDetectado = ehRotuloDeData ? null : detectarEstado(localTexto);
       quotes.push({
         productId, productLabel,
         state: estadoDetectado, stateCode: null, region: null,
         // Se a célula era literalmente um nome de estado, não faz
         // sentido repetir o mesmo texto como "município" — só preenche
         // município/praça quando for de fato um local mais específico.
-        municipality: estadoDetectado ? null : (localTexto || null),
-        marketPlace: estadoDetectado ? null : (localTexto || null),
+        municipality: estadoDetectado || ehRotuloDeData ? null : (localTexto || null),
+        marketPlace: estadoDetectado || ehRotuloDeData ? null : (localTexto || null),
+        // Guarda o mês do contrato futuro ("Setembro/2026") sem fingir
+        // que é uma praça; data pura não vira rótulo (já vai em `date`).
+        referenceLabel: ehRotuloDeData && !dataDaLinha ? localTexto : null,
         price: isValidPrice(price, productId) ? price : null,
         currency: 'BRL',
         unit: (table.rows?.[0] || []).find((h: string) => /r\$|us\$/i.test(h)) || 'R$',
         priceType: isFuturo ? 'futuro' : 'indicador',
-        date: data.fetchedAt || null,
+        // Item 5: data REAL da fonte (linha > rodapé da tabela), nunca
+        // mais o fetchedAt disfarçado de data da cotação.
+        date: dataDaLinha || dataTabela,
         fetchedAt: data.fetchedAt || new Date().toISOString(),
         source: table.source || 'Notícias Agrícolas',
         sourceUrl: data.sourceUrl,
@@ -340,7 +537,7 @@ export function normalizeIeaSp(data: any, productId: string, productLabel: strin
     const price = parsePrecoBR(row.preco); // item 4: "1.546,58" não virava mais NaN
     return {
       productId, productLabel,
-      state: 'São Paulo', stateCode: 'SP', region: null, municipality: null, marketPlace: null,
+      state: 'São Paulo', stateCode: 'SP', region: null, municipality: null, marketPlace: null, referenceLabel: null,
       price: isValidPrice(price, productId) ? price : null,
       currency: 'BRL', unit: row.unidade || '@',
       priceType: 'a_vista' as PriceType,
@@ -361,7 +558,7 @@ export function normalizeIncaperEs(data: any, productId: string, productLabel: s
     const price = parsePrecoBR(row.medio);
     return {
       productId, productLabel,
-      state: 'Espírito Santo', stateCode: 'ES', region: null, municipality: null, marketPlace: row.produto || null,
+      state: 'Espírito Santo', stateCode: 'ES', region: null, municipality: null, marketPlace: row.produto || null, referenceLabel: null,
       price: isValidPrice(price, productId) ? price : null,
       currency: 'BRL', unit: '@',
       priceType: 'a_vista' as PriceType,
@@ -380,9 +577,13 @@ export function normalizeEpagriSc(data: any, productId: string, productLabel: st
     quotes.push({
       productId, productLabel,
       state: 'Santa Catarina', stateCode: 'SC', region: null, municipality: null, marketPlace: row.praca || null,
+      referenceLabel: null,
       price: isValidPrice(row.preco, productId) ? row.preco : null,
       currency: 'BRL', unit: '@',
-      priceType: 'a_vista', date: row.data || null, fetchedAt: data.fetchedAt || new Date().toISOString(),
+      // Item 5/8: a planilha da Epagri já traz a data da cotação —
+      // padronizada aqui pra ISO, pra poder ser comparada com a das
+      // outras fontes em resumirAtualidade().
+      priceType: 'a_vista', date: normalizarDataIso(row.data, data.fetchedAt), fetchedAt: data.fetchedAt || new Date().toISOString(),
       source: 'Epagri/Cepa', sourceUrl: data.sourceUrl, sourceKind: 'oficial',
       isOfficial: true, isEstimated: false, isAvailable: isValidPrice(row.preco, productId),
     });
@@ -402,10 +603,16 @@ export function normalizeAiba(data: any, productId: string, productLabel: string
     return {
       productId, productLabel,
       state: 'Bahia', stateCode: 'BA', region: 'Oeste da Bahia', municipality: null, marketPlace: null,
+      referenceLabel: null,
       price: isValidPrice(price, productId) ? price : null,
       currency: 'BRL', unit: row.unidade || 'Saca 60kg',
       priceType: 'a_vista' as PriceType,
-      date: row.data || null, fetchedAt: data.fetchedAt || new Date().toISOString(),
+      // Item 7: a AIBA devolvia `data: ""` em TODAS as linhas (bug no
+      // adapter, corrigido em aiba-ba.ts). Aqui aceita a data da linha e,
+      // quando a página só publica uma data geral, a de referência —
+      // sem nunca cair no fetchedAt.
+      date: normalizarDataIso(row.data, data.fetchedAt) || normalizarDataIso(data.dataReferencia, data.fetchedAt),
+      fetchedAt: data.fetchedAt || new Date().toISOString(),
       source: 'AIBA', sourceUrl: data.sourceUrl, sourceKind: 'mercado' as SourceKind,
       isOfficial: false, isEstimated: false, isAvailable: isValidPrice(price, productId),
     };
@@ -435,10 +642,15 @@ export function normalizeTradingEconomics(data: any, productId: string, productL
   return [{
     productId, productLabel,
     state: null, stateCode: null, region: null, municipality: null, marketPlace: null,
+    referenceLabel: null,
     price: data.preco,
     currency: 'BRL', unit: data.unidade || 'R$/@',
     priceType: 'indicador',
-    date: null, fetchedAt: data.fetchedAt || new Date().toISOString(),
+    // A TradingEconomics não publica a data do pregão na resposta que
+    // lemos — fica null de propósito (item 8 avisa o usuário disso em
+    // vez de fingir que é de hoje).
+    date: normalizarDataIso(data.data ?? data.dataReferencia, data.fetchedAt),
+    fetchedAt: data.fetchedAt || new Date().toISOString(),
     source: 'TradingEconomics', sourceUrl: data.sourceUrl, sourceKind: 'mercado',
     isOfficial: false, isEstimated: false, isAvailable: true,
   }];
@@ -458,18 +670,122 @@ export function normalizeBoiMundo(data: any, productId: string, productLabel: st
     const price = parsePrecoBR(p.atual);
     return {
       productId, productLabel,
-      state: null, stateCode: null, region: null, municipality: null, marketPlace: p.pais,
+      state: null, stateCode: null, region: null, municipality: null, marketPlace: p.pais, referenceLabel: null,
       // Preço vem em US$/@ — precisa validar contra a faixa em dólar
       // (FAIXAS_SANIDADE_USD), não a faixa em real. Antes usava a faixa
       // padrão em BRL (150-600), que descartava 7 dos 8 países da tabela.
       price: isValidPrice(price, productId, 'USD') ? price : null,
       currency: 'USD', unit: data.unidade || 'US$/@',
       priceType: 'indicador',
-      date: null, fetchedAt: data.fetchedAt || new Date().toISOString(),
+      // O comparativo "Boi no Mundo" é publicado sem data por país;
+      // `data.data`/`dataReferencia` existem quando a página informa a
+      // data do levantamento. Null quando não informa (item 8 avisa).
+      date: normalizarDataIso(data.data ?? data.dataReferencia, data.fetchedAt),
+      fetchedAt: data.fetchedAt || new Date().toISOString(),
       source: 'Scot Consultoria (Boi no Mundo)', sourceUrl: data.sourceUrl, sourceKind: 'internacional',
       isOfficial: false, isEstimated: false, isAvailable: isValidPrice(price, productId, 'USD'),
     };
   });
+}
+
+// ---- Atualidade das fontes (item 8 da auditoria externa) ----
+//
+// PROBLEMA: o app mostra lado a lado, na mesma tela e com o mesmo peso
+// visual, cotações que NÃO são do mesmo dia. Exemplo real conferido na
+// resposta de produção de 21/09/2026 pro Boi Gordo:
+//   Cepea/Esalq (Indicador) ......... 18/09/2026
+//   Datagro (Indicador do Boi) ...... 17/09/2026
+//   Scot (Mercado Físico) ........... 17/09/2026
+//   IMEA (Boi à Vista) .............. 21/09/2026
+// São até 4 dias de diferença entre números apresentados como se
+// fossem todos "a cotação de hoje" — e o usuário não tinha como saber,
+// porque a única data exibida era a da BUSCA (item 5). Comparar preço de
+// segunda com preço de quinta e chamar isso de "divergência entre
+// fontes" é o tipo de conclusão errada que essa função evita.
+//
+// O que esta função faz é só MEDIR e DESCREVER — não descarta nenhuma
+// cotação e não escolhe "a melhor". A decisão fica com o usuário, que
+// passa a ver a data de cada fonte e um aviso quando elas não batem.
+export interface AtualidadeFonte {
+  source: string;
+  date: string | null;      // ISO "AAAA-MM-DD" ou null quando a fonte não informa
+  diasDeAtraso: number | null; // dias entre a data da fonte e hoje (Brasil)
+}
+
+export interface ResumoAtualidade {
+  dataMaisRecente: string | null;
+  dataMaisAntiga: string | null;
+  diferencaEmDias: number | null;   // entre a fonte mais nova e a mais velha
+  mesmaData: boolean;               // true = todas as fontes com data são do mesmo dia
+  fontesSemData: string[];
+  porFonte: AtualidadeFonte[];
+  aviso: string | null;             // texto pronto pra tela; null = nada a avisar
+}
+
+function formatarBR(iso: string | null): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '—';
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+}
+
+function diasEntre(deIso: string, ateIso: string): number {
+  return Math.round((Date.parse(ateIso) - Date.parse(deIso)) / 86400000);
+}
+
+export function resumirAtualidade(quotes: MarketQuote[], agora?: string | null): ResumoAtualidade {
+  const hoje = diaLocalBR(agora || new Date().toISOString())!;
+
+  // Uma entrada por FONTE (a data mais recente dela) — senão as 33
+  // praças do Scot pesariam 33 vezes mais que o indicador do Cepea na
+  // hora de montar o aviso.
+  const porFonteMap = new Map<string, string | null>();
+  for (const q of quotes) {
+    const fonte = q.source || 'Fonte não identificada';
+    // Só data em ISO entra na conta — texto solto que a fonte publicou
+    // em formato desconhecido é exibido, mas nunca vira aritmética.
+    const data = q.date && /^\d{4}-\d{2}-\d{2}$/.test(q.date) ? q.date : null;
+    const atual = porFonteMap.get(fonte);
+    if (!porFonteMap.has(fonte) || (data && (!atual || data > atual))) porFonteMap.set(fonte, data ?? atual ?? null);
+  }
+
+  const porFonte: AtualidadeFonte[] = [...porFonteMap.entries()].map(([source, date]) => ({
+    source,
+    date,
+    diasDeAtraso: date ? diasEntre(date, hoje) : null,
+  }));
+
+  const datas = porFonte.map(f => f.date).filter((d): d is string => !!d).sort();
+  const fontesSemData = porFonte.filter(f => !f.date).map(f => f.source);
+  const dataMaisRecente = datas.length ? datas[datas.length - 1] : null;
+  const dataMaisAntiga = datas.length ? datas[0] : null;
+  const diferencaEmDias = dataMaisRecente && dataMaisAntiga ? diasEntre(dataMaisAntiga, dataMaisRecente) : null;
+
+  const partes: string[] = [];
+  if (diferencaEmDias !== null && diferencaEmDias >= 1) {
+    const maisNovas = porFonte.filter(f => f.date === dataMaisRecente).map(f => f.source);
+    const maisVelhas = porFonte.filter(f => f.date === dataMaisAntiga).map(f => f.source);
+    partes.push(
+      `As fontes abaixo não são todas do mesmo dia: ${maisNovas.join(', ')} está de ${formatarBR(dataMaisRecente)} ` +
+      `e ${maisVelhas.join(', ')} de ${formatarBR(dataMaisAntiga)} (${diferencaEmDias} ${diferencaEmDias === 1 ? 'dia' : 'dias'} de diferença). ` +
+      `Diferença de preço entre elas pode ser só o tempo passado, não desacordo de mercado.`
+    );
+  }
+  const atrasoMaisRecente = dataMaisRecente ? diasEntre(dataMaisRecente, hoje) : null;
+  if (atrasoMaisRecente !== null && atrasoMaisRecente >= 2) {
+    partes.push(`A cotação mais recente é de ${formatarBR(dataMaisRecente)} — ${atrasoMaisRecente} dias atrás. Confirme na fonte antes de fechar negócio.`);
+  }
+  if (fontesSemData.length) {
+    partes.push(`${fontesSemData.length === 1 ? 'A fonte' : 'As fontes'} ${fontesSemData.join(', ')} não ${fontesSemData.length === 1 ? 'informa' : 'informam'} a data da cotação.`);
+  }
+
+  return {
+    dataMaisRecente,
+    dataMaisAntiga,
+    diferencaEmDias,
+    mesmaData: datas.length > 0 && diferencaEmDias === 0,
+    fontesSemData,
+    porFonte,
+    aviso: partes.length ? partes.join(' ') : null,
+  };
 }
 
 // ---- Unidade canônica ----

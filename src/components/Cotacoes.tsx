@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { safeUrl } from '../lib/safeUrl';
 import { mencionaNome, mencionaUf } from '../lib/estadoMatch';
+import { dataDaTabela, formatarDataBR, isLinhaRodape, resumirAtualidadeTabelas } from '../lib/dataCotacao';
 
 interface ProductDef { id: string; label: string; backendKey: string; filter?: RegExp }
 
@@ -201,9 +202,14 @@ interface RegionMatch { row: string[]; exact: boolean }
 
 function findRegionRow(table: ParsedTable, region: string, uf?: string, estadoNome?: string): RegionMatch | null {
   if (!region) return null;
-  const exactMatch = table.rows.slice(1).find(row => row.some(cell => mencionaNome(cell, region)));
+  // Item 6: a linha de rodapé da Scot cita municípios dentro da nota
+  // ("**Região de Cuiabá inclui Rondonópolis ... Atualizado em:
+  // 17/09/2026"). Sem esse filtro, buscar "Rondonópolis" casava com a
+  // NOTA e o preço vinha de findPriceCell lendo o número da data.
+  const linhas = table.rows.slice(1).filter(row => !isLinhaRodape(row));
+  const exactMatch = linhas.find(row => row.some(cell => mencionaNome(cell, region)));
   if (exactMatch) return { row: exactMatch, exact: true };
-  const nearestMatch = table.rows.slice(1).find(row => row.some(cell => {
+  const nearestMatch = linhas.find(row => row.some(cell => {
     if (uf && mencionaUf(cell, uf)) return true;
     if (estadoNome && mencionaNome(cell, estadoNome)) return true;
     return false;
@@ -217,6 +223,7 @@ function buildEstadosTable(tables: ParsedTable[]): { estado: string; valor: stri
   for (const table of tables) {
     if (classifyTable(table) !== 'atual') continue;
     for (const row of table.rows.slice(1)) {
+      if (isLinhaRodape(row)) continue; // nota/data de rodapé cita estados, mas não é cotação
       for (const estado of ESTADOS) {
         if (found.has(estado)) continue;
         const uf = UF_POR_ESTADO[estado];
@@ -278,13 +285,23 @@ function CambioCard({ label, entry, flag, paisCodigo, decimals = 4 }: { label: s
 // Botão "Ver fonte" — mostra de onde veio o dado (nome, data/hora
 // exatas, e link pra fonte original) em qualquer cotação exibida.
 // Implementado como <details> nativo, sem estado extra em React.
-function VerFonte({ fonte, dataHora, url }: { fonte: string; dataHora?: string; url: string }) {
+// ITEM 5 da auditoria externa: "Data/hora" aqui era SEMPRE a hora em que
+// o app buscou o dado (fetchedAt) — nunca a data em que a fonte publicou
+// aquele preço. Na prática a tela dizia "21/09/2026 14:15" pra um
+// indicador CEPEA que a própria fonte rotula como sendo de 18/09/2026.
+// Agora são dois campos separados e honestos: "Cotação de" (a data da
+// fonte, quando ela informa) e "Consultado em" (a hora da nossa busca).
+function VerFonte({ fonte, dataHora, dataCotacao, url }: { fonte: string; dataHora?: string; dataCotacao?: string | null; url: string }) {
   return (
     <details className="mt-1.5 text-[10px]">
       <summary className="cursor-pointer font-semibold text-theme-secondary underline decoration-dotted select-none">Ver fonte</summary>
       <div className="mt-1 pl-2 border-l-2 border-theme space-y-0.5 bg-theme-card text-theme-primary">
         <p className="text-theme-secondary"><span className="font-bold">Fonte:</span> {fonte}</p>
-        {dataHora && <p className="text-theme-secondary"><span className="font-bold">Data/hora:</span> {dataHora}</p>}
+        <p className="text-theme-secondary">
+          <span className="font-bold">Cotação de:</span>{' '}
+          {dataCotacao ? formatarDataBR(dataCotacao) : <span className="italic">não informada pela fonte</span>}
+        </p>
+        {dataHora && <p className="text-theme-secondary"><span className="font-bold">Consultado em:</span> {dataHora}</p>}
         {url ? (
           <a href={safeUrl(url)} target="_blank" rel="noopener noreferrer" className="text-[var(--primary)] font-semibold underline break-all">
             {url}
@@ -294,6 +311,34 @@ function VerFonte({ fonte, dataHora, url }: { fonte: string; dataHora?: string; 
         )}
       </div>
     </details>
+  );
+}
+
+// Selo com a data da cotação segundo a FONTE (item 5). Fica cinza
+// quando é do dia, âmbar quando já tem 2 dias ou mais, e diz
+// explicitamente quando a fonte não publica data nenhuma — em vez de
+// deixar o usuário supor que é de hoje.
+function DataCotacaoChip({ data, fetchedAt }: { data: string | null; fetchedAt?: string }) {
+  if (!data) {
+    return (
+      <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-theme-secondary text-theme-secondary whitespace-nowrap">
+        Data não informada pela fonte
+      </span>
+    );
+  }
+  // fetchedAt vem de JSON externo: se vier quebrado, new Date(NaN)
+  // .toISOString() lança RangeError e derruba a tela inteira. Cai pro
+  // relógio local nesse caso.
+  const baseMs = fetchedAt ? new Date(fetchedAt).getTime() : NaN;
+  const hoje = new Date((isFinite(baseMs) ? baseMs : Date.now()) - 3 * 3600 * 1000).toISOString().slice(0, 10);
+  const dias = Math.round((Date.parse(hoje) - Date.parse(data)) / 86400000);
+  const velho = isFinite(dias) && dias >= 2;
+  return (
+    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full whitespace-nowrap ${
+      velho ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300' : 'bg-theme-secondary text-theme-secondary'
+    }`}>
+      Cotação de {formatarDataBR(data)}{velho ? ` (${dias} dias atrás)` : ''}
+    </span>
   );
 }
 
@@ -330,7 +375,10 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
   const [ieaData, setIeaData] = useState<{ recebidosPelosProdutores: { produto: string; unidade: string; preco: string }[]; mercadoInternoInternacional: { produto: string; mercado: string; unidade: string; preco: string }[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [incaperData, setIncaperData] = useState<{ precos: { produto: string; minimo: string; medio: string; maximo: string }[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [epagriData, setEpagriData] = useState<{ boiGordo: { data: string; preco: number; praca?: string } | null; vacaGorda: { data: string; preco: number; praca?: string } | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
-  const [aibaData, setAibaData] = useState<{ rows: { produto: string; unidade: string; preco: string; variacaoPct: string; data: string }[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
+  // `dataReferencia`: data do levantamento publicada pela AIBA (item 7
+  // da auditoria — antes NENHUMA linha vinha com data, e a tela mostrava
+  // só " · -0,68%" com o separador solto onde deveria estar a data).
+  const [aibaData, setAibaData] = useState<{ rows: { produto: string; unidade: string; preco: string; variacaoPct: string; data: string }[]; dataReferencia?: string; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [datagroData, setDatagroData] = useState<{ precos: Record<string, string>; titulo: string | null; sourceUrl: string; fetchedAt: string } | null>(null);
   const [scotPracasData, setScotPracasData] = useState<{ pracas: any[]; estadosCobertos: string[]; fechamento: string | null; sourceUrl: string; fetchedAt: string } | null>(null);
   const [cooperfeiraData, setCooperfeiraData] = useState<{ praca: string; estado: string; preco: string; unidade: string; sourceUrl: string; fetchedAt: string; aviso: string } | null>(null);
@@ -533,6 +581,14 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
   const atualTables = filteredTables.filter(t => classifyTable(t) === 'atual');
   const futuroTables = filteredTables.filter(t => classifyTable(t) === 'futuro');
 
+  // ITEM 8 da auditoria externa: os quadros mostrados juntos nem sempre
+  // são do mesmo dia (caso real conferido em 21/09/2026 no Boi Gordo:
+  // Cepea de 18/09, Datagro e Scot de 17/09, IMEA de 21/09 — 4 dias de
+  // diferença), e nada na tela dizia isso. Sem o aviso, o usuário lê a
+  // diferença de preço entre os quadros como desacordo entre fontes,
+  // quando boa parte dela é só o tempo que passou.
+  const atualidade = data ? resumirAtualidadeTabelas(filteredTables, data.fetchedAt) : null;
+
   const uf = estado ? UF_POR_ESTADO[estado] : undefined;
   const localBusca = cidade || regiao || estado;
 
@@ -613,6 +669,9 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
     for (const t of filteredTables) {
       if (classifyTable(t) !== 'atual') continue;
       for (const row of t.rows.slice(1)) {
+        // Item 6: sem isso, "Atualizado em: 18/09/2026" (rodapé da
+        // tabela) entrava na lista de sugestões de cidade.
+        if (isLinhaRodape(row)) continue;
         const cell = row[0]?.trim();
         if (!cell || cell.length < 2 || cell.length > 40) continue;
         if (/^\d/.test(cell) || /r\$|us\$/i.test(cell)) continue;
@@ -902,6 +961,10 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                   unidade: `${maisRecente.unidade.replace('R$/', '')}${prazoTexto}${tipoTexto}`,
                   sourceUrl: '',
                   fetchedAt: maisRecente.atualizadoEm || maisRecente.dataCotacao,
+                  // Item 5: a data que VOCÊ informou ao lançar o preço é
+                  // a data da cotação; atualizadoEm é só quando o
+                  // registro foi mexido pela última vez.
+                  dataCotacao: maisRecente.dataCotacao || null,
                 };
               }
             }
@@ -919,6 +982,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
               unidade: cooperfeiraData.unidade,
               sourceUrl: cooperfeiraData.sourceUrl,
               fetchedAt: cooperfeiraData.fetchedAt,
+              dataCotacao: null, // a página da Cooperfeira não publica a data do levantamento
             };
           }
           // Scot Consultoria por praça — a fonte mais granular que temos
@@ -948,6 +1012,9 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
               unidade: escolhida.unidade.replace('R$/', ''),
               sourceUrl: scotPracasData.sourceUrl,
               fetchedAt: scotPracasData.fetchedAt,
+              // Item 5: a Scot publica a data de fechamento na própria
+              // página — usar ela em vez da hora da nossa busca.
+              dataCotacao: scotPracasData.fechamento || null,
             };
           };
 
@@ -957,21 +1024,23 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
           if (estadoEfetivo === 'São Paulo' && ieaData) {
             const keyword = IEA_KEYWORDS[produto];
             const row = keyword ? ieaData.recebidosPelosProdutores.find(r => keyword.test(r.produto)) : null;
-            if (row) return { fonte: 'IEA-SP', preco: row.preco, unidade: row.unidade, sourceUrl: ieaData.sourceUrl, fetchedAt: ieaData.fetchedAt };
+            // O adapter do IEA-SP ainda não captura a data do boletim —
+            // fica sem data (a tela diz isso) em vez de exibir a hora da busca.
+            if (row) return { fonte: 'IEA-SP', preco: row.preco, unidade: row.unidade, sourceUrl: ieaData.sourceUrl, fetchedAt: ieaData.fetchedAt, dataCotacao: null };
           }
           if (estadoEfetivo === 'Espírito Santo' && incaperData) {
             const keyword = INCAPER_KEYWORDS[produto];
             const row = keyword ? incaperData.precos.find(r => keyword.test(r.produto)) : null;
-            if (row) return { fonte: 'Incaper', preco: row.medio, unidade: '@', sourceUrl: incaperData.sourceUrl, fetchedAt: incaperData.fetchedAt };
+            if (row) return { fonte: 'Incaper', preco: row.medio, unidade: '@', sourceUrl: incaperData.sourceUrl, fetchedAt: incaperData.fetchedAt, dataCotacao: null };
           }
           if (estadoEfetivo === 'Santa Catarina' && epagriData) {
             const row = produto === 'boi_gordo' ? epagriData.boiGordo : produto === 'vaca' ? epagriData.vacaGorda : null;
-            if (row) return { fonte: 'Epagri/Cepa', preco: row.preco.toFixed(2), unidade: '@', sourceUrl: epagriData.sourceUrl, fetchedAt: epagriData.fetchedAt };
+            if (row) return { fonte: 'Epagri/Cepa', preco: row.preco.toFixed(2), unidade: '@', sourceUrl: epagriData.sourceUrl, fetchedAt: epagriData.fetchedAt, dataCotacao: row.data || null };
           }
           if (estadoEfetivo === 'Bahia' && produto !== 'boi_gordo' && aibaData) {
             const keyword = AIBA_KEYWORDS[produto];
             const row = keyword ? aibaData.rows.find(r => keyword.test(r.produto)) : null;
-            if (row) return { fonte: 'AIBA (Oeste da Bahia)', preco: row.preco, unidade: row.unidade, sourceUrl: aibaData.sourceUrl, fetchedAt: aibaData.fetchedAt };
+            if (row) return { fonte: 'AIBA (Oeste da Bahia)', preco: row.preco, unidade: row.unidade, sourceUrl: aibaData.sourceUrl, fetchedAt: aibaData.fetchedAt, dataCotacao: row.data || aibaData.dataReferencia || null };
           }
           // Datagro (redistribuído de graça pelo Giro do Boi/Canal
           // Rural) cobre 10 estados pra Boi Gordo especificamente —
@@ -981,7 +1050,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
           // acima já respondida, pra não substituir um dado de governo
           // por um de fonte comercial redistribuída.
           if (produto === 'boi_gordo' && datagroData?.precos[estadoEfetivo]) {
-            return { fonte: 'Datagro (via Giro do Boi/Canal Rural)', preco: datagroData.precos[estadoEfetivo], unidade: '@', sourceUrl: datagroData.sourceUrl, fetchedAt: datagroData.fetchedAt };
+            return { fonte: 'Datagro (via Giro do Boi/Canal Rural)', preco: datagroData.precos[estadoEfetivo], unidade: '@', sourceUrl: datagroData.sourceUrl, fetchedAt: datagroData.fetchedAt, dataCotacao: null };
           }
           // Última tentativa: Scot sem exigir praça exata (usa a primeira
           // praça do estado escolhido) — cobre Boi Gordo E Vaca em 20
@@ -1007,6 +1076,14 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
             <div className="space-y-2">
               <h2 className="text-sm font-bold text-theme-primary">🇧🇷 Preço no Mercado Selecionado{localBusca ? ` — ${localBusca}` : ' — Geral (Brasil)'}</h2>
               <AlertasCotacoes produto={produto} produtoLabel={produtoDef.label} quotesResponse={quotesResponse} />
+              {atualidade?.aviso && (
+                <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-3 flex items-start gap-2">
+                  <AlertTriangle size={14} className="text-amber-500 shrink-0 mt-0.5" />
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                    <strong>Atenção à data:</strong> {atualidade.aviso}
+                  </p>
+                </div>
+              )}
               {['novilho', 'novilha'].includes(produto) && !officialOverride && (
                 <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-3">
                   <p className="text-xs text-amber-800 dark:text-amber-300">
@@ -1025,7 +1102,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                   <p className={`text-[10px] mt-1 ${officialOverride.sourceUrl ? 'text-green-700 dark:text-green-300' : 'text-blue-700 dark:text-blue-300'}`}>
                     {officialOverride.sourceUrl ? `Preço oficial específico de ${estado} — mais preciso que a referência nacional abaixo.` : 'Preço lançado manualmente no Painel Admin — confira a data antes de usar pra negociar.'}
                   </p>
-                  <VerFonte fonte={officialOverride.fonte} dataHora={officialOverride.fetchedAt ? new Date(officialOverride.fetchedAt).toLocaleString('pt-BR') : undefined} url={officialOverride.sourceUrl || ''} />
+                  <VerFonte fonte={officialOverride.fonte} dataCotacao={(officialOverride as any).dataCotacao || null} dataHora={officialOverride.fetchedAt ? new Date(officialOverride.fetchedAt).toLocaleString('pt-BR') : undefined} url={officialOverride.sourceUrl || ''} />
                 </div>
               )}
               {!primaryAtual && <p className="text-xs text-theme-secondary bg-theme-card border border-theme rounded-2xl p-4 shadow-theme text-theme-primary">Nenhum dado de mercado atual encontrado para {produtoDef.label} no momento.</p>}
@@ -1050,13 +1127,17 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                       </div>
                     ))}
                   </div>
-                  <VerFonte fonte={primaryAtual.source || 'Notícias Agrícolas'} dataHora={new Date(data.fetchedAt).toLocaleString('pt-BR')} url={data.sourceUrl} />
+                  <VerFonte fonte={primaryAtual.source || 'Notícias Agrícolas'} dataCotacao={dataDaTabela(primaryAtual, data.fetchedAt)} dataHora={new Date(data.fetchedAt).toLocaleString('pt-BR')} url={data.sourceUrl} />
                 </details>
               )}
               {primaryAtual && displayRow && !officialOverride && (
                 <div className={`bg-theme-card rounded-2xl border-2 p-4 ${priceCheck.isAnomaly ? 'border-red-300 dark:border-red-700' : 'border-[var(--primary)]/20'}`}>
                   <div className="flex items-center gap-2 mb-1 flex-wrap">
                     <Badge kind="atual" />
+                    {/* Item 5: a data que a FONTE publicou, visível sem
+                        precisar abrir "Ver fonte" — antes o único dado
+                        temporal na tela era a hora da nossa busca. */}
+                    <DataCotacaoChip data={dataDaTabela(primaryAtual, data.fetchedAt)} fetchedAt={data.fetchedAt} />
                     {localBusca && !regionMatch && <span className="text-[9px] text-theme-secondary">(local não encontrado, mostrando geral)</span>}
                     {localBusca && regionMatch && !regionMatch.exact && <span className="text-[9px] text-amber-600">(local mais próximo, mesma UF)</span>}
                   </div>
@@ -1079,7 +1160,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                       </div>
                     ))}
                   </div>
-                  <VerFonte fonte={primaryAtual.source || 'Notícias Agrícolas'} dataHora={new Date(data.fetchedAt).toLocaleString('pt-BR')} url={data.sourceUrl} />
+                  <VerFonte fonte={primaryAtual.source || 'Notícias Agrícolas'} dataCotacao={dataDaTabela(primaryAtual, data.fetchedAt)} dataHora={new Date(data.fetchedAt).toLocaleString('pt-BR')} url={data.sourceUrl} />
                 </div>
               )}
               {teData && (
@@ -1167,7 +1248,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                       </div>
                       <p className="text-sm font-bold text-blue-800 dark:text-blue-200">R$ {row.preco.toFixed(2)} <span className="text-[10px] font-normal">/@</span></p>
                     </div>
-                    {epagriData.sourceUrl && <VerFonte fonte="Epagri/Cepa (Governo de Santa Catarina)" dataHora={epagriData.fetchedAt ? new Date(epagriData.fetchedAt).toLocaleString('pt-BR') : undefined} url={epagriData.sourceUrl} />}
+                    {epagriData.sourceUrl && <VerFonte fonte="Epagri/Cepa (Governo de Santa Catarina)" dataCotacao={row.data || null} dataHora={epagriData.fetchedAt ? new Date(epagriData.fetchedAt).toLocaleString('pt-BR') : undefined} url={epagriData.sourceUrl} />}
                   </div>
                 );
               })()}
@@ -1184,12 +1265,14 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                     <div className="flex items-center justify-between">
                       <div>
                         <p className="text-[10px] font-bold text-blue-800 dark:text-blue-200">🏛️ AIBA (Oeste da Bahia) — {row.produto}</p>
-                        <p className="text-[9px] text-blue-700 dark:text-blue-300">{row.data} · {row.variacaoPct}%</p>
+                        <p className="text-[9px] text-blue-700 dark:text-blue-300">
+                          {row.data || aibaData.dataReferencia || 'Data não informada pela fonte'} · {row.variacaoPct}%
+                        </p>
                       </div>
                       <p className="text-sm font-bold text-blue-800 dark:text-blue-200">R$ {row.preco} <span className="text-[10px] font-normal">/{row.unidade}</span></p>
                     </div>
                     {aibaAnomaly && <p className="text-[10px] text-red-600 font-semibold mt-1">⚠️ Valor fora da faixa esperada — confira a fonte.</p>}
-                    {aibaData.sourceUrl && <VerFonte fonte="AIBA (Associação de Agricultores e Irrigantes da Bahia)" dataHora={aibaData.fetchedAt ? new Date(aibaData.fetchedAt).toLocaleString('pt-BR') : undefined} url={aibaData.sourceUrl} />}
+                    {aibaData.sourceUrl && <VerFonte fonte="AIBA (Associação de Agricultores e Irrigantes da Bahia)" dataCotacao={row.data || aibaData.dataReferencia || null} dataHora={aibaData.fetchedAt ? new Date(aibaData.fetchedAt).toLocaleString('pt-BR') : undefined} url={aibaData.sourceUrl} />}
                   </div>
                 );
               })()}
@@ -1214,7 +1297,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                     </tbody>
                   </table>
                   <div className="px-3 pb-3">
-                    <VerFonte fonte={primaryFuturo.source || 'B3 / Notícias Agrícolas'} dataHora={new Date(data.fetchedAt).toLocaleString('pt-BR')} url={data.sourceUrl} />
+                    <VerFonte fonte={primaryFuturo.source || 'B3 / Notícias Agrícolas'} dataCotacao={dataDaTabela(primaryFuturo, data.fetchedAt)} dataHora={new Date(data.fetchedAt).toLocaleString('pt-BR')} url={data.sourceUrl} />
                   </div>
                 </div>
               )}
@@ -1341,8 +1424,22 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
             <a href={safeUrl(data.sourceUrl)} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-1.5 text-xs font-semibold text-theme-secondary py-2">
               Ver dados completos <ExternalLink size={12} />
             </a>
+            {/* Item 5: "Atualizado em <hora da busca>" dava a entender
+                que os preços eram daquele instante. Agora o rodapé
+                separa as duas coisas: a data da cotação mais recente
+                entre as fontes, e a hora em que consultamos. */}
             <p className="text-[10px] text-theme-secondary text-center">
-              Atualizado em {new Date(data.fetchedAt).toLocaleString('pt-BR')}.
+              {(() => {
+                // Usa a data do quadro PRINCIPAL (o mesmo que está no
+                // card lá em cima) — usar a data mais recente entre
+                // todos os quadros faria o rodapé contradizer o card,
+                // anunciando um dado mais novo do que o exibido.
+                const dataPrincipal = primaryAtual ? dataDaTabela(primaryAtual, data.fetchedAt) : null;
+                return dataPrincipal
+                  ? <>Cotação de {formatarDataBR(dataPrincipal)}. </>
+                  : <>A fonte não informou a data desta cotação. </>;
+              })()}
+              Consultado em {new Date(data.fetchedAt).toLocaleString('pt-BR')}.
             </p>
           </div>
         );

@@ -27,7 +27,8 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, Bell, X } from 'lucide-react';
 import { doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
-import { detectDivergence, isStale, checkTargetReached } from '../lib/alertLogic';
+import { detectDivergence, isCotacaoDefasada, checkTargetReached } from '../lib/alertLogic';
+import { formatarDataBR } from '../lib/dataCotacao';
 
 interface Alert {
   tipo: 'subiu' | 'caiu' | 'alvo_atingido' | 'divergencia_fontes' | 'desatualizada' | 'fonte_indisponivel';
@@ -65,18 +66,35 @@ export default function AlertasCotacoes({ produto, produtoLabel, quotesResponse 
       novosAlertas.push({ tipo: 'fonte_indisponivel', mensagem: `Nenhuma fonte respondeu com cotação disponível pra ${produtoLabel} agora.`, severidade: 'atencao' });
     }
 
+    // ITEM 5 da auditoria externa: este alerta olhava isStale(q.fetchedAt)
+    // — e fetchedAt é o instante em que o app buscou, que acabou de
+    // acontecer sempre. O alerta portanto NUNCA disparava, mesmo com a
+    // fonte parada há dias. Agora usa a data que a própria fonte
+    // publicou (q.date).
     for (const q of quotes) {
-      if (isStale(q.fetchedAt)) {
-        novosAlertas.push({ tipo: 'desatualizada', mensagem: `${q.source}: última busca há mais de 48h — pode estar desatualizado.`, severidade: 'atencao' });
+      if (isCotacaoDefasada(q.date)) {
+        novosAlertas.push({
+          tipo: 'desatualizada',
+          mensagem: `${q.source}: última cotação publicada em ${formatarDataBR(q.date)} — confirme na fonte antes de usar pra negociar.`,
+          severidade: 'atencao',
+        });
         break;
       }
     }
 
     const divergencia = detectDivergence(quotes);
     if (divergencia.hasDivergence) {
+      // ITEM 8: quando as duas pontas não são do mesmo dia, chamar isso
+      // de "divergência entre fontes" é errado — parte da diferença é o
+      // tempo passado entre uma publicação e outra. O alerta continua,
+      // mas dizendo o que realmente se sabe.
+      const dias = divergencia.diferencaEmDias;
+      const ressalva = dias && dias > 0
+        ? ` Atenção: as duas não são do mesmo dia (${formatarDataBR(divergencia.maisAlta!.date)} x ${formatarDataBR(divergencia.maisBaixa!.date)}) — parte da diferença pode ser só o tempo passado.`
+        : '';
       novosAlertas.push({
         tipo: 'divergencia_fontes',
-        mensagem: `Divergência entre fontes: ${divergencia.maisAlta!.source} (R$ ${divergencia.maisAlta!.price.toFixed(2)}) vs. ${divergencia.maisBaixa!.source} (R$ ${divergencia.maisBaixa!.price.toFixed(2)}) — mais de 10% de diferença.`,
+        mensagem: `Divergência entre fontes: ${divergencia.maisAlta!.source} (R$ ${divergencia.maisAlta!.price.toFixed(2)}) vs. ${divergencia.maisBaixa!.source} (R$ ${divergencia.maisBaixa!.price.toFixed(2)}) — mais de 10% de diferença.${ressalva}`,
         severidade: 'atencao',
       });
     }
