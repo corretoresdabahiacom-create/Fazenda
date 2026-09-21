@@ -34,7 +34,7 @@ const SECTIONS: Section[] = [
     icon: DollarSign,
     title: 'Cotações',
     content: [
-      'No topo, mostra o câmbio comercial (compra e venda) do Dólar, Euro, Iene, Ouro e Bitcoin em tempo real, direto do Banco Central e de outras fontes oficiais.',
+      'No topo, mostra a cotação do Dólar, Euro, Iene, Yuan, Ouro, Bitcoin e Petróleo, atualizada a cada consulta. Cada card diz de qual fonte veio aquele número. Compra e venda só aparecem separadas quando a fonte publica as duas (caso do Banco Central/PTAX e das corretoras de cripto); nas demais é uma cotação de referência só — o app não calcula spread por conta própria.',
       'Toque em "Produto selecionado" para abrir a lista completa de produtos (Boi Gordo, Vaca, Novilha, Café Arábica/Conilon, Algodão, Soja, Milho, Trigo, Laranja, Açúcar, Suínos, Frango, Leite, Arroz, Feijão, Cacau, Amendoim, Sorgo, Ovos, Mandioca, Frutas e mais) — escolha e toque em "Ok" para carregar.',
       'Escolha o estado no primeiro campo para restringir a lista de cidades disponíveis; o campo de busca ao lado mostra sozinho as cidades que realmente têm dado para o produto escolhido. O botão "Usar minha localização" preenche isso automaticamente.',
       'Se a cidade exata não tiver dado, o app busca o local mais próximo (mesmo estado) antes de cair no preço geral do Brasil — sempre avisando qual dos três casos aconteceu.',

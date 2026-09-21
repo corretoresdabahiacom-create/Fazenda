@@ -13,11 +13,26 @@
 
 interface Env {}
 
+// BUG DE HONESTIDADE ENCONTRADO E CORRIGIDO: o app mostrava dois
+// valores, COMPRA e VENDA, para todo ativo — mas a maioria das fontes
+// publica UM preço só. Onde faltava, o código fabricava o outro
+// multiplicando por um fator escolhido no próprio código: 0,998 pro
+// dólar/euro/iene/yuan (spread de 0,2%) e 0,98 pro ouro (2%). Ou seja,
+// "COMPRA R$ 708,75 / VENDA R$ 723,22" no card do Ouro não era uma
+// diferença de mercado: era o mesmo número, multiplicado por 0,98,
+// apresentado como se fosse cotação de compra. Nenhuma fonte disse
+// aquilo.
+//
+// Regra agora: `compra` é `null` quando a fonte não publica preço de
+// compra de verdade. A tela mostra um valor só, chamado "Cotação", e
+// diz de onde veio. Só BCB/PTAX, Binance e Mercado Bitcoin entregam
+// compra e venda reais — nesses, os dois continuam aparecendo.
 interface CambioEntry {
-  compra: number;
+  compra: number | null;
   venda: number;
   variacaoPct: number;
   atualizadoEm: string;
+  fonte: string;
 }
 
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
@@ -88,10 +103,13 @@ async function fetchMoeda(moeda: 'USD' | 'EUR' | 'JPY' | 'CNY', debug: string[])
         const ticker = TICKER_YAHOO_POR_MOEDA[moeda];
         const variacaoPct = ticker ? await fetchVariacao24h(ticker, debug) : 0;
         return {
-          compra: Number((rate * 0.998).toFixed(4)),
+          // A Frankfurter devolve UMA taxa de referência (média de
+          // bancos centrais), não um par compra/venda.
+          compra: null,
           venda: Number(rate.toFixed(4)),
           variacaoPct,
           atualizadoEm: data.date || new Date().toISOString(),
+          fonte: 'Frankfurter (taxa de referência de bancos centrais)',
         };
       }
       debug.push(`Frankfurter v2 ${moeda}: resposta sem "rate" utilizável (${JSON.stringify(data).slice(0, 150)}).`);
@@ -137,7 +155,9 @@ async function fetchMoeda(moeda: 'USD' | 'EUR' | 'JPY' | 'CNY', debug: string[])
       const venda = Number(fechamento.cotacaoVenda);
       if (!compra || !venda) continue;
 
-      return { compra, venda, variacaoPct: 0, atualizadoEm: fechamento.dataHoraCotacao };
+      // PTAX publica compra e venda de verdade — aqui os dois valores
+      // são da fonte, não calculados por nós.
+      return { compra, venda, variacaoPct: 0, atualizadoEm: fechamento.dataHoraCotacao, fonte: 'Banco Central do Brasil (PTAX)' };
     } catch (e: any) {
       debug.push(`BCB ${moeda} ${dateStr}: ${e?.message || String(e)}`);
       continue;
@@ -155,10 +175,12 @@ async function fetchMoeda(moeda: 'USD' | 'EUR' | 'JPY' | 'CNY', debug: string[])
         const data = (await res.json()) as any;
         if (data.lastPrice) {
           return {
-            compra: Number(data.bidPrice) || Number(data.lastPrice),
+            // bid/ask reais do livro de ofertas.
+            compra: Number(data.bidPrice) || null,
             venda: Number(data.askPrice) || Number(data.lastPrice),
             variacaoPct: Number(Number(data.priceChangePercent).toFixed(2)),
             atualizadoEm: new Date().toISOString(),
+            fonte: 'Binance (USDT/BRL)',
           };
         }
       } else {
@@ -192,12 +214,14 @@ async function fetchBitcoin(usdBrl: CambioEntry | null, debug: string[]): Promis
           ? Number((((atual - abertura) / abertura) * 100).toFixed(2))
           : 0;
         return {
-          compra: Number(entry.buy || entry.last),
+          // buy/sell reais da exchange.
+          compra: Number(entry.buy) || null,
           venda: Number(entry.sell || entry.last),
           // Bitcoin oscila mais que moeda, mas acima de 50% num dia é
           // quase certamente erro de leitura.
           variacaoPct: isFinite(variacaoPct) && Math.abs(variacaoPct) <= 50 ? variacaoPct : 0,
           atualizadoEm: new Date().toISOString(),
+          fonte: 'Mercado Bitcoin (BTC/BRL)',
         };
       }
     } else {
@@ -218,10 +242,11 @@ async function fetchBitcoin(usdBrl: CambioEntry | null, debug: string[]): Promis
       const brl = data?.bitcoin?.brl;
       if (brl) {
         return {
-          compra: Number(brl),
+          compra: null, // preço único de mercado, sem compra/venda
           venda: Number(brl),
           variacaoPct: Number((data.bitcoin.brl_24h_change || 0).toFixed(2)),
           atualizadoEm: new Date().toISOString(),
+          fonte: 'CoinGecko',
         };
       }
     } else {
@@ -240,10 +265,11 @@ async function fetchBitcoin(usdBrl: CambioEntry | null, debug: string[]): Promis
       const data = (await res.json()) as any;
       if (data.lastPrice) {
         return {
-          compra: Number(data.bidPrice) || Number(data.lastPrice),
+          compra: Number(data.bidPrice) || null,
           venda: Number(data.askPrice) || Number(data.lastPrice),
           variacaoPct: Number(Number(data.priceChangePercent).toFixed(2)),
           atualizadoEm: new Date().toISOString(),
+          fonte: 'Binance (BTC/BRL)',
         };
       }
     } else {
@@ -263,10 +289,11 @@ async function fetchBitcoin(usdBrl: CambioEntry | null, debug: string[]): Promis
         if (data.lastPrice) {
           const priceBrl = Number(data.lastPrice) * usdBrl.venda;
           return {
-            compra: Number((priceBrl * 0.999).toFixed(2)),
+            compra: null,
             venda: Number(priceBrl.toFixed(2)),
             variacaoPct: Number(Number(data.priceChangePercent).toFixed(2)),
             atualizadoEm: new Date().toISOString(),
+            fonte: 'Binance (BTC/USDT) convertido pelo dólar do dia',
           };
         }
       } else {
@@ -305,10 +332,11 @@ async function fetchGold(usdBrl: CambioEntry | null, ouroFuturoBrl: number | nul
             ? Number((((usdPerOz - anteriorOz) / anteriorOz) * 100).toFixed(2))
             : 0;
           return {
-            compra: Number((brlPerGram * 0.98).toFixed(2)),
+            compra: null, // o COMEX cota um preço, não compra/venda de balcão
             venda: Number(brlPerGram.toFixed(2)),
             variacaoPct: Math.abs(variacaoPct) <= 20 ? variacaoPct : 0,
             atualizadoEm: new Date().toISOString(),
+            fonte: 'Ouro COMEX (Yahoo Finance) convertido pelo dólar do dia',
           };
         }
         debug.push('Yahoo Finance GC=F: resposta sem regularMarketPrice utilizável.');
@@ -333,10 +361,11 @@ async function fetchGold(usdBrl: CambioEntry | null, ouroFuturoBrl: number | nul
       const price = data?.xau?.price;
       if (price > 0) {
         return {
-          compra: Number((price * 0.98).toFixed(2)),
+          compra: null,
           venda: Number(price.toFixed(2)),
           variacaoPct: 0,
           atualizadoEm: data.price_as_of || data.updated_at || new Date().toISOString(),
+          fonte: 'XAUS.com (LBMA/Kitco)',
         };
       }
       debug.push(`XAUS.com: resposta sem xau.price utilizável (${JSON.stringify(data).slice(0, 150)}).`);
@@ -350,8 +379,7 @@ async function fetchGold(usdBrl: CambioEntry | null, ouroFuturoBrl: number | nul
   // Reserva 2: se a B3 (via Notícias Agrícolas) já trouxe um valor de
   // Ouro na mesma busca do Dólar Futuro, usa direto — já vem em reais.
   if (ouroFuturoBrl && ouroFuturoBrl > 0) {
-    // Mesmo spread de compra (2%) aplicado nas outras fontes de ouro.
-    return { compra: Number((ouroFuturoBrl * 0.98).toFixed(2)), venda: ouroFuturoBrl, variacaoPct: 0, atualizadoEm: new Date().toISOString() };
+    return { compra: null, venda: ouroFuturoBrl, variacaoPct: 0, atualizadoEm: new Date().toISOString(), fonte: 'Ouro futuro B3 (via Notícias Agrícolas)' };
   }
 
   if (!usdBrl) {
@@ -376,10 +404,11 @@ async function fetchGold(usdBrl: CambioEntry | null, ouroFuturoBrl: number | nul
         const usdPerGram = closeUsdPerOz / GRAMS_PER_TROY_OUNCE;
         const brlPerGram = usdPerGram * usdBrl.venda;
         return {
-          compra: Number((brlPerGram * 0.98).toFixed(2)),
+          compra: null,
           venda: Number(brlPerGram.toFixed(2)),
           variacaoPct: 0,
           atualizadoEm: new Date().toISOString(),
+          fonte: 'Stooq (XAU/USD) convertido pelo dólar do dia',
         };
       }
     } else {
@@ -400,10 +429,11 @@ async function fetchGold(usdBrl: CambioEntry | null, ouroFuturoBrl: number | nul
         const usdPerGram = Number(data.lastPrice) / GRAMS_PER_TROY_OUNCE;
         const brlPerGram = usdPerGram * usdBrl.venda;
         return {
-          compra: Number((brlPerGram * 0.98).toFixed(2)),
+          compra: null,
           venda: Number(brlPerGram.toFixed(2)),
           variacaoPct: Number(Number(data.priceChangePercent).toFixed(2)),
           atualizadoEm: new Date().toISOString(),
+          fonte: 'Binance PAXG (ouro tokenizado) convertido pelo dólar do dia',
         };
       }
     } else {
@@ -489,10 +519,11 @@ async function fetchPetroleo(
 
     const brlPorBarril = usdPorBarril * usdBrl.venda;
     return {
-      compra: Number((brlPorBarril * 0.998).toFixed(2)),
+      compra: null, // contrato futuro tem um preço, não compra/venda
       venda: Number(brlPorBarril.toFixed(2)),
       variacaoPct,
       atualizadoEm: new Date().toISOString(),
+      fonte: `${nome} (Yahoo Finance) convertido pelo dólar do dia`,
     };
   } catch (e: any) {
     debug.push(`Yahoo Finance ${ticker}: ${e?.message || String(e)}`);
@@ -539,7 +570,11 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     const response = new Response(JSON.stringify({
       usd, eur, jpy, cny, xau, btc, brent, wti,
       dolarFuturoB3: b3Extras.dolarFuturo,
-      fonte: 'Banco Central do Brasil (PTAX oficial) — Bitcoin via Mercado Bitcoin, Ouro via B3/Stooq, Dólar Futuro via B3/Notícias Agrícolas',
+      // O campo `fonte` global foi removido: ele afirmava
+      // "Banco Central do Brasil (PTAX oficial)" para a resposta
+      // inteira, mesmo quando a cotação tinha vindo da Frankfurter, da
+      // Binance ou do Yahoo. Agora cada cotação carrega a sua própria
+      // `fonte`, que é o que a tela mostra no card.
       debug: debug.length > 0 ? debug : undefined,
     }), {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': forceRefresh ? 'no-store' : 'public, max-age=180' },
