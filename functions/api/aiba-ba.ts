@@ -40,9 +40,12 @@ function extractLines(html: string): string[] {
 // do preço (`lines[i + 1]`), a mesma que traz o percentual de variação.
 // Como o percentual era encontrado ali ("-0,68", "+1,70" aparecem certos
 // na resposta) mas a data não, ficou claro que na página real a data não
-// está nessa linha — ela vem depois dela, ou aparece uma única vez no
-// cabeçalho da seção ("Atualizado em ..."), dependendo de como o
-// WordPress renderiza o bloco.
+// está nessa linha.
+//
+// CONFIRMADO depois, com o layout real capturado por /api/aiba-ba?debug
+// em 21/09/2026 — a sequência de linhas de cada produto é:
+//   "Soja Disponível" / "Saca 60kg" / "R$ 145,88" / "-0,68%" / "18/09/2026"
+// ou seja, a data está DUAS linhas depois do preço, não uma.
 //
 // Consequência pro usuário: a cotação do Oeste da Bahia aparecia sem
 // nenhuma data, e a tela preenchia o buraco com a hora da BUSCA (item
@@ -53,12 +56,13 @@ function extractLines(html: string): string[] {
 // CORREÇÃO, em duas camadas, ambas conservadoras (na dúvida, fica sem
 // data — o app nunca inventa):
 //  1) procura a data numa JANELA de linhas ao redor do preço, não só na
-//     seguinte (cobre a variação de layout sem depender de uma posição
-//     exata que não conseguimos inspecionar daqui);
+//     seguinte — pega a posição real (i+2) sem ficar preso a ela caso o
+//     WordPress mude o bloco de novo;
 //  2) se nenhuma linha da janela tiver data, usa a data GERAL da página
-//     (o "Atualizado em DD/MM/AAAA" do bloco de cotações), devolvida
-//     também no campo `dataReferencia` — deixando explícito que é a data
-//     do levantamento inteiro, não de cada produto.
+//     ("Data da cotação mais recente: setembro 18, 2026", que fecha o
+//     bloco), devolvida também no campo `dataReferencia` — deixando
+//     explícito que é a data do levantamento inteiro, não de cada
+//     produto.
 const JANELA_BUSCA_DATA = 4;
 
 // Só aceita como data da página uma que venha anunciada por um marcador
@@ -68,7 +72,34 @@ const JANELA_BUSCA_DATA = 4;
 // com a data de uma notícia do menu lateral e carimbaria essa data em
 // todas as 10 cotações, que é justamente o tipo de dado inventado que
 // este app não faz.
-const MARCADOR_DATA_PAGINA_RE = /(?:atualizad[oa]s?\s+(?:em|at[ée])|atualiza[çc][ãa]o\s+(?:em|de)|cota[çc][õo]es\s+(?:de|do dia)|data\s+de\s+refer[êe]ncia)\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i;
+//
+// CONFIRMADO COM A PÁGINA REAL (via /api/aiba-ba?debug em 21/09/2026):
+// o marcador existe e é "Data da cotação mais recente:", mas a data vem
+// na LINHA SEGUINTE e escrita por extenso — "setembro 18, 2026". Por
+// isso o marcador e a data são procurados separadamente: o marcador
+// abre a janela, a data pode estar nele ou em até 2 linhas abaixo, em
+// formato numérico ou por extenso.
+const MARCADOR_LINHA_RE = /atualizad[oa]s?\s+(?:em|at[ée])|atualiza[çc][ãa]o\s+(?:em|de)|cota[çc][õo]es\s+(?:de|do dia)|data\s+(?:de\s+refer[êe]ncia|da\s+cota[çc][ãa]o)/i;
+
+const MESES_NOME: Record<string, number> = {
+  janeiro: 1, fevereiro: 2, março: 3, marco: 3, abril: 4, maio: 5, junho: 6,
+  julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12,
+};
+
+/** "setembro 18, 2026" ou "18 de setembro de 2026" → "18/09/2026". */
+function dataPorExtenso(texto: string): string {
+  const mesPrimeiro = texto.match(/([a-zà-ÿ]{4,9})\s+(\d{1,2})\s*,?\s*(\d{4})/i);
+  const diaPrimeiro = texto.match(/(\d{1,2})\s+de\s+([a-zà-ÿ]{4,9})\s+de\s+(\d{4})/i);
+  const achado = mesPrimeiro
+    ? { mes: mesPrimeiro[1], dia: mesPrimeiro[2], ano: mesPrimeiro[3] }
+    : diaPrimeiro
+      ? { mes: diaPrimeiro[2], dia: diaPrimeiro[1], ano: diaPrimeiro[3] }
+      : null;
+  if (!achado) return '';
+  const mes = MESES_NOME[achado.mes.toLowerCase()];
+  if (!mes) return '';
+  return `${String(achado.dia).padStart(2, '0')}/${String(mes).padStart(2, '0')}/${achado.ano}`;
+}
 
 /**
  * Procura a data do levantamento DENTRO do bloco de cotações (da
@@ -76,19 +107,27 @@ const MARCADOR_DATA_PAGINA_RE = /(?:atualizad[oa]s?\s+(?:em|at[ée])|atualiza[ç
  * cada lado), não na página inteira. Fora desse bloco há notícias e
  * rodapé do site, com datas que não têm nada a ver com os preços.
  */
-function extrairDataPagina(lines: string[], inicio: number, fim: number): string {
+export function extrairDataPagina(lines: string[], inicio: number, fim: number): string {
   const FOLGA = 8;
   const de = Math.max(0, inicio - FOLGA);
   const ate = Math.min(lines.length, fim + FOLGA);
   for (let i = de; i < ate; i++) {
-    const m = lines[i].match(MARCADOR_DATA_PAGINA_RE);
-    if (m) return m[1];
+    if (!MARCADOR_LINHA_RE.test(lines[i])) continue;
+    // A data pode estar na própria linha do marcador ou logo abaixo.
+    for (let j = i; j <= i + 2 && j < ate; j++) {
+      const numerica = lines[j].match(/(\d{1,2}\/\d{1,2}\/\d{2,4})/);
+      if (numerica) return numerica[1];
+      const extenso = dataPorExtenso(lines[j]);
+      if (extenso) return extenso;
+    }
   }
   return '';
 }
 
-function parseCotacoes(html: string): { rows: AibaRow[]; dataReferencia: string } {
-  const lines = extractLines(html);
+// Exportadas pra teste: os dois bugs do item 7 (data vazia, marcador que
+// não casava) só apareceram com o texto REAL da página, então os testes
+// alimentam estas funções com as linhas exatas capturadas em produção.
+export function parseLinhas(lines: string[]): { rows: AibaRow[]; dataReferencia: string } {
   const rows: AibaRow[] = [];
   const unidadeRe = /^(saca\s*60kg|arroba\s*\(@\)|tonelada|@|kg|ton)$/i;
   const precoRe = /^R\$\s*[\d.,]+$/i;
@@ -138,6 +177,10 @@ function parseCotacoes(html: string): { rows: AibaRow[]; dataReferencia: string 
     }
   }
   return { rows, dataReferencia: dataPagina };
+}
+
+function parseCotacoes(html: string): { rows: AibaRow[]; dataReferencia: string } {
+  return parseLinhas(extractLines(html));
 }
 
 // ?debug — devolve as linhas de texto ao redor de cada preço, exatamente
