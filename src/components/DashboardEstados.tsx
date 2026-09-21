@@ -20,6 +20,7 @@ import { db } from '../lib/firebase';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { isAdminEmail } from '../../shared/adminEmails';
 import '../styles/bandeirasEstados.css';
+import { formatarDataBR } from '../lib/dataCotacao';
 
 const ESTADOS_UF: { nome: string; uf: string; cor: string }[] = [
   { nome: 'Acre', uf: 'AC', cor: '#1a936f' },
@@ -289,6 +290,12 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
 }) {
   const [quotes, setQuotes] = useState<any[]>([]);
   const [quotesNacionais, setQuotesNacionais] = useState<any[]>([]);
+  // ITEM 8 da auditoria externa: esta tabela é exatamente onde fontes
+  // diferentes aparecem lado a lado — e era onde menos dava pra saber
+  // que elas podiam ser de dias diferentes (o Cepea publica 18/09
+  // enquanto o IMEA já está em 21/09). O resumo vem pronto de
+  // /api/quotes.
+  const [atualidade, setAtualidade] = useState<{ aviso: string | null } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -306,8 +313,9 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
         // referência nacional/internacional vem depois, rotulado.
         setQuotes(json.quotesRegionais || []);
         setQuotesNacionais(json.quotesNacionais || []);
+        setAtualidade(json.atualidade || null);
       })
-      .catch(() => { setQuotes([]); setQuotesNacionais([]); })
+      .catch(() => { setQuotes([]); setQuotesNacionais([]); setAtualidade(null); })
       .finally(() => setLoading(false));
   }, [produtoId, estado]);
 
@@ -352,12 +360,21 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
   }
 
   return (
-    <div className="bg-theme-secondary rounded-xl overflow-hidden">
+    <div className="space-y-2">
+      {atualidade?.aviso && (
+        <p className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg p-2">
+          <strong>Atenção à data:</strong> {atualidade.aviso}
+        </p>
+      )}
+      <div className="bg-theme-secondary rounded-xl overflow-hidden">
       <table className="w-full text-xs">
         <thead>
           <tr className="border-b border-theme">
             <th className="text-left p-2 font-bold text-theme-secondary">Praça/Cidade/Região</th>
             <th className="text-left p-2 font-bold text-theme-secondary">Preço</th>
+            {/* Item 5: sem esta coluna, preços de dias diferentes
+                apareciam empilhados como se fossem todos de hoje. */}
+            <th className="text-left p-2 font-bold text-theme-secondary">Data</th>
             <th className="text-left p-2 font-bold text-theme-secondary">Fonte</th>
           </tr>
         </thead>
@@ -368,16 +385,27 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
                 {(q as any).__escopoAmplo ? (
                   <span className="text-theme-secondary font-normal italic">
                     Referência {q.sourceKind === 'internacional' ? 'internacional' : 'nacional'}
-                    {q.marketPlace || q.municipality ? ` (${q.marketPlace || q.municipality})` : ''}
+                    {/* referenceLabel = mês do contrato futuro
+                        ("Setembro/2026"). Antes vinha em marketPlace
+                        (item 6); sem exibi-lo aqui, os vencimentos
+                        viravam várias linhas idênticas com preços
+                        diferentes e nada pra distinguir. */}
+                    {q.marketPlace || q.municipality || (q as any).referenceLabel
+                      ? ` (${q.marketPlace || q.municipality || (q as any).referenceLabel})`
+                      : ''}
                   </span>
                 ) : (q.marketPlace || q.municipality || q.region || estado)}
               </td>
               <td className="p-2 text-theme-primary font-bold">R$ {q.price?.toFixed(2)} <span className="font-normal text-theme-secondary">{q.unit}</span></td>
+              <td className="p-2 text-theme-secondary whitespace-nowrap">
+                {formatarDataBR((q as any).date) || <span className="italic">não informada</span>}
+              </td>
               <td className="p-2 text-theme-secondary">{q.source}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { detectDivergence, isStale, checkTargetReached } from './alertLogic';
+import { detectDivergence, isStale, isCotacaoDefasada, checkTargetReached } from './alertLogic';
 
 describe('detectDivergence (Cenário 13: duas fontes com preços diferentes)', () => {
   it('não alerta quando os preços estão próximos', () => {
@@ -165,5 +165,68 @@ describe('detectDivergence — grupos por tipo e unidade (auditoria)', () => {
       { source: 'B', price: 400, currency: 'BRL', priceType: 'a_vista' },
     ]);
     expect(r.hasDivergence).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------
+// Itens 5 e 8 da auditoria externa, na camada de alertas.
+// ---------------------------------------------------------------------
+
+describe('Item 5: alerta de cotação desatualizada olha a data da FONTE', () => {
+  const AGORA = '2026-09-21T17:00:00Z';
+
+  it('BUG ORIGINAL: o alerta usava fetchedAt, que é sempre "agora" — nunca disparava', () => {
+    // A cotação é de 5 dias atrás, mas o app buscou agora mesmo.
+    expect(isStale(AGORA)).toBe(false);                       // era isso que o alerta checava
+    expect(isCotacaoDefasada('2026-09-16', 3, AGORA)).toBe(true); // e isto é o que importa
+  });
+
+  it('cotação do dia não dispara alerta', () => {
+    expect(isCotacaoDefasada('2026-09-21', 3, AGORA)).toBe(false);
+  });
+
+  it('não alarma na segunda-feira por causa do fim de semana', () => {
+    // Sexta 18/09 vista na segunda 21/09 = 3 dias, dentro do limite.
+    expect(isCotacaoDefasada('2026-09-18', 3, AGORA)).toBe(false);
+  });
+
+  it('sem data da fonte não afirma nada (null, não false)', () => {
+    expect(isCotacaoDefasada(null, 3, AGORA)).toBeNull();
+    expect(isCotacaoDefasada('', 3, AGORA)).toBeNull();
+    expect(isCotacaoDefasada('semana 38', 3, AGORA)).toBeNull();
+  });
+});
+
+describe('Item 8: divergência entre fontes de datas diferentes', () => {
+  const q = (source: string, price: number, date: string | null) => ({
+    source, price, currency: 'BRL' as const, priceType: 'indicador', unit: 'R$/@', date,
+  });
+
+  it('marca como NÃO sendo do mesmo dia quando as pontas têm datas distintas', () => {
+    const r = detectDivergence([q('Cepea/Esalq', 352.9, '2026-09-18'), q('Datagro', 300.0, '2026-09-17')]);
+    expect(r.hasDivergence).toBe(true);
+    expect(r.mesmaData).toBe(false);
+    expect(r.diferencaEmDias).toBe(1);
+    expect(r.maisAlta!.date).toBe('2026-09-18');
+    expect(r.maisBaixa!.date).toBe('2026-09-17');
+  });
+
+  it('mesma data: divergência real entre fontes, sem ressalva', () => {
+    const r = detectDivergence([q('Cepea/Esalq', 352.9, '2026-09-18'), q('Datagro', 300.0, '2026-09-18')]);
+    expect(r.mesmaData).toBe(true);
+    expect(r.diferencaEmDias).toBe(0);
+  });
+
+  it('sem data em alguma ponta não inventa conclusão (mesmaData indefinido)', () => {
+    const r = detectDivergence([q('Cepea/Esalq', 352.9, '2026-09-18'), q('TradingEconomics', 300.0, null)]);
+    expect(r.hasDivergence).toBe(true);
+    expect(r.mesmaData).toBeUndefined();
+    expect(r.diferencaEmDias).toBeNull();
+  });
+
+  it('CONTROLE: comportamento antigo preservado pra quem não passa data', () => {
+    const r = detectDivergence([q('A', 100, null), q('B', 200, null)]);
+    expect(r.hasDivergence).toBe(true);
+    expect(r.percentualDiferenca).toBe(1);
   });
 });

@@ -12,15 +12,24 @@ export interface SimpleQuote {
   price: number | null;
   currency: 'BRL' | 'USD';
   fetchedAt?: string;
+  // Data em que a FONTE publicou o preço (ISO "AAAA-MM-DD"), diferente
+  // de fetchedAt (quando o app buscou). Item 5 da auditoria externa.
+  date?: string | null;
   priceType?: string;
   unit?: string;
 }
 
 export interface DivergenceResult {
   hasDivergence: boolean;
-  maisAlta?: { source: string; price: number };
-  maisBaixa?: { source: string; price: number };
+  maisAlta?: { source: string; price: number; date?: string | null };
+  maisBaixa?: { source: string; price: number; date?: string | null };
   percentualDiferenca?: number;
+  // ITEM 8: false quando os dois extremos comparados NÃO são do mesmo
+  // dia. Nesse caso parte da diferença é só o tempo que passou entre uma
+  // publicação e outra — não fontes discordando sobre o mesmo mercado.
+  // Quem exibe o alerta precisa dizer isso pro usuário.
+  mesmaData?: boolean;
+  diferencaEmDias?: number | null;
 }
 
 // Compara preços em BRL de múltiplas fontes pro mesmo produto — alerta
@@ -64,12 +73,50 @@ export function detectDivergence(quotes: SimpleQuote[]): DivergenceResult {
 
   const maisAltaQuote = precosBRL.find(p => p.price === max)!;
   const maisBaixaQuote = precosBRL.find(p => p.price === min)!;
+
+  // Item 8: só dá pra chamar de "divergência entre fontes" se as duas
+  // forem do mesmo dia. Caso real de produção: Cepea de 18/09 contra
+  // Datagro de 17/09 — a diferença entre elas inclui um dia inteiro de
+  // mercado. Quando não dá pra saber (alguma fonte não publica data),
+  // mesmaData fica indefinido e o alerta não afirma nada.
+  const dataAlta = ehDataIso(maisAltaQuote.date) ? maisAltaQuote.date! : null;
+  const dataBaixa = ehDataIso(maisBaixaQuote.date) ? maisBaixaQuote.date! : null;
+  const diferencaEmDias = dataAlta && dataBaixa
+    ? Math.abs(Math.round((Date.parse(dataAlta) - Date.parse(dataBaixa)) / 86400000))
+    : null;
+
   return {
     hasDivergence: true,
-    maisAlta: { source: maisAltaQuote.source, price: max },
-    maisBaixa: { source: maisBaixaQuote.source, price: min },
+    maisAlta: { source: maisAltaQuote.source, price: max, date: dataAlta },
+    maisBaixa: { source: maisBaixaQuote.source, price: min, date: dataBaixa },
     percentualDiferenca,
+    mesmaData: diferencaEmDias === null ? undefined : diferencaEmDias === 0,
+    diferencaEmDias,
   };
+}
+
+function ehDataIso(d: unknown): boolean {
+  return typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+}
+
+// ITEM 5 da auditoria externa: o alerta de "cotação desatualizada" usava
+// isStale(fetchedAt) — e fetchedAt é sempre o instante da busca, que por
+// definição acabou de acontecer. Ou seja: o alerta NUNCA disparava, nem
+// quando a fonte estava dias parada, passando uma falsa sensação de
+// dado fresco. Esta função olha a data que a FONTE publicou.
+//
+// Limite em dias (não horas): as fontes de cotação agropecuária publicam
+// uma vez por dia útil, então 3 dias já pega fim de semana + feriado sem
+// alarme falso toda segunda-feira.
+export function isCotacaoDefasada(date: string | null | undefined, limiteDias = 3, agora?: string): boolean | null {
+  if (!ehDataIso(date)) return null;   // sem data: não afirma nada
+  const base = agora ? new Date(agora) : new Date();
+  if (isNaN(base.getTime())) return null;
+  // Dia do calendário no Brasil (UTC-3), mesma conta usada em
+  // src/lib/dataCotacao.ts e em functions/api/_marketQuote.ts.
+  const hoje = new Date(base.getTime() - 3 * 3600 * 1000).toISOString().slice(0, 10);
+  const dias = Math.round((Date.parse(hoje) - Date.parse(date as string)) / 86400000);
+  return dias > limiteDias;
 }
 
 // Verifica se uma cotação está desatualizada (mais de N horas desde a

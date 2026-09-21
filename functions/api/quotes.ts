@@ -16,7 +16,7 @@ import {
   MarketQuote,
   normalizeNoticiasAgricolas, normalizeIeaSp, normalizeIncaperEs,
   normalizeEpagriSc, normalizeAiba, normalizeTradingEconomics, normalizeBoiMundo,
-  unidadeCanonica,
+  unidadeCanonica, resumirAtualidade,
 } from './_marketQuote';
 import { firestoreGetDoc, firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
 
@@ -76,12 +76,26 @@ async function talvezGravarHistorico(env: GoogleServiceAccountEnv, produto: stri
         || disponiveis[0];
     }
 
+    // ITEM 5 da auditoria externa, também aqui: o ponto do histórico era
+    // carimbado com new Date() — a hora da GRAVAÇÃO. Um preço que a
+    // Cepea publicou em 18/09 entrava na série como ponto de 21/09, e o
+    // gráfico Preço x Clima passava a correlacionar o preço com o clima
+    // do dia errado. Agora usa a data que a fonte informou, caindo pro
+    // relógio só quando ela não informa nenhuma.
+    const dataDoPonto = principal.date && /^\d{4}-\d{2}-\d{2}$/.test(principal.date)
+      ? principal.date
+      : new Date().toISOString();
+    // Se a fonte não publicou nada novo desde a última gravação, o ponto
+    // seria um duplicado do mesmo dia com data igual — não grava.
+    const ultimoPonto = pontos[pontos.length - 1];
+    if (ultimoPonto && String(ultimoPonto.data).slice(0, 10) === dataDoPonto.slice(0, 10)) return;
+
     pontos.push({
       preco: principal.price,
       fonte: principal.source,
       unidade: unidadeCanonica(principal.unit, principal.currency),
       unidadeOriginal: principal.unit,
-      data: new Date().toISOString(),
+      data: dataDoPonto,
     });
     // Mantém só os últimos 2 anos de pontos (evita o documento crescer sem limite).
     const pontosLimitados = pontos.slice(-HISTORY_MAX_POINTS);
@@ -218,10 +232,20 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     // no topo do arquivo.
     context.waitUntil(talvezGravarHistorico(context.env, produto, state, quotes));
 
+    // ITEM 8 da auditoria externa: as fontes mostradas juntas nem sempre
+    // são do mesmo dia (conferido em produção: Cepea de 18/09, Datagro e
+    // Scot de 17/09, IMEA de 21/09 — até 4 dias de diferença). Este
+    // resumo não descarta nada nem escolhe "a melhor" fonte: só mede a
+    // defasagem e devolve um aviso pronto pra tela, pra que a diferença
+    // de preço entre fontes não seja lida como desacordo de mercado
+    // quando na verdade é só tempo passado.
+    const atualidade = resumirAtualidade(quotes, new Date().toISOString());
+
     return new Response(JSON.stringify({
       product: produto,
       state: state || null,
       quotes, // mantido por compatibilidade — regionais primeiro, depois nacionais
+      atualidade,
       quotesRegionais, // só cotações que realmente batem no estado pedido — use isso pra montar filtro de localização
       quotesNacionais, // referência nacional/internacional (sem estado) — mostrar separado, nunca usar pra montar dropdown de local
       totalEncontradas: quotes.length,

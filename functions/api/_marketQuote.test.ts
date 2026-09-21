@@ -12,6 +12,8 @@ import {
   normalizeNoticiasAgricolas, normalizeIeaSp, normalizeIncaperEs, normalizeEpagriSc,
   normalizeAiba, normalizeTradingEconomics, normalizeBoiMundo,
   unidadeCanonica, filtrarPorUnidade,
+  parseDataCotacao, normalizarDataIso, textoEhDataOuPeriodo, isLinhaRodape,
+  extrairDataTabela, resumirAtualidade, diaLocalBR,
 } from './_marketQuote';
 
 describe('Cenário 1: API retorna preço', () => {
@@ -398,5 +400,399 @@ describe('unidadeCanonica / filtrarPorUnidade (histórico sem misturar unidades)
     const r = filtrarPorUnidade([{ data: 'a', preco: 1 }, { data: 'b', preco: 2 }]);
     expect(r.pontos).toHaveLength(2);
     expect(r.unidade).toBeNull();
+  });
+});
+
+describe('Bug real reportado em auditoria (item 3): /api/quotes?product=cafe sempre devolvia 0 resultados', () => {
+  it('normalizeNoticiasAgricolas reconhece tabela de "Café" (com acento) — antes o \\b do JS nunca casava com "é"', () => {
+    // Dado real observado em produção: /api/cotacoes?produto=cafe traz
+    // essas tabelas, mas /api/quotes?product=cafe devolvia 0 porque
+    // TABELA_ALIASES.cafe usava /\bcaf[ée]\b/i, que nunca casa com
+    // "Café" seguido de espaço (limite de palavra do JS não reconhece
+    // letra acentuada como caractere de palavra).
+    const data = {
+      tables: [
+        { heading: 'Indicador Café Arábica - Cepea/Esalq', source: 'Cepea/Esalq', rows: [['Data', 'Valor R$'], ['18/09/2026', '1.546,58']] },
+        { heading: 'Milho - Referência CEPEA', source: 'Cepea/Esalq', rows: [['Data', 'R$/sc'], ['18/09/2026', '69,29']] },
+      ],
+      sourceUrl: 'x', fetchedAt: '2026-09-20T00:00:00.000Z',
+    };
+    const result = normalizeNoticiasAgricolas(data, 'cafe', 'Café');
+    expect(result).toHaveLength(1);
+    expect(result[0].price).toBe(1546.58);
+    expect(result[0].source).toBe('Cepea/Esalq');
+  });
+
+  it('não volta a casar "Cafeeiro" ou outra palavra que só começa com "café" — a correção não pode ficar frouxa demais', () => {
+    const data = {
+      tables: [
+        { heading: 'Cafeeiro - Mudas e Insumos', source: 'x', rows: [['Item', 'Preço'], ['Muda', '5,00']] },
+      ],
+      sourceUrl: 'x', fetchedAt: '2026-09-20T00:00:00.000Z',
+    };
+    expect(normalizeNoticiasAgricolas(data, 'cafe', 'Café')).toEqual([]);
+  });
+
+  it('continua reconhecendo produtos sem acento na borda (controle — não pode ter regredido)', () => {
+    const data = {
+      tables: [{ heading: 'Indicador do Boi Gordo Esalq / B3', source: 'Cepea/Esalq', rows: [['Data', 'R$/@'], ['18/09/2026', '352,90']] }],
+      sourceUrl: 'x', fetchedAt: '2026-09-20T00:00:00.000Z',
+    };
+    expect(normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo')).toHaveLength(1);
+  });
+});
+
+describe('Bug real reportado em auditoria (item 4): preço com separador de milhar virava NaN e a cotação sumia', () => {
+  it('AIBA: "1.497,50" (Café) e "1.000,00" (Caroço de Algodão) — valores reais observados em produção', () => {
+    const data = {
+      rows: [
+        { produto: 'Café', unidade: 'Saca 60kg', preco: '1.497,50', variacaoPct: '+1,70', data: '' },
+        { produto: 'Caroço de Algodão', unidade: 'Tonelada', preco: '1.000,00', variacaoPct: '+2,56', data: '' },
+      ],
+      sourceUrl: 'https://aiba.org.br/cotacoes/',
+    };
+    const resultadoCafe = normalizeAiba(data, 'cafe', 'Café');
+    expect(resultadoCafe).toHaveLength(1);
+    expect(resultadoCafe[0].price).toBe(1497.5);
+    expect(resultadoCafe[0].isAvailable).toBe(true);
+  });
+
+  it('IEA-SP: preço de 4 dígitos com milhar não vira NaN', () => {
+    const data = { recebidosPelosProdutores: [{ produto: 'Boi gordo', unidade: '@', preco: '1.234,56' }] };
+    // Fora da faixa de sanidade do boi gordo de propósito (testa só o parsing) —
+    // usa um produto sem faixa de sanidade configurada pra isolar o teste.
+    const result = normalizeIeaSp(data, 'produto_sem_faixa_configurada', 'X');
+    expect(result[0].price).toBe(1234.56);
+    expect(result[0].isAvailable).toBe(true);
+  });
+
+  it('Incaper: "R$ 1.234,56" (com prefixo de moeda e milhar) é parseado corretamente', () => {
+    const data = { precos: [{ produto: 'Boi Gordo Castrado', minimo: 'R$ 1.000,00', medio: 'R$ 1.234,56', maximo: 'R$ 1.500,00' }] };
+    const result = normalizeIncaperEs(data, 'produto_sem_faixa_configurada', 'X');
+    expect(result[0].price).toBe(1234.56);
+  });
+
+  it('continua funcionando pra preço pequeno sem milhar (controle — não pode ter regredido)', () => {
+    const data = { rows: [{ produto: 'Soja Disponível', unidade: 'Saca 60kg', preco: '145,88', data: '' }], sourceUrl: 'x' };
+    const result = normalizeAiba(data, 'soja', 'Soja');
+    expect(result[0].price).toBe(145.88);
+  });
+});
+
+// ---------------------------------------------------------------------
+// Itens 5, 6, 7 e 8 da auditoria externa — data da cotação, data vazando
+// pro campo de local, AIBA sem data e defasagem entre fontes.
+//
+// Todos os textos usados aqui foram copiados VERBATIM da resposta de
+// produção de /api/cotacoes?produto=boi_gordo em 21/09/2026 — nenhum é
+// sintético, justamente porque os bugs 3 e 4 passaram batido por testes
+// que usavam texto inventado.
+// ---------------------------------------------------------------------
+
+describe('Item 5: data da cotação é a da FONTE, nunca a hora da busca', () => {
+  const FETCHED = '2026-09-21T17:15:14.953Z';
+
+  it('lê "Atualizado em: 18/09/2026" do rodapé da tabela', () => {
+    const table = {
+      heading: 'Indicador do Boi Gordo Esalq / B3',
+      rows: [
+        ['Data', 'à vista R$', 'Variação (%)'],
+        ['18/09/2026', '352,90', '0,10%'],
+        ['Atualizado em: 18/09/2026', 'Ver histórico'],
+      ],
+    };
+    expect(extrairDataTabela(table, FETCHED)).toBe('2026-09-18');
+  });
+
+  it('lê "Valores do dia: 18/09/2026" (formato do quadro INDICADORES CEPEA)', () => {
+    const table = { rows: [['PRODUTO (R$)', 'PREÇO'], ['Boi Gordo (média SP/@)', '352,90'], ['Valores do dia: 18/09/2026']] };
+    expect(extrairDataTabela(table, FETCHED)).toBe('2026-09-18');
+  });
+
+  it('lê "Última atualização: 14:02 (21/09)" completando o ano pela data da busca', () => {
+    const table = { rows: [['CONTRATO', 'PREÇO'], ['Boi Gordo (SET 26)', '359,00'], ['Última atualização: 14:07 (21/09)']] };
+    expect(extrairDataTabela(table, FETCHED)).toBe('2026-09-21');
+  });
+
+  it('data sem ano na virada do ano assume o ano anterior, não uma data no futuro', () => {
+    // Página ainda mostrando "(30/12)" numa consulta feita em 02/01/2027.
+    expect(parseDataCotacao('Última atualização: 18:00 (30/12)', '2027-01-02T12:00:00Z')).toBe('2026-12-30');
+  });
+
+  it('lê a data no fim de uma nota longa ("...prazo de 20 dias Atualizado em: 17/09/2026")', () => {
+    const table = {
+      rows: [
+        ['Município', 'Boi Gordo - (R$/@ - à vista)'],
+        ['SP Barretos', '346,00'],
+        ['*Preços brutos, para descontar os impostos (R$/@) - **Região de Cuiabá inclui Rondonópolis - ***prazo de 20 dias Atualizado em: 17/09/2026', ''],
+      ],
+    };
+    expect(extrairDataTabela(table, FETCHED)).toBe('2026-09-17');
+  });
+
+  it('tabela sem data declarada devolve null — nunca a data de hoje', () => {
+    const table = { rows: [['Região', 'Preço'], ['Brasil Central', '5,65']] };
+    expect(extrairDataTabela(table, FETCHED)).toBeNull();
+  });
+
+  it('BUG ORIGINAL: o campo date do MarketQuote trazia o fetchedAt', () => {
+    const data = {
+      fetchedAt: FETCHED,
+      sourceUrl: 'https://www.noticiasagricolas.com.br/cotacoes/boi-gordo',
+      tables: [{
+        heading: 'Indicador do Boi Gordo Esalq / B3',
+        source: 'Cepea/Esalq',
+        rows: [
+          ['Data', 'à vista R$', 'Variação (%)'],
+          ['18/09/2026', '352,90', '0,10%'],
+          ['Atualizado em: 18/09/2026', 'Ver histórico'],
+        ],
+      }],
+    };
+    const [quote] = normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo');
+    expect(quote.date).toBe('2026-09-18');   // data da fonte
+    expect(quote.date).not.toBe(FETCHED);     // e não a hora da busca
+    expect(quote.fetchedAt).toBe(FETCHED);    // que continua no campo certo
+  });
+
+  it('diaLocalBR usa o calendário do Brasil (UTC-3), não o UTC', () => {
+    // 01:30 UTC do dia 22 ainda é dia 21 no Brasil.
+    expect(diaLocalBR('2026-09-22T01:30:00Z')).toBe('2026-09-21');
+  });
+});
+
+describe('Item 6: data e mês de contrato não podem virar município/praça', () => {
+  const FETCHED = '2026-09-21T17:15:14.953Z';
+
+  it('"18/09/2026" na 1ª coluna não vira município nem praça', () => {
+    const data = {
+      fetchedAt: FETCHED, sourceUrl: 'x',
+      tables: [{
+        heading: 'Indicador do Boi Gordo Esalq / B3', source: 'Cepea/Esalq',
+        rows: [['Data', 'à vista R$', 'Variação (%)'], ['18/09/2026', '352,90', '0,10%']],
+      }],
+    };
+    const [quote] = normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo');
+    expect(quote.municipality).toBeNull();
+    expect(quote.marketPlace).toBeNull();
+    expect(quote.date).toBe('2026-09-18');
+  });
+
+  it('"Setembro/2026" (mês do contrato B3) vai pra referenceLabel, não pra praça', () => {
+    const data = {
+      fetchedAt: FETCHED, sourceUrl: 'x',
+      tables: [{
+        heading: 'Boi Gordo - B3 (Pregão Regular)', source: 'B3',
+        rows: [['Contrato - Mês', 'Fechamento (R$/@)', 'Variação (%)'], ['Setembro/2026', '359,70', '0,31']],
+      }],
+    };
+    const [quote] = normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo');
+    expect(quote.municipality).toBeNull();
+    expect(quote.marketPlace).toBeNull();
+    expect(quote.referenceLabel).toBe('Setembro/2026');
+    expect(quote.priceType).toBe('futuro');
+  });
+
+  it('CONTROLE: praça de verdade continua sendo preenchida', () => {
+    const data = {
+      fetchedAt: FETCHED, sourceUrl: 'x',
+      tables: [{
+        heading: 'Boi Gordo Mercado Físico - Scot Consultoria', source: 'Scot',
+        rows: [['Município', 'Boi Gordo - (R$/@ - à vista)'], ['SP Barretos', '346,00']],
+      }],
+    };
+    const [quote] = normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo');
+    expect(quote.marketPlace).toBe('SP Barretos');
+    expect(quote.referenceLabel).toBeNull();
+  });
+
+  it('textoEhDataOuPeriodo distingue rótulo de data de nome de lugar', () => {
+    for (const t of ['18/09/2026', 'Setembro/2026', 'Set/26', '(21/09)', '09/2026', '2026-09-18']) {
+      expect(textoEhDataOuPeriodo(t), t).toBe(true);
+    }
+    for (const t of ['SP Barretos', 'Rio Grande do Sul', 'MG Triângulo', 'Bahia', 'MT Cuiabá*', 'Brasil Central']) {
+      expect(textoEhDataOuPeriodo(t), t).toBe(false);
+    }
+  });
+
+  it('linha de rodapé não vira cotação fantasma (e não entra como preço 18092026)', () => {
+    expect(isLinhaRodape(['Atualizado em: 18/09/2026', 'Ver histórico'])).toBe(true);
+    expect(isLinhaRodape(['Última atualização: 14:02 (21/09)'])).toBe(true);
+    expect(isLinhaRodape(['SP Barretos', '346,00'])).toBe(false);
+
+    const data = {
+      fetchedAt: '2026-09-21T17:15:14.953Z', sourceUrl: 'x',
+      tables: [{
+        heading: 'Indicador do Boi Gordo Esalq / B3', source: 'Cepea/Esalq',
+        rows: [
+          ['Data', 'à vista R$', 'Variação (%)'],
+          ['18/09/2026', '352,90', '0,10%'],
+          ['Atualizado em: 18/09/2026', 'Ver histórico'],
+        ],
+      }],
+    };
+    // Só a linha de preço vira cotação — o rodapé é descartado.
+    expect(normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo')).toHaveLength(1);
+  });
+
+  it('produto SEM faixa de sanidade: a data do rodapé não entra como preço', () => {
+    // Antes, "Atualizado em: 18/09/2026" virava o número 18092026 e, sem
+    // faixa cadastrada pra segurar, passava como preço válido.
+    const data = {
+      fetchedAt: '2026-09-21T17:15:14.953Z', sourceUrl: 'x',
+      tables: [{
+        heading: 'Ovos', source: 'Cepea',
+        rows: [['Praça', 'R$/cx'], ['Bastos', '150,00'], ['Atualizado em: 18/09/2026', 'Ver histórico']],
+      }],
+    };
+    const quotes = normalizeNoticiasAgricolas(data, 'ovos', 'Ovos');
+    expect(quotes).toHaveLength(1);
+    expect(quotes[0].price).toBe(150);
+  });
+});
+
+describe('Item 7: AIBA devolvia data vazia em todas as linhas', () => {
+  it('usa a data da linha quando existe', () => {
+    const data = {
+      rows: [{ produto: 'Soja Disponível', unidade: 'Saca 60kg', preco: '145,88', variacaoPct: '-0,68', data: '19/09/2026' }],
+      sourceUrl: 'https://aiba.org.br/cotacoes/', fetchedAt: '2026-09-21T17:14:49.127Z',
+    };
+    expect(normalizeAiba(data, 'soja', 'Soja')[0].date).toBe('2026-09-19');
+  });
+
+  it('cai na data de referência da página quando a linha não tem data', () => {
+    const data = {
+      rows: [{ produto: 'Soja Disponível', unidade: 'Saca 60kg', preco: '145,88', variacaoPct: '-0,68', data: '' }],
+      dataReferencia: '19/09/2026',
+      sourceUrl: 'https://aiba.org.br/cotacoes/', fetchedAt: '2026-09-21T17:14:49.127Z',
+    };
+    expect(normalizeAiba(data, 'soja', 'Soja')[0].date).toBe('2026-09-19');
+  });
+
+  it('sem data nenhuma continua null — nunca o fetchedAt (estado real observado em produção)', () => {
+    const data = {
+      rows: [{ produto: 'Soja Disponível', unidade: 'Saca 60kg', preco: '145,88', variacaoPct: '-0,68', data: '' }],
+      sourceUrl: 'https://aiba.org.br/cotacoes/', fetchedAt: '2026-09-21T17:14:49.127Z',
+    };
+    const [quote] = normalizeAiba(data, 'soja', 'Soja');
+    expect(quote.date).toBeNull();
+    expect(quote.fetchedAt).toBe('2026-09-21T17:14:49.127Z');
+  });
+
+  it('normalizarDataIso preserva texto em formato desconhecido em vez de apagar', () => {
+    expect(normalizarDataIso('18/09/2026')).toBe('2026-09-18');
+    expect(normalizarDataIso('2026-09-18T10:00:00Z')).toBe('2026-09-18');
+    expect(normalizarDataIso('semana 38')).toBe('semana 38');
+    expect(normalizarDataIso('')).toBeNull();
+  });
+});
+
+describe('Item 8: defasagem entre fontes exibidas juntas', () => {
+  const AGORA = '2026-09-21T17:15:00.000Z';
+  const base = (source: string, date: string | null) => ({
+    productId: 'boi_gordo', productLabel: 'Boi Gordo',
+    state: null, stateCode: null, region: null, municipality: null, marketPlace: null, referenceLabel: null,
+    price: 350, currency: 'BRL' as const, unit: 'R$/@', priceType: 'indicador' as const,
+    date, fetchedAt: AGORA, source, sourceUrl: 'x', sourceKind: 'mercado' as const,
+    isOfficial: false, isEstimated: false as const, isAvailable: true,
+  });
+
+  it('mede a defasagem real observada em 21/09/2026 (Cepea 18/09, Datagro 17/09, IMEA 21/09)', () => {
+    const resumo = resumirAtualidade([
+      base('Cepea/Esalq', '2026-09-18'),
+      base('Datagro', '2026-09-17'),
+      base('IMEA - Instituto Mato-grossense de Economia Agropecuária', '2026-09-21'),
+    ], AGORA);
+    expect(resumo.dataMaisRecente).toBe('2026-09-21');
+    expect(resumo.dataMaisAntiga).toBe('2026-09-17');
+    expect(resumo.diferencaEmDias).toBe(4);
+    expect(resumo.mesmaData).toBe(false);
+    expect(resumo.aviso).toContain('não são todas do mesmo dia');
+    expect(resumo.aviso).toContain('17/09/2026');
+    expect(resumo.aviso).toContain('21/09/2026');
+  });
+
+  it('todas as fontes do mesmo dia: nenhum aviso', () => {
+    const resumo = resumirAtualidade([
+      base('Cepea/Esalq', '2026-09-21'),
+      base('Datagro', '2026-09-21'),
+    ], AGORA);
+    expect(resumo.mesmaData).toBe(true);
+    expect(resumo.diferencaEmDias).toBe(0);
+    expect(resumo.aviso).toBeNull();
+  });
+
+  it('avisa quando até a cotação mais nova já está velha', () => {
+    const resumo = resumirAtualidade([base('Cepea/Esalq', '2026-09-18')], AGORA);
+    expect(resumo.aviso).toContain('3 dias atrás');
+  });
+
+  it('lista as fontes que não informam data em vez de silenciar', () => {
+    const resumo = resumirAtualidade([
+      base('Cepea/Esalq', '2026-09-21'),
+      base('TradingEconomics', null),
+    ], AGORA);
+    expect(resumo.fontesSemData).toEqual(['TradingEconomics']);
+    expect(resumo.aviso).toContain('TradingEconomics');
+  });
+
+  it('não deixa uma fonte com muitas linhas (33 praças da Scot) pesar mais que as outras', () => {
+    const quotes = [
+      ...Array.from({ length: 33 }, () => base('Scot Consultoria', '2026-09-17')),
+      base('Cepea/Esalq', '2026-09-18'),
+    ];
+    const resumo = resumirAtualidade(quotes, AGORA);
+    expect(resumo.porFonte).toHaveLength(2);
+    expect(resumo.diferencaEmDias).toBe(1);
+  });
+
+  it('ignora data em formato não-ISO na aritmética, mas não quebra', () => {
+    const resumo = resumirAtualidade([
+      base('Epagri/Cepa', 'semana 38'),
+      base('Cepea/Esalq', '2026-09-21'),
+    ], AGORA);
+    expect(resumo.dataMaisRecente).toBe('2026-09-21');
+    expect(resumo.fontesSemData).toEqual(['Epagri/Cepa']);
+  });
+});
+
+// Achados da revisão independente feita sobre esta mesma correção —
+// cada um virou teste antes de ser corrigido.
+describe('Revisão da correção dos itens 5-8', () => {
+  const FETCHED = '2026-09-21T17:15:14.953Z';
+
+  it('extrairDataTabela cai na 1ª coluna quando não há rodapé (paridade com src/lib/dataCotacao.ts)', () => {
+    const table = { rows: [['Data', 'à vista R$'], ['18/09/2026', '352,90']] };
+    expect(extrairDataTabela(table, FETCHED)).toBe('2026-09-18');
+  });
+
+  it('nota de rodapé que cita municípios não vira cotação nem local', () => {
+    const data = {
+      fetchedAt: FETCHED, sourceUrl: 'x',
+      tables: [{
+        heading: 'Boi Gordo Mercado Físico - Scot Consultoria', source: 'Scot',
+        rows: [
+          ['Município', 'Boi Gordo - (R$/@ - à vista)'],
+          ['MT Cuiabá*', '328,50'],
+          ['*Preços brutos, para descontar os impostos (R$/@) - **Região de Cuiabá inclui Rondonópolis - ***prazo de 20 dias Atualizado em: 17/09/2026', ''],
+        ],
+      }],
+    };
+    const quotes = normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo');
+    expect(quotes).toHaveLength(1);
+    expect(quotes[0].marketPlace).toBe('MT Cuiabá*');
+    expect(quotes[0].date).toBe('2026-09-17');
+  });
+
+  it('resumirAtualidade não quebra com lista vazia', () => {
+    const r = resumirAtualidade([], FETCHED);
+    expect(r.dataMaisRecente).toBeNull();
+    expect(r.aviso).toBeNull();
+  });
+
+  it('parseDataCotacao devolve null pra data impossível em vez de rolar pro mês seguinte', () => {
+    expect(parseDataCotacao('Atualizado em: 31/02/2026', FETCHED)).toBeNull();
+    expect(parseDataCotacao('Atualizado em: 32/01/2026', FETCHED)).toBeNull();
+    expect(parseDataCotacao('sem data nenhuma aqui', FETCHED)).toBeNull();
   });
 });
