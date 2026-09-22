@@ -38,6 +38,10 @@ export function rotuloDoSlot(slot: AdSlot): string {
  * veiculação fora do período contratado.
  */
 export function hojeBR(agora?: string | Date): string {
+  // Já veio um dia pronto ("AAAA-MM-DD"): devolve como está. Sem isto,
+  // diaLocalBR("2026-09-22") leria a data como meia-noite UTC e voltaria
+  // um dia, jogando toda a janela de veiculação 24h pra trás.
+  if (typeof agora === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(agora)) return agora;
   const instante = agora instanceof Date ? agora.toISOString() : (agora ?? new Date().toISOString());
   return diaLocalBR(instante) ?? new Date().toISOString().slice(0, 10);
 }
@@ -87,7 +91,12 @@ export function anunciosDoSlot(
 // depois por id. Sem o desempate, dois anúncios com o mesmo `order` (o que
 // acontecia porque o Painel usava `ads.length`, que repete depois de uma
 // exclusão) trocavam de posição a cada render.
-function compararOrdem(a: Advertisement, b: Advertisement): number {
+//
+// É exportada porque o Painel Admin precisa listar na MESMA ordem que o
+// carrossel: com `order` repetido (os anúncios antigos), uma ordenação sem
+// desempate mostrava ao admin uma sequência diferente da que o usuário vê,
+// e aí clicar "subir" movia o anúncio errado.
+export function compararOrdem(a: Advertisement, b: Advertisement): number {
   const oa = Number.isFinite(a.order) ? a.order : Number.MAX_SAFE_INTEGER;
   const ob = Number.isFinite(b.order) ? b.order : Number.MAX_SAFE_INTEGER;
   if (oa !== ob) return oa - ob;
@@ -150,27 +159,50 @@ export function urlDeVideoSegura(valor: unknown): string | undefined {
   return normalizarEmbed(u);
 }
 
+const ID_YOUTUBE = /^[A-Za-z0-9_-]{6,20}$/;
+
 // O admin costuma colar o link que aparece na barra do navegador
-// ("youtube.com/watch?v=ID"), que NÃO funciona dentro de um iframe — o
-// YouTube recusa com "refused to connect" e o anúncio fica um retângulo
-// preto. Converte pro endereço de incorporação.
+// ("youtube.com/watch?v=ID", "youtube.com/shorts/ID"), que NÃO funciona
+// dentro de um iframe — o YouTube recusa com "refused to connect" e o
+// anúncio fica um retângulo preto. Converte pro endereço de incorporação.
+//
+// Shorts entra aqui porque hoje é o formato em que a agência costuma
+// entregar o criativo em vídeo; /live também, para transmissão gravada.
 function normalizarEmbed(u: URL): string {
   const host = u.hostname.toLowerCase();
+  const partes = u.pathname.replace(/^\/+/, '').split('/');
+
   if (host === 'youtu.be') {
-    const id = u.pathname.replace(/^\/+/, '').split('/')[0];
-    if (/^[A-Za-z0-9_-]{6,20}$/.test(id)) return `https://www.youtube-nocookie.com/embed/${id}`;
-    return u.href;
+    return ID_YOUTUBE.test(partes[0]) ? embedYoutube(partes[0]) : u.href;
   }
+
   if (host.endsWith('youtube.com') || host.endsWith('youtube-nocookie.com')) {
     if (u.pathname === '/watch') {
       const id = u.searchParams.get('v');
-      if (id && /^[A-Za-z0-9_-]{6,20}$/.test(id)) return `https://www.youtube-nocookie.com/embed/${id}`;
+      return id && ID_YOUTUBE.test(id) ? embedYoutube(id) : u.href;
+    }
+    // /shorts/ID, /live/ID, /v/ID — nenhum desses é incorporável como
+    // está; só /embed/ID já vem pronto.
+    if (['shorts', 'live', 'v'].includes(partes[0]) && ID_YOUTUBE.test(partes[1] || '')) {
+      return embedYoutube(partes[1]);
     }
     return u.href;
   }
+
   if (host === 'vimeo.com') {
-    const id = u.pathname.replace(/^\/+/, '').split('/')[0];
-    if (/^\d+$/.test(id)) return `https://player.vimeo.com/video/${id}`;
+    if (!/^\d+$/.test(partes[0])) return u.href;
+    // Vídeo "não listado" do Vimeo tem um hash de privacidade no caminho
+    // (vimeo.com/123456789/9f8e7d6c5b). Descartar esse hash fazia o
+    // player responder "Private video" — ele precisa ir no parâmetro h.
+    const hash = partes[1];
+    return /^[A-Za-z0-9]+$/.test(hash || '')
+      ? `https://player.vimeo.com/video/${partes[0]}?h=${hash}`
+      : `https://player.vimeo.com/video/${partes[0]}`;
   }
+
   return u.href;
+}
+
+function embedYoutube(id: string): string {
+  return `https://www.youtube-nocookie.com/embed/${id}`;
 }

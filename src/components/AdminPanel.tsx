@@ -17,7 +17,7 @@ import {
   AdminNotification, Advertisement, AdContentType, AdSlot, AppExpense,
 } from '../types';
 import {
-  AD_SLOTS, AD_SLOT_IDS, rotuloDoSlot, dentroDaJanela, hojeBR, proximaOrdem,
+  AD_SLOTS, AD_SLOT_IDS, rotuloDoSlot, compararOrdem, dentroDaJanela, hojeBR, proximaOrdem,
   urlDeImagemSegura, urlDeVideoSegura,
 } from '../lib/anuncios';
 import { format } from 'date-fns';
@@ -585,6 +585,7 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
   const [form, setForm] = useState<Partial<Advertisement>>(formVazio());
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [reordenando, setReordenando] = useState(false);
 
   const MAX_AD_IMAGE_BYTES = 650_000;
 
@@ -654,11 +655,29 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
 
   const slotsSelecionados = form.slots ?? [...AD_SLOT_IDS];
 
-  // O botão de salvar fica travado enquanto não dá pra veicular: sem tela
-  // marcada o anúncio não apareceria em lugar nenhum, e sem conteúdo
-  // apareceria um cartão vazio com o selo "Publicidade".
-  const temConteudo = !!(form.title?.trim() || form.text?.trim() || form.imageUrl?.trim() || form.videoUrl?.trim());
-  const podeSalvar = !uploading && slotsSelecionados.length > 0 && temConteudo;
+  // O botão de salvar fica travado enquanto não dá pra veicular.
+  //
+  // Checar só "o campo não está vazio" não bastava: o carrossel recusa
+  // endereço de vídeo fora do YouTube/Vimeo e imagem que não seja https,
+  // então um link do Google Drive colado no campo de vídeo passava pelo
+  // Painel e virava um cartão em branco com o selo "Publicidade" em até
+  // sete telas, sem nada no app avisando. Aqui vale a MESMA regra que o
+  // carrossel aplica na hora de desenhar.
+  const videoValido = !form.videoUrl?.trim() || !!urlDeVideoSegura(form.videoUrl);
+  const imagemValida = !form.imageUrl?.trim() || !!urlDeImagemSegura(form.imageUrl);
+  const temConteudoVisivel = !!(
+    form.title?.trim() ||
+    form.text?.trim() ||
+    urlDeImagemSegura(form.imageUrl) ||
+    urlDeVideoSegura(form.videoUrl)
+  );
+  const datasCoerentes = !(form.startDate && form.endDate && form.endDate < form.startDate);
+  const podeSalvar = !uploading
+    && slotsSelecionados.length > 0
+    && temConteudoVisivel
+    && videoValido
+    && imagemValida
+    && datasCoerentes;
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -693,17 +712,34 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
   }
 
   async function moverPosicao(ad: Advertisement, delta: number) {
-    const ordenados = [...ads].sort((a, b) => a.order - b.order);
+    // Trava enquanto a gravação anterior não voltou. Sem isso, dois
+    // cliques rápidos no ↑ recalculavam a troca sobre a mesma lista
+    // antiga (o snapshot ainda não tinha chegado) e o segundo clique
+    // regravava exatamente as posições do primeiro: o anúncio subia uma
+    // casa só e o clique sumia sem explicação.
+    if (reordenando) return;
+    const ordenados = [...ads].sort(compararOrdem);
     const i = ordenados.findIndex(a => a.id === ad.id);
     const j = i + delta;
     if (i < 0 || j < 0 || j >= ordenados.length) return;
-    // Regrava as posições da lista inteira em vez de trocar dois números:
-    // os anúncios antigos podem ter `order` repetido, e aí a troca não
-    // mudava nada na tela.
     const trocados = [...ordenados];
     [trocados[i], trocados[j]] = [trocados[j], trocados[i]];
-    await Promise.all(trocados.map((a, pos) =>
-      setDoc(doc(db, 'advertisements', a.id), { order: pos }, { merge: true })));
+    // Renumera a lista inteira (os anúncios antigos podem ter `order`
+    // repetido, e aí trocar só dois números não mudaria nada), mas grava
+    // apenas os documentos cuja posição realmente mudou — antes, uma seta
+    // com 20 anúncios eram 20 gravações faturadas e 20 atualizações
+    // disparadas em todos os aparelhos com o app aberto.
+    const paraGravar = trocados
+      .map((a, pos) => ({ a, pos }))
+      .filter(({ a, pos }) => a.order !== pos);
+    if (paraGravar.length === 0) return;
+    setReordenando(true);
+    try {
+      await Promise.all(paraGravar.map(({ a, pos }) =>
+        setDoc(doc(db, 'advertisements', a.id), { order: pos }, { merge: true })));
+    } finally {
+      setReordenando(false);
+    }
   }
 
   async function handleDelete(id: string) {
@@ -711,7 +747,11 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
   }
 
   const hoje = hojeBR();
-  const ordenados = [...ads].sort((a, b) => a.order - b.order);
+  // Mesma ordenação do carrossel (compararOrdem, com desempate): com
+  // `order` repetido nos anúncios antigos, uma ordenação sem desempate
+  // mostrava ao admin uma sequência diferente da que o usuário vê, e o
+  // botão ↑ movia o anúncio errado na primeira reordenação.
+  const ordenados = [...ads].sort(compararOrdem);
 
   return (
     <div className="space-y-3">
@@ -759,8 +799,8 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
               <div className="flex items-center gap-3 pt-2">
                 <button onClick={() => abrirEdicao(ad)} className="text-xs font-semibold text-primary flex items-center gap-1"><Edit3 size={12} /> Editar</button>
                 <button onClick={() => toggleActive(ad)} className="text-xs font-semibold text-theme-secondary">{ad.active ? 'Desativar' : 'Ativar'}</button>
-                <button onClick={() => moverPosicao(ad, -1)} disabled={i === 0} className="text-xs font-semibold text-theme-secondary disabled:opacity-30" aria-label="Subir">↑</button>
-                <button onClick={() => moverPosicao(ad, 1)} disabled={i === ordenados.length - 1} className="text-xs font-semibold text-theme-secondary disabled:opacity-30" aria-label="Descer">↓</button>
+                <button onClick={() => moverPosicao(ad, -1)} disabled={i === 0 || reordenando} className="text-xs font-semibold text-theme-secondary disabled:opacity-30" aria-label="Subir">↑</button>
+                <button onClick={() => moverPosicao(ad, 1)} disabled={i === ordenados.length - 1 || reordenando} className="text-xs font-semibold text-theme-secondary disabled:opacity-30" aria-label="Descer">↓</button>
                 <button onClick={() => handleDelete(ad.id)} className="text-xs font-semibold text-red-500 ml-auto flex items-center gap-1"><Trash2 size={12} /> Excluir</button>
               </div>
             </div>
@@ -847,11 +887,29 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
                     {uploading && <p className="text-[11px] text-theme-secondary mt-1">Processando imagem...</p>}
                     {uploadError && <p className="text-[11px] text-red-500 mt-1">{uploadError}</p>}
                   </div>
-                  <div>
-                    <label className="text-xs font-semibold text-theme-secondary">…ou endereço da imagem (https)</label>
-                    <input value={form.imageUrl?.startsWith('data:') ? '' : (form.imageUrl ?? '')} onChange={e => setForm({ ...form, imageUrl: e.target.value })} placeholder="https://.../banner.gif" className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
-                    <p className="text-[10px] text-theme-secondary mt-1">Use para GIF ou banner grande hospedado fora do app. Só https — endereço http é recusado pelo navegador.</p>
-                  </div>
+                  {/* Com um arquivo já enviado, o campo de endereço fica
+                      escondido atrás de um botão explícito. Antes ele
+                      aparecia mostrando vazio (porque o valor real era um
+                      data URL gigante): digitar uma letra apagava o upload
+                      inteiro em silêncio, sem desfazer. */}
+                  {form.imageUrl?.startsWith('data:') ? (
+                    <div className="bg-theme-secondary rounded-xl p-2 flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-theme-secondary">Imagem enviada e guardada no anúncio.</p>
+                      <button
+                        type="button"
+                        onClick={() => setForm(f => ({ ...f, imageUrl: '' }))}
+                        className="text-[11px] font-semibold text-red-500 shrink-0"
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="text-xs font-semibold text-theme-secondary">…ou endereço da imagem (https)</label>
+                      <input value={form.imageUrl ?? ''} onChange={e => setForm({ ...form, imageUrl: e.target.value })} placeholder="https://.../banner.gif" className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
+                      <p className="text-[10px] text-theme-secondary mt-1">Use para GIF ou banner grande hospedado fora do app. Só https — endereço http é recusado pelo navegador.</p>
+                    </div>
+                  )}
                   {form.imageUrl && !uploading && (
                     urlDeImagemSegura(form.imageUrl)
                       ? <img src={form.imageUrl} alt="Pré-visualização" className="w-full max-h-32 object-cover rounded-xl" />
@@ -890,8 +948,8 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
                 <button type="submit" disabled={!podeSalvar} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">Salvar</button>
                 <button type="button" onClick={() => setIsOpen(false)} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary">Cancelar</button>
               </div>
-              {!temConteudo && (
-                <p className="text-[11px] text-theme-secondary">Preencha ao menos um título, texto, imagem ou vídeo.</p>
+              {!temConteudoVisivel && (
+                <p className="text-[11px] text-theme-secondary">Preencha ao menos um título, texto, imagem válida ou vídeo válido — senão o anúncio apareceria como um cartão em branco.</p>
               )}
             </form>
           </div>

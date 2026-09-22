@@ -9,7 +9,7 @@ import { db } from '../lib/firebase';
 import { Advertisement, AdContentType, AdSlot } from '../types';
 import { ChevronLeft, ChevronRight, Pause } from 'lucide-react';
 import { safeUrl } from '../lib/safeUrl';
-import { anunciosDoSlot, urlDeImagemSegura, urlDeVideoSegura } from '../lib/anuncios';
+import { anunciosDoSlot, hojeBR, urlDeImagemSegura, urlDeVideoSegura } from '../lib/anuncios';
 
 const INTERVALO_MS = 6000;
 
@@ -29,7 +29,14 @@ interface Props {
 export default function AdCarousel({ slot, className = '' }: Props) {
   const [todos, setTodos] = useState<Advertisement[]>([]);
   const [index, setIndex] = useState(0);
-  const [pausado, setPausado] = useState(false);
+  // Três motivos independentes de pausa. Um booleano só não servia: o
+  // dedo saía da tela (despausa) e o navegador disparava logo em seguida
+  // o mouseenter de compatibilidade (pausa de novo), deixando o carrossel
+  // travado pra sempre no celular.
+  const [sobMouse, setSobMouse] = useState(false);
+  const [sobDedo, setSobDedo] = useState(false);
+  const [comFoco, setComFoco] = useState(false);
+  const pausado = sobMouse || sobDedo || comFoco;
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -40,10 +47,12 @@ export default function AdCarousel({ slot, className = '' }: Props) {
     return unsub;
   }, []);
 
-  // A janela de datas é reavaliada a cada snapshot e a cada troca de
-  // slide; não precisa de relógio próprio, porque o app não fica aberto
-  // dias a fio sem nenhum dos dois acontecer.
-  const ads = useMemo(() => anunciosDoSlot(todos, slot), [todos, slot]);
+  // A janela de datas precisa de relógio próprio: ninguém grava nada no
+  // Firestore de madrugada, então sem isto uma campanha com data final
+  // "hoje" continuaria rodando na aba aberta depois da meia-noite — a
+  // mesma veiculação fora do prazo contratado, só que na outra ponta.
+  const hoje = useDiaBrasileiro();
+  const ads = useMemo(() => anunciosDoSlot(todos, slot, hoje), [todos, slot, hoje]);
 
   // Se a lista encolher (anúncio desativado, campanha vencida), o índice
   // pode ficar além do fim. Volta pro começo em vez de mostrar vazio.
@@ -102,19 +111,23 @@ export default function AdCarousel({ slot, className = '' }: Props) {
     <section
       aria-label="Publicidade"
       className={`bg-theme-card border border-theme rounded-2xl relative ${className}`}
-      onMouseEnter={() => setPausado(true)}
-      onMouseLeave={() => setPausado(false)}
+      // Evento de PONTEIRO com pointerType "mouse", não onMouseEnter: o
+      // navegador dispara mouseenter de compatibilidade logo depois de um
+      // toque, e com onMouseEnter o carrossel travava pausado pra sempre
+      // no celular, depois do primeiro toque em qualquer lugar dele.
+      onPointerEnter={e => { if (e.pointerType === 'mouse') setSobMouse(true); }}
+      onPointerLeave={e => { if (e.pointerType === 'mouse') setSobMouse(false); }}
+      onPointerCancel={() => setSobMouse(false)}
       // Foco do teclado conta como "está lendo isto": React propaga
       // focus/blur dos filhos por aqui, então tabular até o link também
       // segura o carrossel.
-      onFocus={() => setPausado(true)}
-      onBlur={() => setPausado(false)}
+      onFocus={() => setComFoco(true)}
+      onBlur={() => setComFoco(false)}
       // No celular não existe "passar o mouse por cima": o equivalente é
-      // encostar o dedo. Precisa do onTouchEnd junto, senão o carrossel
-      // ficava parado pra sempre depois do primeiro toque.
-      onTouchStart={() => setPausado(true)}
-      onTouchEnd={() => setPausado(false)}
-      onTouchCancel={() => setPausado(false)}
+      // encostar o dedo, e a pausa vale só enquanto o dedo está na tela.
+      onTouchStart={() => setSobDedo(true)}
+      onTouchEnd={() => setSobDedo(false)}
+      onTouchCancel={() => setSobDedo(false)}
     >
       <div className="flex items-center gap-2 px-4 pt-2">
         <p className="text-[9px] uppercase font-bold text-theme-secondary tracking-wider">Publicidade</p>
@@ -189,6 +202,26 @@ function useMovimentoReduzido(): boolean {
     return () => mq.removeEventListener?.('change', onChange);
   }, []);
   return valor;
+}
+
+// Dia do calendário brasileiro, reavaliado de tempos em tempos e sempre
+// que a aba volta ao primeiro plano. Só muda de valor na virada do dia,
+// então não causa re-render desnecessário no resto do tempo.
+function useDiaBrasileiro(): string {
+  const [dia, setDia] = useState(() => hojeBR());
+  useEffect(() => {
+    const conferir = () => setDia(atual => {
+      const agora = hojeBR();
+      return agora === atual ? atual : agora;
+    });
+    const timer = setInterval(conferir, 5 * 60 * 1000);
+    document.addEventListener?.('visibilitychange', conferir);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener?.('visibilitychange', conferir);
+    };
+  }, []);
+  return dia;
 }
 
 // Aba em segundo plano não precisa girar anúncio: o timer continuaria

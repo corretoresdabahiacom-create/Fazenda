@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  anunciosDoSlot, dentroDaJanela, apareceNoSlot, hojeBR, proximaOrdem,
+  anunciosDoSlot, compararOrdem, dentroDaJanela, apareceNoSlot, hojeBR, proximaOrdem,
   urlDeImagemSegura, urlDeVideoSegura, AD_SLOT_IDS,
 } from './anuncios';
 import { Advertisement, AdContentType } from '../types';
@@ -157,5 +157,53 @@ describe('Endereços de mídia: só o que é seguro desenhar', () => {
     expect(urlDeVideoSegura('http://www.youtube.com/embed/abc123')).toBeUndefined();
     expect(urlDeVideoSegura('/paginas/interna')).toBeUndefined();
     expect(urlDeVideoSegura('javascript:alert(1)')).toBeUndefined();
+  });
+
+  it('não cai em domínio parecido nem em usuário embutido na URL', () => {
+    expect(urlDeVideoSegura('https://www.youtube.com@evil.com/x')).toBeUndefined();
+    expect(urlDeVideoSegura('https://youtube.com.evil.com/embed/abc123')).toBeUndefined();
+  });
+});
+
+// Achados da revisão independente sobre este mesmo commit.
+describe('Formatos de vídeo que a revisão apontou como retângulo preto', () => {
+  it('Shorts é incorporável (é como a agência entrega o criativo hoje)', () => {
+    expect(urlDeVideoSegura('https://www.youtube.com/shorts/aBcD1234xyz'))
+      .toBe('https://www.youtube-nocookie.com/embed/aBcD1234xyz');
+  });
+
+  it('/live também', () => {
+    expect(urlDeVideoSegura('https://www.youtube.com/live/aBcD1234xyz'))
+      .toBe('https://www.youtube-nocookie.com/embed/aBcD1234xyz');
+  });
+
+  it('vídeo não listado do Vimeo mantém o hash de privacidade', () => {
+    // Descartar o hash fazia o player responder "Private video".
+    expect(urlDeVideoSegura('https://vimeo.com/123456789/9f8e7d6c5b'))
+      .toBe('https://player.vimeo.com/video/123456789?h=9f8e7d6c5b');
+  });
+});
+
+describe('hojeBR aceita um dia já pronto sem voltar 24h', () => {
+  it('"AAAA-MM-DD" passa direto', () => {
+    // O carrossel passa o dia brasileiro já calculado. Tratá-lo como
+    // instante UTC jogaria a janela inteira de veiculação um dia pra trás.
+    expect(hojeBR('2026-09-22')).toBe('2026-09-22');
+    expect(anunciosDoSlot([ad({ endDate: '2026-09-22' })], 'painel', '2026-09-22')).toHaveLength(1);
+    expect(anunciosDoSlot([ad({ endDate: '2026-09-21' })], 'painel', '2026-09-22')).toHaveLength(0);
+  });
+});
+
+describe('Painel e carrossel ordenam igual', () => {
+  it('compararOrdem é exportada e desempata igual nos dois lados', () => {
+    const lista = [
+      ad({ id: 'b', order: 1, createdAt: '2026-09-02T00:00:00.000Z' }),
+      ad({ id: 'a', order: 1, createdAt: '2026-09-01T00:00:00.000Z' }),
+      ad({ id: 'c', order: 0 }),
+    ];
+    const noPainel = [...lista].sort(compararOrdem).map(a => a.id);
+    const noCarrossel = anunciosDoSlot(lista, 'painel').map(a => a.id);
+    expect(noPainel).toEqual(['c', 'a', 'b']);
+    expect(noCarrossel).toEqual(noPainel);
   });
 });
