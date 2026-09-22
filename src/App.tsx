@@ -90,6 +90,9 @@ import NutritionCalculator from './components/NutritionCalculator';
 import { NotificationService } from './utils/notificationService';
 import { useFirebase } from './contexts/FirebaseContext';
 import { isAdminEmail } from '../shared/adminEmails';
+import {
+  modoDeAcesso, motivoDoBloqueio, telaLiberada, type ModoDeAcesso,
+} from '../shared/acessoAssinatura';
 
 type View = 'dashboard' | 'payments' | 'expenses' | 'inventory' | 'animals' | 'pastures' | 'map' | 'tasks' | 'reports' | 'settings' | 'weighing' | 'nutrition';
 
@@ -702,7 +705,7 @@ export default function App() {
     );
   }
 
-  const navItems = [
+  const todosNavItems = [
     { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
     { id: 'cotacoes', label: 'Cotações', icon: DollarSign },
     { id: 'clima', label: 'Clima Agora', icon: CloudSun },
@@ -730,10 +733,49 @@ export default function App() {
 
   const isBootstrapAdmin = isAdminEmail(user?.email, user?.emailVerified);
   if (isBootstrapAdmin) {
-    navItems.push({ id: 'admin-panel', label: 'Painel Admin', icon: ShieldAlert });
+    todosNavItems.push({ id: 'admin-panel', label: 'Painel Admin', icon: ShieldAlert });
   }
 
+  // Assinatura vencida, cancelada, suspensa ou bloqueada NÃO tira mais o
+  // app inteiro do ar: a conta passa a SOMENTE LEITURA. O produtor
+  // continua vendo e exportando o que já cadastrou (perder o próprio
+  // histórico por causa de uma mensalidade seria o pior resultado
+  // possível), mas não cria nem altera nada, e as duas telas que
+  // entregam conteúdo novo todo dia — Cotações e Consultor Rural IA —
+  // ficam fechadas.
+  //
+  // Contas "Atrasada" seguem com acesso completo e só um aviso: cortar de
+  // cara por uma falha pontual de pagamento seria punitivo demais.
+  //
+  // O admin nunca entra em somente leitura — ele precisa poder corrigir
+  // qualquer coisa.
+  const modoAcesso: ModoDeAcesso = isBootstrapAdmin ? 'completo' : modoDeAcesso(mySubscription);
+  const somenteLeitura = modoAcesso === 'somente_leitura';
+  const motivoSomenteLeitura = somenteLeitura ? motivoDoBloqueio(mySubscription) : null;
+  const navItems = todosNavItems.filter(item => telaLiberada(item.id, modoAcesso));
+
   const renderView = () => {
+    // A tela pode ter ficado aberta quando a assinatura venceu, ou o
+    // usuário pode chegar nela por um atalho antigo — sem esta guarda o
+    // filtro do menu sozinho não impediria nada.
+    if (!telaLiberada(activeView, modoAcesso)) {
+      return (
+        <div className="max-w-sm mx-auto text-center space-y-4 py-10">
+          <CreditCard size={44} className="text-[var(--primary)] mx-auto" />
+          <h1 className="text-lg font-bold text-theme-primary">Disponível para assinantes</h1>
+          <p className="text-sm text-theme-secondary">
+            {motivoSomenteLeitura} Seus dados continuam aqui e você pode consultá-los à vontade — Cotações e
+            Consultor Rural IA voltam assim que a assinatura estiver em dia.
+          </p>
+          <button
+            onClick={() => setActiveView('minha-assinatura')}
+            className="bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-5 py-2.5 rounded-xl font-bold text-sm"
+          >
+            Ver minha assinatura
+          </button>
+        </div>
+      );
+    }
     switch (activeView) {
       case 'cotacoes':
         return <AvisoLegalCotacoes><Cotacoes defaultRegion={settings.city} /></AvisoLegalCotacoes>;
@@ -847,38 +889,6 @@ export default function App() {
     }
   };
 
-  // Bloqueio de acesso por assinatura — nunca bloqueia o próprio admin
-  // (ele precisa entrar mesmo assim pra poder corrigir qualquer coisa).
-  // Contas "Atrasada" continuam entrando normalmente, só com um aviso —
-  // bloquear de cara por atraso seria punitivo demais pra uma falha
-  // pontual de pagamento.
-  const blockingStatuses = [SubscriptionStatus.BLOQUEADA, SubscriptionStatus.CANCELADA, SubscriptionStatus.SUSPENSA];
-  if (!isBootstrapAdmin && mySubscription && blockingStatuses.includes(mySubscription.status)) {
-    const reasonText: Record<string, string> = {
-      [SubscriptionStatus.BLOQUEADA]: 'Sua conta foi bloqueada pelo administrador.',
-      [SubscriptionStatus.CANCELADA]: 'Sua assinatura foi cancelada.',
-      [SubscriptionStatus.SUSPENSA]: 'Sua conta está suspensa temporariamente.',
-    };
-    return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-theme-card p-4">
-        <div className="max-w-sm w-full text-center space-y-4">
-          <ShieldAlert size={48} className="text-red-500 mx-auto" />
-          <h1 className="text-xl font-bold text-theme-primary">Acesso indisponível</h1>
-          <p className="text-sm text-theme-secondary">{reasonText[mySubscription.status]}</p>
-          {mySubscription.suspendedReason && (
-            <p className="text-xs text-theme-secondary bg-theme-secondary rounded-xl p-3">{mySubscription.suspendedReason}</p>
-          )}
-          <p className="text-xs text-theme-secondary">
-            Dúvidas ou para regularizar, entre em contato: <strong>admmeuarmazem@gmail.com</strong>
-          </p>
-          <button onClick={handleLogout} className="text-xs font-semibold text-theme-secondary underline">
-            Sair da conta
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   // Novo fluxo de teste: 3 dias grátis sem precisar de cartão, depois um
   // convite pra cadastrar pagamento e testar por mais 7 dias (10 no
   // total). Se um meio de pagamento já foi cadastrado (externalSubscriptionId
@@ -888,25 +898,7 @@ export default function App() {
     ? Math.floor((Date.now() - new Date(mySubscription.createdAt).getTime()) / (1000 * 60 * 60 * 24))
     : 0;
   const hasPaymentMethodOnFile = !!mySubscription?.externalSubscriptionId;
-  const inFreePhase = trialDaysUsed < 3;
   const inExtendedTrialWindow = trialDaysUsed >= 3 && trialDaysUsed < 10 && !hasPaymentMethodOnFile;
-  const trialExpired = mySubscription?.status === SubscriptionStatus.TRIAL && trialDaysUsed >= 10 && !hasPaymentMethodOnFile;
-
-  if (!isBootstrapAdmin && trialExpired) {
-    return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-theme-card p-4 overflow-y-auto">
-        <div className="max-w-sm w-full text-center space-y-4 py-8">
-          <CreditCard size={48} className="text-[var(--primary)] mx-auto" />
-          <h1 className="text-xl font-bold text-theme-primary">Seu período de teste terminou</h1>
-          <p className="text-sm text-theme-secondary">Assine um plano para continuar usando o Agro Gestão.</p>
-          <MinhaAssinatura uid={user?.uid || ''} />
-          <button onClick={handleLogout} className="text-xs font-semibold text-theme-secondary underline">
-            Sair da conta
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex h-screen bg-theme-card overflow-hidden">
@@ -1028,7 +1020,10 @@ export default function App() {
               )}
 
               <h2 className="text-sm md:text-base font-bold text-theme-primary capitalize truncate max-w-[120px] sm:max-w-none">
-                {navItems.find(n => n.id === activeView)?.label}
+                {/* todosNavItems, não navItems: em somente leitura a lista
+                    filtrada não tem Cotações nem Consultor IA, e o título do
+                    cabeçalho ficava em branco por cima da tela de aviso. */}
+                {todosNavItems.find(n => n.id === activeView)?.label}
               </h2>
 
               {properties.length > 0 && (
@@ -1193,7 +1188,18 @@ export default function App() {
               </button>
             </div>
           )}
-          {!isBootstrapAdmin && inExtendedTrialWindow && activeView !== 'minha-assinatura' && activeView !== 'clima' && (
+          {somenteLeitura && activeView !== 'minha-assinatura' && activeView !== 'clima' && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
+              <p className="text-xs text-amber-800 font-semibold">
+                🔒 {motivoSomenteLeitura} Sua conta está em <strong>somente leitura</strong>: os dados continuam aqui para
+                consulta, mas não é possível cadastrar nem alterar nada até a assinatura ficar em dia.
+              </p>
+              <button onClick={() => setActiveView('minha-assinatura')} className="text-xs font-bold text-amber-800 underline shrink-0">
+                Assinar agora
+              </button>
+            </div>
+          )}
+          {!isBootstrapAdmin && !somenteLeitura && inExtendedTrialWindow && activeView !== 'minha-assinatura' && activeView !== 'clima' && (
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-xs text-amber-800 font-semibold">
                 🎁 Seus 3 dias grátis acabaram — assine um plano para ganhar mais 7 dias de teste, podendo cancelar a qualquer momento sem cobrança. Faltam {10 - trialDaysUsed} dia(s) antes do acesso ser bloqueado.

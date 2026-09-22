@@ -1,8 +1,12 @@
-import { requireUser } from './_googleAuth';
+import { requireUser, firestoreGetDoc } from './_googleAuth';
+import { isAdminEmail } from '../../shared/adminEmails';
+import { modoDeAcesso, type AssinaturaParaAcesso } from '../../shared/acessoAssinatura';
 import { generateText } from "./aiClient";
 
 interface Env {
   FIREBASE_PROJECT_ID?: string;
+  FIREBASE_CLIENT_EMAIL?: string;
+  FIREBASE_PRIVATE_KEY?: string;
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
@@ -10,6 +14,28 @@ interface Env {
   GROQ_API_KEY?: string;
   MISTRAL_API_KEY?: string;
   POLLINATIONS_API_KEY?: string;
+}
+
+// Mesma decisão de src/App.tsx e de firestore.rules, aplicada no servidor
+// (shared/acessoAssinatura.ts é a fonte única). Devolve uma Response
+// quando a conta NÃO pode usar o recurso, e null quando pode.
+async function respostaSeAssinaturaVencida(
+  auth: { uid: string; email?: string; email_verified?: boolean },
+  env: Env,
+): Promise<Response | null> {
+  if (isAdminEmail(auth.email, auth.email_verified)) return null;
+  let assinatura: Record<string, unknown> | null = null;
+  try {
+    assinatura = await firestoreGetDoc(env, 'subscriptions', auth.uid);
+  } catch {
+    return null; // não consegui conferir: libera, igual às regras
+  }
+  if (!assinatura) return null; // sem assinatura cadastrada: cadastro em andamento
+  if (modoDeAcesso(assinatura as AssinaturaParaAcesso) === 'completo') return null;
+  return new Response(
+    JSON.stringify({ error: 'O Consultor Rural IA está disponível para assinantes. Regularize sua assinatura para voltar a usar.' }),
+    { status: 402, headers: { 'Content-Type': 'application/json' } },
+  );
 }
 
 // Consultor Rural IA — o produtor pergunta em português normal (ex: "posso
@@ -25,6 +51,17 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     // internet podia chamar este endpoint e gastar a cota paga das APIs.
     const auth = await requireUser(request, env);
     if (auth instanceof Response) return auth;
+
+    // Estar logado não basta: o Consultor IA é uma das duas telas que
+    // saem do ar quando a assinatura vence. Sem esta checagem, a conta em
+    // somente leitura continuava chamando este endpoint com o próprio
+    // token — a tela sumia, a cota paga de IA continuava sendo gasta.
+    //
+    // Falha ao ler a assinatura NÃO bloqueia: rede instável ou credencial
+    // do Service Account faltando não pode virar recusa para quem paga.
+    const bloqueio = await respostaSeAssinaturaVencida(auth, env);
+    if (bloqueio) return bloqueio;
+
     const { question, context: farmContext } = (await request.json()) as {
       question?: string;
       context?: Record<string, unknown>;

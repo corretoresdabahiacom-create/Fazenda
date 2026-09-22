@@ -802,7 +802,18 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setActivePropertyId(defaultProperty.id);
           localStorage.setItem(migrationFlagKey, 'true');
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${userId}/properties`);
+          // Conta em somente leitura (teste vencido, assinatura
+          // cancelada/suspensa/bloqueada) não pode gravar — e aqui a
+          // gravação é automática, disparada pelo próprio onSnapshot.
+          // handleFirestoreError faz `throw` no fim, e um throw dentro do
+          // callback async de um onSnapshot vira unhandled rejection:
+          // nada aparece na tela e a tentativa se repete a cada snapshot.
+          // Falta de permissão neste ponto é esperada, não é defeito.
+          if ((err as { code?: string })?.code === 'permission-denied') {
+            console.warn('Sem permissão para criar a propriedade padrão (conta em somente leitura). Seguindo sem ela.');
+          } else {
+            handleFirestoreError(err, OperationType.WRITE, `users/${userId}/properties`);
+          }
         }
       } else if (list.length > 0) {
         localStorage.setItem(migrationFlagKey, 'true');

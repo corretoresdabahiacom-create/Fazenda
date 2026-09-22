@@ -8,13 +8,24 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Mesma lista de shared/adminEmails.ts — mude nos dois lugares.
+    // Exige e-mail verificado: sem isso, qualquer pessoa poderia criar uma
+    // conta com senha usando um destes e-mails e virar admin.
+    // "admin@fazenda.com.br" foi removido (senha dele estava no código público).
+    function isBootstrapAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in
+          ['admmeuarmazem@gmail.com', 'arnaldolima.adv79@gmail.com'];
+    }
+
     // FALHA DE SEGURANÇA REAL CORRIGIDA (22/09/2026): estas duas funções
     // abriam exceção para o banco compartilhado
     // "fazenda_shared_production_db_v1" em favor de admin@fazenda.com.br
     // e usuario@fazenda.com.br — exatamente as duas contas cuja senha
     // estava escrita no código-fonte público do repositório.
     //
-    // O comentário de isBootstrapAdminEmail (logo abaixo) dizia que
+    // O comentário de isBootstrapAdminEmail (logo acima) dizia que
     // admin@fazenda.com.br tinha sido REMOVIDO por causa disso. Foi
     // removido só da lista de admin; aqui continuava valendo. Como
     // isOwner/canWrite são usadas em todas as 145 regras de
@@ -30,7 +41,93 @@ service cloud.firestore {
     }
 
     function canWrite(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId && podeEscreverDados();
+    }
+
+    // -------------------------------------------------------------------------
+    // SOMENTE LEITURA POR ASSINATURA
+    //
+    // Até 22/09/2026 o fim do teste era bloqueado SÓ na tela: App.tsx
+    // trocava a interface por um aviso, mas nenhuma regra aqui olhava a
+    // assinatura. Quem chamasse o SDK direto, ou só deixasse a aba
+    // aberta, seguia gravando igual a quem paga.
+    //
+    // Estas funções são a transcrição literal de src/lib/acessoAssinatura.ts
+    // (modoDeAcesso / testeVencido). MUDOU LÁ, MUDE AQUI — as regras não
+    // conseguem importar código, mesma convenção de shared/adminEmails.ts.
+    //
+    // A LEITURA continua liberada de propósito: o produtor não perde o
+    // acesso ao próprio histórico por causa de uma mensalidade. O que cai
+    // é a escrita.
+    //
+    // Em toda dúvida a regra LIBERA: sem documento de assinatura, sem
+    // createdAt legível ou com status desconhecido, a escrita passa.
+    // Travar um assinante em dia é muito pior que deixar um teste vencido
+    // gravar mais um dia.
+    // -------------------------------------------------------------------------
+
+    function podeEscreverDados() {
+      return isBootstrapAdminEmail()
+        || !exists(/databases/$(database)/documents/subscriptions/$(request.auth.uid))
+        || assinaturaPermiteEscrita(
+             get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data
+           );
+    }
+
+    // "Atrasada" NÃO entra na lista: atraso pontual de pagamento vira
+    // aviso na tela, não perda de acesso.
+    //
+    // TODO campo é lido com sub.get(campo, padrão), NUNCA com sub.campo.
+    // Ler uma chave que não existe num mapa é ERRO de avaliação nas
+    // regras, e erro dentro de um `allow` vira permission denied. Como
+    // podeEscreverDados() é "admin || !exists || permite", o erro seria o
+    // resultado final: TODAS as 107 regras de escrita negadas, com a tela
+    // dizendo "acesso completo" e nada no app explicando.
+    //
+    // Isso não é hipótese: os webhooks de pagamento (paypal-webhook.ts,
+    // stripe-webhook.ts, mercadopago-webhook.ts) gravam com PATCH +
+    // updateMask, o que CRIA o documento de assinatura só com `status` e
+    // `gateway` — sem `createdAt`. Bastava o admin devolver essa conta
+    // para "Teste" e o produtor perdia a escrita inteira.
+    function assinaturaPermiteEscrita(sub) {
+      return !(sub.get('status', '') in ['Bloqueada', 'Cancelada', 'Suspensa'])
+          && !testeVencidoNasRegras(sub);
+    }
+
+    // Com meio de pagamento cadastrado (externalSubscriptionId), quem
+    // controla o teste é o gateway — o app só respeita o status que o
+    // webhook gravar.
+    //
+    // A comparação é por DIA, em texto: createdAt é string ISO e as
+    // regras não sabem converter texto em data. Comparar "AAAA-MM-DD" com
+    // "<" funciona porque ISO ordena alfabeticamente igual
+    // cronologicamente. Isso deixa a regra até um dia mais permissiva que
+    // a tela, o que é o lado certo pra errar: a regra é rede de
+    // segurança, não pode ser mais dura que a interface.
+    // A checagem de createdAt tem três etapas em ordem, e a ordem importa
+    // (o && das regras é curto-circuito):
+    //   1. `is string`  — createdAt gravado como timestamp do Firestore,
+    //      número ou ausente não vence o teste (igual ao Date.parse que
+    //      devolve NaN no TypeScript);
+    //   2. `size() >= 10` — createdAt vazio faria ''.split('T')[0] == ''
+    //      e '' < qualquer data é VERDADEIRO, ou seja: a regra afirmaria
+    //      "vencido" enquanto a tela afirma "não vencido". Seria a regra
+    //      mais DURA que a interface, exatamente o lado errado de errar;
+    //   3. só então a comparação de dia.
+    function testeVencidoNasRegras(sub) {
+      return (sub.get('status', '') == 'Teste' || sub.get('status', '') == 'Trial')
+          && sub.get('externalSubscriptionId', '') == ''
+          && sub.get('createdAt', '') is string
+          && sub.get('createdAt', '').size() >= 10
+          && sub.get('createdAt', '').split('T')[0] < diaIso(request.time - duration.value(10, 'd'));
+    }
+
+    function diaIso(t) {
+      return string(t.year()) + '-' + doisDigitos(t.month()) + '-' + doisDigitos(t.day());
+    }
+
+    function doisDigitos(n) {
+      return n < 10 ? '0' + string(n) : string(n);
     }
 
     function isValidId(id) {
@@ -44,17 +141,6 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // VALIDATION HELPERS
     // -------------------------------------------------------------------------
-
-    // Mesma lista de shared/adminEmails.ts — mude nos dois lugares.
-    // Exige e-mail verificado: sem isso, qualquer pessoa poderia criar uma
-    // conta com senha usando um destes e-mails e virar admin.
-    // "admin@fazenda.com.br" foi removido (senha dele estava no código público).
-    function isBootstrapAdminEmail() {
-      return isSignedIn()
-        && request.auth.token.email_verified == true
-        && request.auth.token.email.lower() in
-          ['admmeuarmazem@gmail.com', 'arnaldolima.adv79@gmail.com'];
-    }
 
     function isValidUser(data) {
       return data.farmName is string && data.farmName.size() <= 200

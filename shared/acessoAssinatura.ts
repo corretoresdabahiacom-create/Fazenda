@@ -1,0 +1,102 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Decide o que uma conta pode fazer conforme a assinatura.
+//
+// Até aqui essa decisão existia solta dentro de App.tsx e era SÓ visual:
+// a tela era trocada por um aviso, mas nenhuma regra do Firestore olhava
+// o status da assinatura antes de aceitar uma gravação. Quem soubesse
+// chamar o SDK direto — ou simplesmente deixasse a aba aberta — seguia
+// gravando igual a quem paga.
+//
+// Agora a mesma decisão vale nos TRÊS lados que precisam dela, e por isso
+// mora em shared/: o app (src/App.tsx), o backend (functions/api, que
+// protege a cota paga de IA) e as regras do Firestore.
+//
+// As regras em firestore.rules (função `podeEscreverDados`) são uma
+// transcrição literal do que está aqui; MUDOU AQUI, MUDE LÁ. As regras
+// não conseguem importar código, é a mesma convenção já usada em
+// shared/adminEmails.ts.
+
+export type ModoDeAcesso = 'completo' | 'somente_leitura';
+
+export interface AssinaturaParaAcesso {
+  status?: string | null;
+  createdAt?: string | null;
+  /** Preenchido quando o gateway já tem um meio de pagamento na conta. */
+  externalSubscriptionId?: string | null;
+}
+
+/** Dias de teste antes de exigir assinatura (3 grátis + 7 com cartão). */
+export const DIAS_DE_TESTE = 10;
+
+/**
+ * Status em que o admin ou o gateway já disseram que a conta não deve
+ * mais operar. "Atrasada" NÃO entra: uma falha pontual de pagamento vira
+ * aviso, não perda de acesso.
+ */
+export const STATUS_SEM_ESCRITA: readonly string[] = ['Bloqueada', 'Cancelada', 'Suspensa'];
+
+const STATUS_TESTE: readonly string[] = ['Teste', 'Trial'];
+
+/**
+ * Telas que somem no modo somente leitura. São as duas que entregam
+ * conteúdo novo todo dia (preço de mercado e consultoria), e não os
+ * dados que o produtor já cadastrou — esses continuam visíveis.
+ */
+export const TELAS_SO_PARA_ASSINANTE: readonly string[] = ['cotacoes', 'consultor-ia'];
+
+/** true se o período de teste acabou sem meio de pagamento cadastrado. */
+export function testeVencido(sub: AssinaturaParaAcesso | null | undefined, agora?: string | number | Date): boolean {
+  if (!sub || !STATUS_TESTE.includes(String(sub.status ?? ''))) return false;
+  // Com meio de pagamento na conta, quem controla o teste é o gateway —
+  // o app só respeita o status que o webhook gravar.
+  if (sub.externalSubscriptionId) return false;
+  const inicio = Date.parse(String(sub.createdAt ?? ''));
+  // Sem data de criação legível não dá pra afirmar que venceu. Na dúvida,
+  // NÃO tira o acesso de ninguém: o prejuízo de travar um assinante em
+  // dia é muito maior que o de deixar um teste rodar um dia a mais.
+  if (!isFinite(inicio)) return false;
+  const base = agora === undefined ? Date.now() : new Date(agora).getTime();
+  if (!isFinite(base)) return false;
+  const dias = Math.floor((base - inicio) / 86_400_000);
+  return dias >= DIAS_DE_TESTE;
+}
+
+/**
+ * Modo de acesso da conta.
+ *
+ * Sem assinatura nenhuma (documento ainda não criado, cadastro em
+ * andamento) o acesso é COMPLETO de propósito — travar alguém por falta
+ * de dado seria pior que o problema que isto resolve.
+ */
+export function modoDeAcesso(sub: AssinaturaParaAcesso | null | undefined, agora?: string | number | Date): ModoDeAcesso {
+  if (!sub) return 'completo';
+  if (STATUS_SEM_ESCRITA.includes(String(sub.status ?? ''))) return 'somente_leitura';
+  if (testeVencido(sub, agora)) return 'somente_leitura';
+  return 'completo';
+}
+
+/** true se a conta pode criar ou alterar dados da fazenda. */
+export function podeEscrever(sub: AssinaturaParaAcesso | null | undefined, agora?: string | number | Date): boolean {
+  return modoDeAcesso(sub, agora) === 'completo';
+}
+
+/** true se a tela pode ser aberta no modo de acesso informado. */
+export function telaLiberada(view: string, modo: ModoDeAcesso): boolean {
+  if (modo === 'completo') return true;
+  return !TELAS_SO_PARA_ASSINANTE.includes(view);
+}
+
+/** Por que a conta está em somente leitura — texto para a tela. */
+export function motivoDoBloqueio(sub: AssinaturaParaAcesso | null | undefined, agora?: string | number | Date): string | null {
+  if (!sub) return null;
+  const status = String(sub.status ?? '');
+  if (status === 'Bloqueada') return 'Sua conta foi bloqueada pelo administrador.';
+  if (status === 'Cancelada') return 'Sua assinatura foi cancelada.';
+  if (status === 'Suspensa') return 'Sua conta está suspensa temporariamente.';
+  if (testeVencido(sub, agora)) return 'Seu período de teste terminou.';
+  return null;
+}
