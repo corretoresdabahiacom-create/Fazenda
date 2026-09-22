@@ -12,6 +12,8 @@
 // eles. Ainda faltam fontes oficiais equivalentes para os outros 26
 // estados + DF — sendo adicionadas uma a uma.
 
+import { extrairDataPublicada, candidatosDeData } from './_dataPublicacao';
+
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
 function stripTags(html: string): string {
@@ -58,8 +60,9 @@ function parseInternacional(html: string): IeaInternacionalRow[] {
     .map(cells => ({ produto: cells[0], mercado: `${cells[1]} ${cells[2]}`.trim(), unidade: cells[3], preco: cells[4] }));
 }
 
-export const onRequestGet: PagesFunction = async () => {
+export const onRequestGet: PagesFunction = async (context) => {
   try {
+    const showDebug = new URL(context.request.url).searchParams.has('debug');
     const sourceUrl = 'http://ciagri.iea.agricultura.sp.gov.br/precosdiarios/Variacoes.aspx';
     const res = await fetch(sourceUrl, {
       headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
@@ -87,8 +90,13 @@ export const onRequestGet: PagesFunction = async () => {
     return new Response(JSON.stringify({
       recebidosPelosProdutores,
       mercadoInternoInternacional,
+      // Data que o próprio IEA publica no boletim. Sem isso, a tela
+      // mostrava "data não informada pela fonte" para um órgão que
+      // publica a data em todo boletim diário.
+      dataPublicada: extrairDataPublicada(html, { ancora: /Recebidos\s+pelos\s+Produtores/i }),
       sourceUrl,
       fetchedAt: new Date().toISOString(),
+      debug: showDebug ? { candidatosDeData: candidatosDeData(html), linhasRecebidos: recebidosPelosProdutores.length } : undefined,
     }), {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=900' },
     });

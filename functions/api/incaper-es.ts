@@ -7,6 +7,8 @@
 // Gordo Inteiro e Vaca Gorda, com valores mínimo/médio/máximo, coletados
 // diariamente junto a frigoríficos com sede em Vitória/ES.
 
+import { extrairDataPublicada, candidatosDeData } from './_dataPublicacao';
+
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
 function stripTags(html: string): string {
@@ -34,7 +36,8 @@ function parsePrecos(html: string): IncaperRow[] {
   return rows;
 }
 
-export const onRequestGet: PagesFunction = async () => {
+export const onRequestGet: PagesFunction = async (context) => {
+    const showDebug = new URL(context.request.url).searchParams.has('debug');
   try {
     const sourceUrl = 'https://incaper.es.gov.br/mercado-agricola';
     const res = await fetch(sourceUrl, {
@@ -60,8 +63,11 @@ export const onRequestGet: PagesFunction = async () => {
 
     return new Response(JSON.stringify({
       precos,
+      // Data do levantamento publicada pelo próprio Incaper.
+      dataPublicada: extrairDataPublicada(html, { ancora: /pre[çc]o\s+recebido/i }),
       sourceUrl,
       fetchedAt: new Date().toISOString(),
+      debug: showDebug ? { candidatosDeData: candidatosDeData(html) } : undefined,
     }), {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=900' },
     });

@@ -16,6 +16,7 @@ import {
   MarketQuote,
   normalizeNoticiasAgricolas, normalizeIeaSp, normalizeIncaperEs,
   normalizeEpagriSc, normalizeAiba, normalizeTradingEconomics, normalizeBoiMundo,
+  normalizeScotPracas,
   unidadeCanonica, resumirAtualidade,
 } from './_marketQuote';
 import { firestoreGetDoc, firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
@@ -182,6 +183,15 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       fetches.push(fetchJson(origin, '/api/tradingeconomics?produto=boi_gordo'));
       fetches.push(fetchJson(origin, '/api/scot-boi-mundo'));
     }
+    // LACUNA DE COBERTURA CORRIGIDA: a tabela de praças da Scot é a
+    // fonte com mais cobertura estadual do app (33 praças em 20
+    // estados, com data de fechamento publicada), e não entrava aqui —
+    // só era usada pra montar a lista de produtos por estado. Estados
+    // como Goiás apareciam com 2 fontes quando havia 4 disponíveis.
+    // Só faz sentido com um estado escolhido: sem estado, a referência
+    // é o indicador nacional, não a praça de um estado qualquer.
+    const usaScotPracas = ['boi_gordo', 'vaca'].includes(produto) && !!state;
+    if (usaScotPracas) fetches.push(fetchJson(origin, '/api/scot-pracas'));
 
     const [naData, ...rest] = await Promise.all(fetches);
 
@@ -202,6 +212,10 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       if (teData) quotes = quotes.concat(normalizeTradingEconomics(teData, produto, productLabel));
       const boiMundoData = rest[restIdx++];
       if (boiMundoData) quotes = quotes.concat(normalizeBoiMundo(boiMundoData, produto, productLabel));
+    }
+    if (usaScotPracas) {
+      const scotData = rest[restIdx++];
+      if (scotData) quotes = quotes.concat(normalizeScotPracas(scotData, produto, productLabel, state));
     }
 
     // Separa cotações REGIONAIS (bateram no estado pedido) de NACIONAIS
