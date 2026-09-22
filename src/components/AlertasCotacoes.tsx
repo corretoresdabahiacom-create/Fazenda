@@ -29,6 +29,7 @@ import { doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import { detectDivergence, isCotacaoDefasada, checkTargetReached } from '../lib/alertLogic';
 import { formatarDataBR } from '../lib/dataCotacao';
+import { formatarPreco } from '../lib/formatoPreco';
 
 interface Alert {
   tipo: 'subiu' | 'caiu' | 'alvo_atingido' | 'divergencia_fontes' | 'desatualizada' | 'fonte_indisponivel';
@@ -97,14 +98,18 @@ export default function AlertasCotacoes({ produto, produtoLabel, quotesResponse 
         : '';
       novosAlertas.push({
         tipo: 'divergencia_fontes',
-        mensagem: `Divergência entre fontes: ${divergencia.maisAlta!.source} (R$ ${divergencia.maisAlta!.price.toFixed(2)}) vs. ${divergencia.maisBaixa!.source} (R$ ${divergencia.maisBaixa!.price.toFixed(2)}) — mais de 10% de diferença.${ressalva}`,
+        // formatarPreco, não toFixed: toFixed escreve "1534.23" com
+        // ponto, e a tela inteira ao lado mostra "1.534,23". Num alerta
+        // sobre confiabilidade de preço, o número sair em formato
+        // estrangeiro é o pior lugar possível pra escorregar.
+        mensagem: `Divergência entre fontes: ${divergencia.maisAlta!.source} (${formatarPreco(divergencia.maisAlta!.price)}) vs. ${divergencia.maisBaixa!.source} (${formatarPreco(divergencia.maisBaixa!.price)}) — mais de 10% de diferença.${ressalva}`,
         severidade: 'atencao',
       });
     }
 
     const precosBRL = quotes.filter((q: any) => q.currency === 'BRL' && q.price != null);
     if (checkTargetReached(precosBRL[0]?.price ?? null, alvoSalvo)) {
-      novosAlertas.push({ tipo: 'alvo_atingido', mensagem: `${produtoLabel} atingiu seu alvo de R$ ${alvoSalvo!.toFixed(2)} — está em R$ ${precosBRL[0].price.toFixed(2)}.`, severidade: 'info' });
+      novosAlertas.push({ tipo: 'alvo_atingido', mensagem: `${produtoLabel} atingiu seu alvo de ${formatarPreco(alvoSalvo)} — está em ${formatarPreco(precosBRL[0].price)}.`, severidade: 'info' });
     }
 
     setAlertas(novosAlertas);

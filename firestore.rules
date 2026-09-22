@@ -16,7 +16,7 @@ service cloud.firestore {
       return isSignedIn()
         && request.auth.token.email_verified == true
         && request.auth.token.email.lower() in
-          ['admmeuarmazem@gmail.com', 'arnaldolima.adv79@gmail.com'];
+          ['admmeuarmazem@gmail.com', 'arnaldolima.adv79@gmail.com', 'arnaldolima_adv@hotmail.com'];
     }
 
     // FALHA DE SEGURANÇA REAL CORRIGIDA (22/09/2026): estas duas funções

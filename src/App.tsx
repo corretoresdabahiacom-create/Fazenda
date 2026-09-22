@@ -754,6 +754,26 @@ export default function App() {
   const motivoSomenteLeitura = somenteLeitura ? motivoDoBloqueio(mySubscription) : null;
   const navItems = todosNavItems.filter(item => telaLiberada(item.id, modoAcesso));
 
+  // Rótulo do plano mostrado no cabeçalho, ao lado do e-mail. Diz o
+  // ESTADO da conta, não só o nome do plano contratado: "Teste" e
+  // "Somente leitura" são o que a pessoa precisa saber na hora.
+  const rotuloDoPlano = (() => {
+    if (isBootstrapAdmin) return 'Admin';
+    if (somenteLeitura) return 'Somente leitura';
+    if (!mySubscription) return 'Sem assinatura';
+    if (mySubscription.status === SubscriptionStatus.TRIAL) return 'Teste';
+    if (mySubscription.status === SubscriptionStatus.ATRASADA) return 'Atrasada';
+    return mySubscription.plan || 'Ativa';
+  })();
+
+  const corDoPlano = isBootstrapAdmin
+    ? 'bg-[var(--primary)] text-white'
+    : somenteLeitura
+      ? 'bg-amber-100 text-amber-800'
+      : mySubscription?.status === SubscriptionStatus.ATRASADA
+        ? 'bg-red-100 text-red-700'
+        : 'bg-theme-card text-theme-secondary';
+
   const renderView = () => {
     // A tela pode ter ficado aberta quando a assinatura venceu, ou o
     // usuário pode chegar nela por um atalho antigo — sem esta guarda o
@@ -1047,10 +1067,20 @@ export default function App() {
             </div>
             
             <div className="flex items-center gap-1 sm:gap-2">
-              {/* Date */}
-              <div className="hidden lg:flex items-center bg-theme-secondary px-2.5 py-1 rounded-full">
-                <span className="text-[11px] font-mono text-theme-secondary font-medium">
-                  {new Date().toLocaleDateString('pt-BR', { weekday: 'short', day: 'numeric', month: 'short' })}
+              {/* Conta logada. Substituiu o dia da semana, que não dizia
+                  nada útil — com mais de uma conta (a do dono e a de
+                  teste, por exemplo) era impossível saber de qual se
+                  estava olhando os dados. O e-mail e o plano respondem
+                  as duas perguntas que importam. */}
+              <div
+                className="hidden lg:flex items-center gap-2 bg-theme-secondary px-2.5 py-1 rounded-full max-w-[280px]"
+                title={`${user?.email || 'sem e-mail'} — ${rotuloDoPlano}`}
+              >
+                <span className="text-[11px] text-theme-secondary font-medium truncate">
+                  {user?.email || 'conta sem e-mail'}
+                </span>
+                <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-full shrink-0 ${corDoPlano}`}>
+                  {rotuloDoPlano}
                 </span>
               </div>
               

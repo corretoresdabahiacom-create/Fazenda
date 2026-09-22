@@ -261,3 +261,49 @@ describe('Praças diferentes não são "fontes divergindo"', () => {
     expect(r.hasDivergence).toBe(true);
   });
 });
+
+// Visto na produção em 22/09/2026, na tela de Cotações do café:
+//
+//   "Divergência entre fontes: Cepea/Esalq (R$ 1534.23) vs.
+//    Cepea/Esalq (R$ 957.72) — mais de 10% de diferença."
+//
+// Mesma fonte nos dois lados. São o café arábica e o conilon — dois
+// produtos, publicados pela mesma fonte, no mesmo dia, na mesma
+// unidade. O alerta inventava um problema que não existe.
+describe('Divergência: não acusar a fonte de discordar de si mesma', () => {
+  const cafe = (label: string, price: number) => ({
+    source: 'Cepea/Esalq', productLabel: label, price, currency: 'BRL' as const,
+    unit: 'R$/saca 60kg', priceType: 'indicador', date: '2026-09-21',
+  });
+
+  it('café arábica e conilon não são divergência entre fontes', () => {
+    const r = detectDivergence([cafe('Café Arábica', 1534.23), cafe('Café Conilon', 957.72)]);
+    expect(r.hasDivergence).toBe(false);
+  });
+
+  it('mesma fonte nos dois extremos nunca vira alerta, mesmo sem rótulo', () => {
+    // Rede de segurança: ainda que surja uma distinção que a chave de
+    // agrupamento não conheça, "X vs. X" não pode ser exibido.
+    const r = detectDivergence([cafe('', 1534.23), cafe('', 957.72)]);
+    expect(r.hasDivergence).toBe(false);
+  });
+
+  it('vencimentos diferentes da B3 não são divergência', () => {
+    const futuro = (venc: string, price: number) => ({
+      source: 'B3', productLabel: 'Boi Gordo', referenceLabel: venc, price,
+      currency: 'BRL' as const, unit: 'Fechamento (R$/@)', priceType: 'futuro', date: '2026-09-21',
+    });
+    expect(detectDivergence([futuro('Outubro/2026', 359.6), futuro('Maio/2027', 391)]).hasDivergence).toBe(false);
+  });
+
+  it('duas FONTES diferentes sobre o mesmo produto continuam sendo alertadas', () => {
+    // O alerta precisa continuar existindo — é pra isto que ele serve.
+    const r = detectDivergence([
+      { source: 'Cepea/Esalq', productLabel: 'Café Arábica', price: 1534.23, currency: 'BRL', unit: 'R$/saca 60kg', priceType: 'indicador', date: '2026-09-21' },
+      { source: 'Notícias Agrícolas', productLabel: 'Café Arábica', price: 1200.00, currency: 'BRL', unit: 'R$/saca 60kg', priceType: 'indicador', date: '2026-09-21' },
+    ]);
+    expect(r.hasDivergence).toBe(true);
+    expect(r.maisAlta?.source).toBe('Cepea/Esalq');
+    expect(r.maisBaixa?.source).toBe('Notícias Agrícolas');
+  });
+});

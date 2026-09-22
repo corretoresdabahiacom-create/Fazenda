@@ -9,6 +9,14 @@
 
 export interface SimpleQuote {
   source: string;
+  // Nome do produto como a fonte publica. Duas variedades do mesmo
+  // produto (café arábica e conilon, por exemplo) chegam com o mesmo
+  // productId mas rótulos diferentes — e NÃO podem ser comparadas.
+  productLabel?: string | null;
+  // Rótulo que não é lugar, hoje o vencimento do contrato futuro
+  // ("Setembro/2026"). Dois vencimentos diferentes da B3 são preços de
+  // coisas diferentes, não fontes discordando.
+  referenceLabel?: string | null;
   price: number | null;
   currency: 'BRL' | 'USD';
   // Praça a que o preço se refere. Duas praças diferentes do mesmo
@@ -60,9 +68,23 @@ export function detectDivergence(quotes: SimpleQuote[]): DivergenceResult {
   // fonte. Cotação sem praça (indicador nacional) continua comparada
   // com as outras nacionais, que é o caso que o alerta existe pra pegar.
   const escopo = (q: SimpleQuote) => (q.marketPlace ? `praca:${String(q.marketPlace).toLowerCase()}` : 'nacional');
+  // O RÓTULO DO PRODUTO também entra na chave. Caso real visto em
+  // produção (22/09/2026, tela de Cotações do café): o alerta dizia
+  // "Divergência entre fontes: Cepea/Esalq (R$ 1534.23) vs. Cepea/Esalq
+  // (R$ 957.72)". São o café arábica e o conilon — dois produtos
+  // diferentes, publicados pela mesma fonte, no mesmo dia, na mesma
+  // unidade. Comparar os dois e chamar de divergência é inventar um
+  // problema que não existe, justamente na tela cuja credibilidade esta
+  // auditoria inteira está tentando reconstruir.
+  //
+  // O vencimento do contrato futuro entra pelo mesmo motivo: a B3
+  // publica vários vencimentos do boi gordo de uma vez, e a diferença
+  // entre o primeiro e o último passa fácil de 10%.
+  const rotulo = (q: SimpleQuote) => String(q.productLabel || '').trim().toLowerCase();
+  const vencimento = (q: SimpleQuote) => String(q.referenceLabel || '').trim().toLowerCase();
   const grupos = new Map<string, SimpleQuote[]>();
   for (const q of candidatos) {
-    const chave = `${q.priceType || 'sem_tipo'}|${unidadeNorm(q.unit)}|${escopo(q)}`;
+    const chave = `${q.priceType || 'sem_tipo'}|${unidadeNorm(q.unit)}|${escopo(q)}|${rotulo(q)}|${vencimento(q)}`;
     if (!grupos.has(chave)) grupos.set(chave, []);
     grupos.get(chave)!.push(q);
   }
@@ -89,6 +111,17 @@ export function detectDivergence(quotes: SimpleQuote[]): DivergenceResult {
   const maisAltaQuote = precosBRL.find(p => p.price === max)!;
   const maisBaixaQuote = precosBRL.find(p => p.price === min)!;
 
+  // "Divergência ENTRE FONTES" só existe se forem duas fontes. Quando os
+  // dois extremos vêm da mesma, o que se está comparando é outra coisa —
+  // duas leituras, duas variedades, dois vencimentos — e o alerta estaria
+  // afirmando algo falso sobre a própria mensagem que exibe. Visto em
+  // produção: "Cepea/Esalq vs. Cepea/Esalq".
+  //
+  // Isto é uma rede de segurança além do agrupamento acima: mesmo que
+  // surja amanhã uma distinção que a chave ainda não conhece, o alerta
+  // não acusa a fonte de discordar de si mesma.
+  if (mesmaFonte(maisAltaQuote.source, maisBaixaQuote.source)) return { hasDivergence: false };
+
   // Item 8: só dá pra chamar de "divergência entre fontes" se as duas
   // forem do mesmo dia. Caso real de produção: Cepea de 18/09 contra
   // Datagro de 17/09 — a diferença entre elas inclui um dia inteiro de
@@ -108,6 +141,10 @@ export function detectDivergence(quotes: SimpleQuote[]): DivergenceResult {
     mesmaData: diferencaEmDias === null ? undefined : diferencaEmDias === 0,
     diferencaEmDias,
   };
+}
+
+function mesmaFonte(a: string, b: string): boolean {
+  return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 }
 
 function ehDataIso(d: unknown): boolean {

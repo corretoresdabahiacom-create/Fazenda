@@ -10,6 +10,7 @@
 export const ADMIN_EMAILS: readonly string[] = [
   'admmeuarmazem@gmail.com',
   'arnaldolima.adv79@gmail.com',
+  'arnaldolima_adv@hotmail.com',
 ];
 
 /**
