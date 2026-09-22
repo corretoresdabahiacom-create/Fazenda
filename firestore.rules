@@ -8,18 +8,29 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // FALHA DE SEGURANÇA REAL CORRIGIDA (22/09/2026): estas duas funções
+    // abriam exceção para o banco compartilhado
+    // "fazenda_shared_production_db_v1" em favor de admin@fazenda.com.br
+    // e usuario@fazenda.com.br — exatamente as duas contas cuja senha
+    // estava escrita no código-fonte público do repositório.
+    //
+    // O comentário de isBootstrapAdminEmail (logo abaixo) dizia que
+    // admin@fazenda.com.br tinha sido REMOVIDO por causa disso. Foi
+    // removido só da lista de admin; aqui continuava valendo. Como
+    // isOwner/canWrite são usadas em todas as 145 regras de
+    // /users/{userId}/..., qualquer pessoa de posse daquelas senhas
+    // publicadas seguia com leitura (as duas contas) e escrita (a conta
+    // admin) sobre a árvore inteira daquele banco.
+    //
+    // A exceção também era código morto: "fazenda_shared_production_db_v1"
+    // não aparece em nenhum lugar do app fora deste arquivo — nenhuma
+    // tela lê ou grava nesse caminho. Não há o que preservar.
     function isOwner(userId) {
-      return isSignedIn() && (
-        request.auth.uid == userId ||
-        (userId == "fazenda_shared_production_db_v1" && request.auth.token.email_verified == true && (request.auth.token.email == "admin@fazenda.com.br" || request.auth.token.email == "usuario@fazenda.com.br"))
-      );
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function canWrite(userId) {
-      return isSignedIn() && (
-        request.auth.uid == userId ||
-        (userId == "fazenda_shared_production_db_v1" && request.auth.token.email_verified == true && request.auth.token.email == "admin@fazenda.com.br")
-      );
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isValidId(id) {
