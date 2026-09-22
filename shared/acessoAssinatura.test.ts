@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   modoDeAcesso, podeEscrever, testeVencido, telaLiberada, motivoDoBloqueio,
-  TELAS_SO_PARA_ASSINANTE, DIAS_DE_TESTE,
+  TELAS_SO_PARA_ASSINANTE, DIAS_DE_TESTE, mostrarFaixaDePerfilLimitado,
 } from './acessoAssinatura';
 
 const AGORA = '2026-09-22T12:00:00.000Z';
@@ -132,5 +132,24 @@ describe('Motivo mostrado ao usuário', () => {
   it('não inventa motivo quando está tudo certo', () => {
     expect(motivoDoBloqueio({ status: 'Ativa' }, AGORA)).toBeNull();
     expect(motivoDoBloqueio(null, AGORA)).toBeNull();
+  });
+});
+
+describe('As duas faixas de somente leitura não se contradizem', () => {
+  it('administrador do sistema nunca vê "Acesso Limitado"', () => {
+    // Visto em produção: cabeçalho com selo ADMIN e, logo abaixo, a
+    // faixa dizendo que edições estão desativadas.
+    expect(mostrarFaixaDePerfilLimitado('user', true, false)).toBe(false);
+    expect(mostrarFaixaDePerfilLimitado('user', true, true)).toBe(false);
+  });
+
+  it('não empilha com a faixa de assinatura vencida', () => {
+    expect(mostrarFaixaDePerfilLimitado('user', false, true)).toBe(false);
+  });
+
+  it('aparece só no caso que ela realmente descreve', () => {
+    expect(mostrarFaixaDePerfilLimitado('user', false, false)).toBe(true);
+    expect(mostrarFaixaDePerfilLimitado('admin', false, false)).toBe(false);
+    expect(mostrarFaixaDePerfilLimitado(null, false, false)).toBe(false);
   });
 });

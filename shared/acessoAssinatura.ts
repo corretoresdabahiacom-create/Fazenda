@@ -100,3 +100,29 @@ export function motivoDoBloqueio(sub: AssinaturaParaAcesso | null | undefined, a
   if (testeVencido(sub, agora)) return 'Seu período de teste terminou.';
   return null;
 }
+
+/**
+ * Se a faixa "Acesso Limitado — modo de visualização" deve aparecer.
+ *
+ * Existem DOIS somente-leitura diferentes no app, e eles se
+ * contradiziam na tela (22/09/2026): o cabeçalho mostrava ADMIN e a
+ * faixa dizia "somente leitura" na mesma conta.
+ *
+ *  - perfil de visualização: vem do papel do usuário ('user'), controla
+ *    interface e nada mais;
+ *  - assinatura vencida/bloqueada: vem de modoDeAcesso(), e é o que as
+ *    regras do Firestore impõem de verdade.
+ *
+ * Administrador do sistema nunca vê a faixa — tem acesso a tudo. E as
+ * duas faixas nunca aparecem juntas: são motivos diferentes, e empilhar
+ * as duas confunde sobre qual está valendo.
+ */
+export function mostrarFaixaDePerfilLimitado(
+  papel: string | null | undefined,
+  ehAdminDoSistema: boolean,
+  emSomenteLeituraPorAssinatura: boolean,
+): boolean {
+  if (ehAdminDoSistema) return false;
+  if (emSomenteLeituraPorAssinatura) return false;
+  return papel === 'user';
+}

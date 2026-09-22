@@ -99,7 +99,12 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
         <p className="text-[11px] text-theme-secondary">Logado como {adminEmail} — visível só para administradores do sistema.</p>
       </div>
 
-      <div className="flex gap-1 bg-theme-secondary p-1 rounded-xl overflow-x-auto scrollbar-hide [&>*]:shrink-0">
+      {/* flex-wrap, não rolagem horizontal: são sete abas e a barra
+          rolava com scrollbar-hide, ou seja, o conteúdo saía da tela sem
+          nenhum sinal de que havia mais. Na prática "Fontes de Cotações"
+          aparecia cortada e "Cotações Manuais" não aparecia. Quebrar em
+          duas linhas mostra todas. */}
+      <div className="flex flex-wrap gap-1 bg-theme-secondary p-1 rounded-xl">
         {TABS.map((t) => (
           <button
             key={t.id}

@@ -91,7 +91,7 @@ import { NotificationService } from './utils/notificationService';
 import { useFirebase } from './contexts/FirebaseContext';
 import { isAdminEmail } from '../shared/adminEmails';
 import {
-  modoDeAcesso, motivoDoBloqueio, telaLiberada, type ModoDeAcesso,
+  modoDeAcesso, motivoDoBloqueio, telaLiberada, mostrarFaixaDePerfilLimitado, type ModoDeAcesso,
 } from '../shared/acessoAssinatura';
 
 type View = 'dashboard' | 'payments' | 'expenses' | 'inventory' | 'animals' | 'pastures' | 'map' | 'tasks' | 'reports' | 'settings' | 'weighing' | 'nutrition';
@@ -1125,8 +1125,14 @@ export default function App() {
 
         {isHelpOpen && <HelpScreen onClose={() => setIsHelpOpen(false)} />}
 
-        {/* Permission Restriction Banner */}
-        {userRole === 'user' && (
+        {/* Faixa de perfil de visualização.
+            NÃO aparece para administrador do sistema: o cabeçalho dizia
+            ADMIN e esta faixa dizia "somente leitura" ao mesmo tempo, o
+            que é contraditório — administrador tem acesso a tudo.
+            Também não aparece junto da faixa de assinatura vencida: são
+            dois motivos diferentes, e empilhar as duas só confunde sobre
+            qual deles está valendo. */}
+        {mostrarFaixaDePerfilLimitado(userRole, isBootstrapAdmin, somenteLeitura) && (
           <div className="mx-4 md:mx-6 mt-3 mb-2">
             <div className="relative overflow-hidden rounded-xl bg-theme-card border border-amber-200 shadow-sm">
               <div className="absolute top-0 left-0 w-1 h-full bg-gradient-to-b from-amber-400 to-amber-500"></div>

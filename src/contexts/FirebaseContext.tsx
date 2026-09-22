@@ -435,8 +435,28 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }, { merge: true });
       return role;
     } catch (err) {
-      console.error('Falha ao resolver papel do usuário — usando "user" por segurança:', err);
-      return 'user';
+      // REGRESSÃO CORRIGIDA (22/09/2026), causada pelo modo somente
+      // leitura por assinatura.
+      //
+      // O que acontecia: numa conta cujo documento ainda não tem `role`,
+      // esta função TENTA gravar role: 'admin'. Essa gravação passa por
+      // canWrite() nas regras, que desde hoje exige assinatura em dia.
+      // Assinatura vencida → gravação negada → caímos aqui → a conta era
+      // rebaixada para 'user'.
+      //
+      // O efeito na tela era confuso e errado: a faixa "Acesso Limitado
+      // — modo de visualização" aparecia por causa do papel, ao mesmo
+      // tempo em que o cabeçalho mostrava ADMIN. Dois sistemas diferentes
+      // de somente leitura afirmando coisas diferentes sobre a mesma
+      // conta.
+      //
+      // Rebaixar não era "segurança": neste app cada conta é dona da
+      // própria fazenda, e quem impede a gravação de verdade são as
+      // regras do Firestore — não este papel, que só controla interface.
+      // Falhar aqui significa "não consegui LER/GRAVAR o papel agora",
+      // não "esta pessoa não é dona dos próprios dados".
+      console.error('Falha ao resolver papel do usuário — mantendo "admin" (dono da própria fazenda). Quem barra escrita são as regras do Firestore:', err);
+      return 'admin';
     }
   }
 
