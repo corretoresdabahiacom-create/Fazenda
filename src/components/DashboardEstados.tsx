@@ -3,10 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Dashboard recolhido de todos os 26 estados + Distrito Federal, cada
-// um mostrando os produtos com dado REAL disponível (sem preço na
-// lista recolhida) — clicar num produto expande o detalhe por
-// praça/região/cidade daquele estado.
+// Seção "Cotações por Estado": uma grade compacta com os 26 estados +
+// Distrito Federal (mesma grade das moedas de câmbio logo acima na tela)
+// e, abaixo dela, um painel de largura total com os produtos que têm dado
+// REAL disponível no estado escolhido — clicar num produto expande o
+// detalhe por praça/região/cidade.
+//
+// A seção inteira abre e fecha, e vem recolhida por padrão: antes os 27
+// estados vinham empilhados em largura total e a tela de Cotações era uma
+// rolagem sem fim antes mesmo de mostrar o produto selecionado.
 //
 // SOBRE AS "BANDEIRAS": o Unicode não tem emoji de bandeira estadual
 // brasileira (só bandeiras de país) — usamos um selo colorido com a
@@ -374,8 +379,13 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
           <strong>Atenção à data:</strong> {atualidade.aviso}
         </p>
       )}
-      <div className="bg-theme-secondary rounded-xl overflow-hidden">
-      <table className="w-full text-xs">
+      {/* overflow-x-auto, não overflow-hidden: a tabela tem quatro
+          colunas e "Praça/Cidade/Região" é uma palavra só, que não
+          quebra. Num celular de 390px o conteúdo passa da largura, e com
+          overflow-hidden ele era CORTADO sem barra de rolagem — a coluna
+          Fonte simplesmente sumia pela borda. */}
+      <div className="bg-theme-secondary rounded-xl overflow-x-auto">
+      <table className="w-full text-xs min-w-[460px]">
         <thead>
           <tr className="border-b border-theme">
             <th className="text-left p-2 font-bold text-theme-secondary">Praça/Cidade/Região</th>
@@ -436,21 +446,25 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
   );
 }
 
-// Card de um estado — recolhido por padrão, busca a lista de produtos
-// (sem preço) só quando expandido, pra não disparar 27 buscas de uma
-// vez sem necessidade.
-interface CardEstadoProps {
+// Painel do estado escolhido, de largura total, logo abaixo da grade de
+// azulejos. Só existe um por vez — a busca da lista de produtos acontece
+// na montagem, então nunca são 27 buscas de uma vez.
+interface PainelEstadoProps {
   estado: { nome: string; uf: string; cor: string };
-  // Abertura controlada pela seção, não pelo próprio cartão: assim só um
-  // estado fica aberto por vez (os outros 26 voltam a ser azulejos) e a
-  // grade sabe qual item precisa ocupar a linha inteira. De quebra, evita
-  // 27 estados abertos ao mesmo tempo, cada um com três listeners do
-  // Firestore pendurados.
-  aberto: boolean;
-  onAlternar: () => void;
+  // Fechar o painel. Ele só existe enquanto um estado está escolhido,
+  // então não há prop "aberto": renderizou, está aberto.
+  onFechar: () => void;
+  // As três coleções de cotação manual chegam prontas da seção. Elas são
+  // GLOBAIS (não têm recorte por estado), então assinar uma vez lá em
+  // cima vale para os 27 — antes cada card reassinava as três coleções
+  // inteiras toda vez que era aberto, e trocar de estado três vezes
+  // custava nove releituras completas.
+  locaisBrutos: any[];
+  produtosBrutos: any[];
+  precosBrutos: any[];
 }
 
-function CardEstado({ estado, aberto, onAlternar }: CardEstadoProps) {
+function PainelEstado({ estado, onFechar, locaisBrutos, produtosBrutos, precosBrutos }: PainelEstadoProps) {
   // BUG REAL CORRIGIDO: antes usava "userRole === 'admin'", mas TODO
   // usuário recebe role 'admin' no próprio cadastro (é o dono da
   // própria fazenda) — então o botão de Admin aparecia pra todo mundo,
@@ -463,46 +477,16 @@ function CardEstado({ estado, aberto, onAlternar }: CardEstadoProps) {
   const isAdmin = isAdminEmail(user?.email, user?.emailVerified);
   const [produtos, setProdutos] = useState<ProdutoEncontrado[] | null>(null);
   const [loading, setLoading] = useState(false);
+  // Falha de rede é diferente de "não tem produto". Sem separar as duas,
+  // um 500 ou um celular sem sinal virava a mensagem "Isso é limitação
+  // das fontes, não do aplicativo" — uma afirmação falsa, justamente na
+  // tela em que a credibilidade da fonte é o assunto.
+  const [falhou, setFalhou] = useState(false);
   const [produtoAberto, setProdutoAberto] = useState<string | null>(null);
   const [precosManuaisEstado, setPrecosManuaisEstado] = useState<ProdutoEncontrado[]>([]);
   const [itensManuaisDetalhados, setItensManuaisDetalhados] = useState<any[]>([]);
   const [mostrarAdmin, setMostrarAdmin] = useState(false);
   const [produtoParaEditar, setProdutoParaEditar] = useState<any>(null);
-
-  // Cotações manuais (Admin) — busca direto do Firestore, mesmo padrão
-  // já usado no Painel Admin, filtradas pro estado deste card. Guarda
-  // tanto a versão resumida (pra lista de produtos) quanto a completa
-  // (pra edição do Admin, com id de cada peça pra poder editar/excluir).
-  // BUG REAL CORRIGIDO (segunda vez, causa diferente): ao consertar o
-  // vazamento de listeners aninhados, eu troquei produtos e
-  // localizações de onSnapshot (ao vivo) para getDocs (uma vez só).
-  // Isso criou um bug novo: ao cadastrar uma PRAÇA NOVA, ela não
-  // existia na lista já carregada, e o preço era descartado em
-  // silêncio por não achar a localização — exatamente o sintoma de
-  // "salvei mas não aparece na tabela".
-  //
-  // Solução correta: três listeners PARALELOS (não aninhados), cada um
-  // com seu próprio cancelamento. Assim fica tudo ao vivo E sem
-  // vazamento — os dois problemas resolvidos ao mesmo tempo.
-  const [locaisBrutos, setLocaisBrutos] = useState<any[]>([]);
-  const [produtosBrutos, setProdutosBrutos] = useState<any[]>([]);
-  const [precosBrutos, setPrecosBrutos] = useState<any[]>([]);
-
-  useEffect(() => {
-    if (!aberto) return;
-    const cancelamentos = [
-      onSnapshot(collection(db, 'cotacoesManuais_localizacoes'),
-        s => setLocaisBrutos(s.docs.map(d => ({ id: d.id, ...d.data() as any }))),
-        e => console.error('Falha ao escutar localizações:', e)),
-      onSnapshot(collection(db, 'cotacoesManuais_produtos'),
-        s => setProdutosBrutos(s.docs.map(d => ({ id: d.id, ...d.data() as any }))),
-        e => console.error('Falha ao escutar produtos:', e)),
-      onSnapshot(collection(db, 'cotacoesManuais_precos'),
-        s => setPrecosBrutos(s.docs.map(d => ({ id: d.id, ...d.data() as any }))),
-        e => console.error('Falha ao escutar preços:', e)),
-    ];
-    return () => cancelamentos.forEach(cancelar => cancelar());
-  }, [aberto]);
 
   // Combina as três fontes sempre que qualquer uma mudar.
   useEffect(() => {
@@ -540,23 +524,38 @@ function CardEstado({ estado, aberto, onAlternar }: CardEstadoProps) {
     setItensManuaisDetalhados(detalhados);
   }, [locaisBrutos, produtosBrutos, precosBrutos, estado.nome]);
 
-  // Busca os produtos só na primeira vez que o estado é aberto — 27
-  // buscas de uma vez ao entrar na tela seria desperdício puro. Reabrir
-  // o mesmo estado reaproveita o que já veio (produtos !== null).
+  // Busca os produtos do estado escolhido. Só um painel existe por vez,
+  // então nunca são 27 buscas de uma vez.
+  //
+  // `falhou` entra na guarda pra não repetir a busca em laço depois de um
+  // erro — quem decide tentar de novo é o usuário, pelo botão.
   useEffect(() => {
-    if (!aberto || produtos !== null) return;
+    if (produtos !== null || falhou) return;
     let cancelado = false;
     setLoading(true);
     fetch(`/api/products-by-state?estado=${encodeURIComponent(estado.nome)}`)
-      .then(res => res.json())
-      .then(json => { if (!cancelado) setProdutos(json.produtos || []); })
-      .catch(() => { if (!cancelado) setProdutos([]); })
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then(json => {
+        if (cancelado) return;
+        // Resposta 200 sem a lista é resposta quebrada, não estado sem
+        // produto: tratar como vazio mentiria sobre a cobertura da fonte.
+        if (!Array.isArray(json?.produtos)) throw new Error('resposta sem lista de produtos');
+        setProdutos(json.produtos);
+      })
+      .catch(() => { if (!cancelado) setFalhou(true); })
       .finally(() => { if (!cancelado) setLoading(false); });
-    // A resposta pode chegar depois de o usuário abrir outro estado; sem
-    // o cancelamento, o setState cairia num componente que já não está
-    // mostrando nada, e o "Verificando produtos..." podia ficar preso.
+    // A resposta pode chegar depois de o usuário fechar o painel; sem o
+    // cancelamento o setState cairia num componente já desmontado.
     return () => { cancelado = true; };
-  }, [aberto, produtos, estado.nome]);
+  }, [produtos, falhou, estado.nome]);
+
+  function tentarDeNovo() {
+    setFalhou(false);
+    setProdutos(null);
+  }
 
   // Um produto pode ter fonte automática E lançamento manual do Admin
   // ao mesmo tempo — nesse caso aparece só UMA vez na lista (a versão
@@ -567,35 +566,39 @@ function CardEstado({ estado, aberto, onAlternar }: CardEstadoProps) {
   const todosProdutos = [...(produtos || []), ...manuaisSemDuplicar];
 
   return (
-    // Fechado, é um azulejo de uma coluna da grade. Aberto, passa a
-    // ocupar a LINHA INTEIRA (col-span-full): a tabela de preços por
-    // praça tem várias colunas e ficaria ilegível espremida num quarto da
-    // largura. Como o item continua na mesma posição da ordem, o estado
-    // clicado não "pula" pra outro lugar da tela.
-    <div className={`rounded-xl border border-theme overflow-hidden ${aberto ? 'col-span-full bg-theme-card shadow-theme' : 'bg-theme-secondary'}`}>
-      <button
-        onClick={onAlternar}
-        aria-expanded={aberto}
-        title={estado.nome}
-        className={`w-full flex items-center text-left ${aberto ? 'gap-3 p-3.5' : 'gap-2 p-2.5'}`}
-      >
-        {aberto ? <ChevronDown size={16} className="text-theme-secondary shrink-0" /> : <ChevronRight size={14} className="text-theme-secondary shrink-0" />}
+    // Painel de largura total, logo abaixo da grade de azulejos — nunca
+    // dentro dela.
+    //
+    // A primeira versão punha o estado aberto na própria grade com
+    // col-span-full. Não funciona: col-span-full é grid-column: 1 / -1,
+    // uma posição de coluna DEFINIDA, e pelo algoritmo de posicionamento
+    // automático o item é empurrado pra linha seguinte. Quem clicasse no
+    // último estado de uma linha via o azulejo sumir debaixo do cursor,
+    // um buraco ficar na linha e o conteúdo aparecer mais abaixo. Como a
+    // tabela de preços também forçava a largura mínima das colunas da
+    // grade, no celular os azulejos da direita eram cortados pela borda.
+    <div className="rounded-xl border border-theme bg-theme-card shadow-theme overflow-hidden">
+      <div className="w-full flex items-center gap-3 p-3.5">
         <SeloEstado uf={estado.uf} cor={estado.cor} />
-        {/* min-w-0 + truncate: sem isso "Mato Grosso do Sul" estoura a
-            coluna e desalinha a grade inteira. */}
-        <span className={`font-bold text-theme-primary flex-1 min-w-0 truncate ${aberto ? '' : 'text-xs'}`}>{estado.nome}</span>
-        {isAdmin && aberto && (
+        <span className="font-bold text-theme-primary flex-1 min-w-0 truncate">{estado.nome}</span>
+        {isAdmin && (
           <button
-            onClick={(e) => { e.stopPropagation(); setMostrarAdmin(!mostrarAdmin); }}
+            onClick={() => setMostrarAdmin(!mostrarAdmin)}
             className={`text-[10px] font-bold flex items-center gap-1 px-2 py-1 rounded-lg border ${mostrarAdmin ? 'bg-[var(--primary)] text-white border-[var(--primary)]' : 'text-[var(--primary)] border-[var(--primary)]/30'}`}
           >
             <Edit3 size={11} /> Admin
           </button>
         )}
-      </button>
+        <button
+          onClick={onFechar}
+          aria-label={`Fechar ${estado.nome}`}
+          className="p-1 rounded-lg text-theme-secondary hover:bg-theme-secondary shrink-0"
+        >
+          <X size={16} />
+        </button>
+      </div>
 
-      {aberto && (
-        <div className="px-3.5 pb-3.5 space-y-1.5">
+      <div className="px-3.5 pb-3.5 space-y-1.5">
           {isAdmin && mostrarAdmin && (
             <PainelAdminDoEstado
               estadoNome={estado.nome}
@@ -605,7 +608,25 @@ function CardEstado({ estado, aberto, onAlternar }: CardEstadoProps) {
             />
           )}
           {loading && <p className="text-xs text-theme-secondary py-2">Verificando produtos disponíveis...</p>}
-          {!loading && todosProdutos.length === 0 && (
+          {!loading && falhou && (
+            <div className="py-2 space-y-1.5">
+              <p className="text-xs text-theme-secondary italic">
+                Não consegui consultar os produtos de {estado.nome} agora.
+              </p>
+              {/* Não dizer "limitação das fontes" aqui: a consulta nem
+                  chegou a acontecer. Afirmar que a fonte não publica,
+                  quando o que houve foi falha de rede, é exatamente o
+                  tipo de informação errada que esta tela não pode dar. */}
+              <p className="text-[10px] text-theme-secondary">
+                Isso é falha de conexão com o servidor, não ausência de dado — não dá pra saber
+                daqui o que a fonte publica pra este estado.
+              </p>
+              <button onClick={tentarDeNovo} className="text-[11px] font-bold text-[var(--primary)] underline">
+                Tentar de novo
+              </button>
+            </div>
+          )}
+          {!loading && !falhou && todosProdutos.length === 0 && (
             <div className="py-2 space-y-1.5">
               <p className="text-xs text-theme-secondary italic">
                 Nenhuma fonte pública publica cotação pra {estado.nome} no momento.
@@ -627,7 +648,7 @@ function CardEstado({ estado, aberto, onAlternar }: CardEstadoProps) {
               )}
             </div>
           )}
-          {!loading && todosProdutos.map(p => {
+          {!loading && !falhou && todosProdutos.map(p => {
             const itemManualDoProduto = itensManuaisDetalhados.find(item => `manual_${item.produtoId}` === p.id);
             return (
             <div key={p.id} className="border border-theme rounded-xl overflow-hidden">
@@ -661,7 +682,6 @@ function CardEstado({ estado, aberto, onAlternar }: CardEstadoProps) {
             );
           })}
         </div>
-      )}
     </div>
   );
 }
@@ -669,7 +689,9 @@ function CardEstado({ estado, aberto, onAlternar }: CardEstadoProps) {
 // Guarda se a seção fica aberta entre visitas. Fica em localStorage e não
 // no Firestore de propósito: é preferência de tela, por aparelho, e não
 // vale uma gravação no banco (nem funcionaria em conta somente leitura).
-const CHAVE_SECAO_ABERTA = 'fazenda_cotacoes_estados_aberto';
+// Prefixo "gestao_fazenda_" pra seguir a convenção das outras chaves do
+// app (gestao_fazenda_properties_migrated_*, etc.).
+const CHAVE_SECAO_ABERTA = 'gestao_fazenda_cotacoes_estados_aberto';
 
 function lerPreferencia(): boolean {
   try {
@@ -688,6 +710,37 @@ export default function DashboardEstados() {
   // aberto — reabrir volta na grade limpa, que é o ponto de enxugar.
   const [ufAberta, setUfAberta] = useState<string | null>(null);
 
+  // As três coleções de cotação manual são GLOBAIS — não têm recorte por
+  // estado. Antes cada card assinava as três por conta própria ao ser
+  // aberto, então trocar de estado três vezes custava nove releituras de
+  // coleção inteira. Aqui a assinatura é uma só, enquanto a seção estiver
+  // aberta, e serve os 27.
+  //
+  // BUG REAL CORRIGIDO ANTES E PRESERVADO AQUI: são três listeners
+  // PARALELOS (não aninhados), cada um com seu cancelamento. Com getDocs
+  // no lugar deles, cadastrar uma PRAÇA NOVA fazia o preço ser descartado
+  // em silêncio por não achar a localização na lista já carregada — o
+  // sintoma de "salvei mas não aparece na tabela".
+  const [locaisBrutos, setLocaisBrutos] = useState<any[]>([]);
+  const [produtosBrutos, setProdutosBrutos] = useState<any[]>([]);
+  const [precosBrutos, setPrecosBrutos] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (!aberto) return;
+    const cancelamentos = [
+      onSnapshot(collection(db, 'cotacoesManuais_localizacoes'),
+        s => setLocaisBrutos(s.docs.map(d => ({ id: d.id, ...d.data() as any }))),
+        e => console.error('Falha ao escutar localizações:', e)),
+      onSnapshot(collection(db, 'cotacoesManuais_produtos'),
+        s => setProdutosBrutos(s.docs.map(d => ({ id: d.id, ...d.data() as any }))),
+        e => console.error('Falha ao escutar produtos:', e)),
+      onSnapshot(collection(db, 'cotacoesManuais_precos'),
+        s => setPrecosBrutos(s.docs.map(d => ({ id: d.id, ...d.data() as any }))),
+        e => console.error('Falha ao escutar preços:', e)),
+    ];
+    return () => cancelamentos.forEach(cancelar => cancelar());
+  }, [aberto]);
+
   function alternar() {
     // Fora de um updater de setState de propósito: o React pode executar
     // o updater duas vezes em modo estrito, e disparar outro setState
@@ -703,49 +756,82 @@ export default function DashboardEstados() {
     }
   }
 
+  const estadoAberto = ESTADOS_UF.find(e => e.uf === ufAberta) || null;
+
   return (
     <div className="bg-theme-card rounded-2xl border border-theme shadow-theme overflow-hidden">
-      <button
-        onClick={alternar}
-        aria-expanded={aberto}
-        className="w-full flex items-center gap-2 p-3.5 text-left"
-      >
-        {aberto
-          ? <ChevronDown size={16} className="text-theme-secondary shrink-0" />
-          : <ChevronRight size={16} className="text-theme-secondary shrink-0" />}
-        <h2 className="text-sm font-bold text-theme-primary flex-1">🗺️ Cotações por Estado</h2>
-        <span className="text-[10px] font-bold text-theme-secondary uppercase shrink-0">
-          {aberto ? 'Recolher' : `${ESTADOS_UF.length} estados`}
-        </span>
-      </button>
+      {/* O <h2> vai POR FORA do <button>: título dentro de botão é HTML
+          inválido, e o papel "button" poda os filhos da árvore de
+          acessibilidade — quem navega por títulos no leitor de tela
+          deixava de encontrar "Cotações por Estado". */}
+      <h2>
+        <button
+          onClick={alternar}
+          aria-expanded={aberto}
+          aria-controls="secao-cotacoes-estados"
+          className="w-full flex items-center gap-2 p-3.5 text-left"
+        >
+          {aberto
+            ? <ChevronDown size={16} className="text-theme-secondary shrink-0" />
+            : <ChevronRight size={16} className="text-theme-secondary shrink-0" />}
+          <span className="text-sm font-bold text-theme-primary flex-1">🗺️ Cotações por Estado</span>
+          <span className="text-[10px] font-bold text-theme-secondary uppercase shrink-0">
+            {aberto ? 'Recolher' : `${ESTADOS_UF.length} estados`}
+          </span>
+        </button>
+      </h2>
 
-      {/* Recolhido, nada disto é montado: os 27 CardEstado sequer existem,
-          então nenhum listener do Firestore fica pendurado e a tela não
-          carrega o que ninguém pediu pra ver. */}
+      {/* Recolhido, nada disto é montado: nem a grade, nem o painel, nem
+          os listeners do Firestore. Não é esconder com CSS. */}
       {aberto && (
-        <div className="px-3.5 pb-3.5 space-y-2">
+        <div id="secao-cotacoes-estados" className="px-3.5 pb-3.5 space-y-2">
           <p className="text-[10px] text-theme-secondary">
             Clique num estado pra ver os produtos com dado real disponível. Clique num produto pra ver o preço por praça, região ou cidade. Estados sem nenhum produto real aparecem como "sem dado disponível" — nunca inventamos um número. Administradores veem um botão "Admin" pra cadastrar preço direto em qualquer estado.
           </p>
-          {/* Mesma grade das moedas em Cotações (2 colunas no celular, 3 no
-              tablet), com uma quarta coluna no desktop porque são 27 itens
-              curtos. O estado que estiver aberto ocupa a linha inteira —
-              ver o comentário em CardEstado. */}
+
+          {/* Mesma grade das moedas logo acima em Cotações: 2 colunas no
+              celular, 3 no tablet, e 4 no desktop porque são 27 itens
+              curtos. A grade só ESCOLHE o estado; o conteúdo abre no
+              painel de largura total logo abaixo dela. */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-            {ESTADOS_UF.map(estado => (
-              // A div externa é o item da grade (e leva a key: este
-              // projeto não tem @types/react, então componente próprio
-              // não aceita key direto). É ela que vira linha inteira
-              // quando o estado está aberto.
-              <div key={estado.uf} className={ufAberta === estado.uf ? 'col-span-full' : ''}>
-                <CardEstado
-                  estado={estado}
-                  aberto={ufAberta === estado.uf}
-                  onAlternar={() => setUfAberta(atual => (atual === estado.uf ? null : estado.uf))}
-                />
-              </div>
-            ))}
+            {ESTADOS_UF.map(estado => {
+              const selecionado = ufAberta === estado.uf;
+              return (
+                <button
+                  key={estado.uf}
+                  onClick={() => setUfAberta(atual => (atual === estado.uf ? null : estado.uf))}
+                  aria-pressed={selecionado}
+                  title={estado.nome}
+                  className={`flex items-center gap-2 p-2.5 rounded-xl border text-left ${
+                    selecionado
+                      ? 'border-[var(--primary)] bg-[var(--primary)]/10'
+                      : 'border-theme bg-theme-secondary'
+                  }`}
+                >
+                  <SeloEstado uf={estado.uf} cor={estado.cor} />
+                  {/* min-w-0 + truncate: sem isso "Mato Grosso do Sul"
+                      estoura a coluna e desalinha a grade inteira. */}
+                  <span className="text-xs font-bold text-theme-primary flex-1 min-w-0 truncate">{estado.nome}</span>
+                </button>
+              );
+            })}
           </div>
+
+          {/* Painel abaixo da grade, sempre no mesmo lugar. A key faz o
+              painel remontar ao trocar de estado — sem ela o React
+              reaproveita a instância e o formulário do Admin reabriria
+              preenchido com o preço do estado anterior. */}
+          {estadoAberto && (
+            <div key={estadoAberto.uf}>
+              <PainelEstado
+                estado={estadoAberto}
+                onFechar={() => setUfAberta(null)}
+                locaisBrutos={locaisBrutos}
+                produtosBrutos={produtosBrutos}
+                precosBrutos={precosBrutos}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>
