@@ -13,6 +13,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { acharLinhaDeCabecalho, lerAbaComo } from './epagri-sc';
+import { lerXlsx, MAX_ARQUIVO, MAX_DESCOMPACTADO, LIMITE_MEMORIA_ISOLATE } from './_xlsxLite';
 
 describe('Epagri/Cepa: cabeçalho não está necessariamente na primeira linha', () => {
   const comTitulo = [
@@ -106,5 +107,25 @@ describe('Formato que o leitor de planilha realmente entrega', () => {
   it('número de série do Excel vira data legível em vez de ir cru pra tela', () => {
     const serial = [['Data', 'Produto', 'Preço'], ['46283', 'Boi gordo', '340.00']];
     expect(lerAbaComo(serial, 0, [], 'x')[0].data).toBe('2026-09-18');
+  });
+});
+
+// Achado da produção em 22/09/2026: /api/epagri-sc devolvia HTTP 503
+// "error code: 1102" — a Cloudflare matando o Worker por estourar
+// recurso, não uma resposta nossa. As guardas de tamanho do leitor de
+// planilha estavam ACIMA do teto da plataforma, então nunca disparavam:
+// o processo morria antes, com um erro opaco que o /api/sources não
+// conseguia sequer reportar.
+describe('Limites de tamanho cabem dentro do Worker', () => {
+  it('as guardas ficam abaixo dos 128 MB de memória de um isolate', () => {
+    // Guarda que só dispararia depois que o processo já morreu nao e
+    // guarda. Este teste trava a relacao entre os dois numeros.
+    expect(MAX_DESCOMPACTADO).toBeLessThan(LIMITE_MEMORIA_ISOLATE);
+    expect(MAX_ARQUIVO).toBeLessThan(MAX_DESCOMPACTADO);
+  });
+
+  it('planilha maior que o limite e recusada com o tamanho real na mensagem', () => {
+    const grande = new Uint8Array(MAX_ARQUIVO + 1);
+    expect(() => lerXlsx(grande)).toThrow(/grande demais.*MB.*limite/i);
   });
 });

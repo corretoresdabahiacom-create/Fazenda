@@ -78,7 +78,7 @@ function iso(ano: number, mes: number, dia: number): string | null {
 }
 
 /** Acha uma data em qualquer formato usado pelas fontes, dentro de um texto curto. */
-export function acharData(texto: string): string | null {
+export function acharData(texto: string, agora?: string | null): string | null {
   const t = String(texto || '');
 
   const ddmmyyyy = t.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
@@ -107,7 +107,49 @@ export function acharData(texto: string): string | null {
     if (mes) return iso(Number(mesPrimeiro[3]), mes, Number(mesPrimeiro[2]));
   }
 
+  // "21 de setembro" — DIA E MÊS, SEM ANO.
+  //
+  // Conferido na produção em 22/09/2026: /api/scot-boi-mundo?debug=1
+  // devolveu dataPublicada null e, no diagnóstico, a linha
+  // "Atualizado em: 21 de setembro - Preços US$/@". O marcador era
+  // reconhecido; o que falhava era a data, porque todos os formatos
+  // acima exigem ano de 4 dígitos. Resultado: o comparativo
+  // internacional aparecia como "data não informada pela fonte" quando
+  // a fonte informa, sim.
+  //
+  // Exige o "de" entre dia e mês (é como se escreve em português) pra
+  // não casar qualquer número seguido de palavra. Vem por último, então
+  // nunca atropela um formato com ano explícito.
+  const ptSemAno = t.match(/(\d{1,2})\s+de\s+([a-zà-ÿ]{3,9})\.?(?!\s*(?:de\s+)?\d{4})/i);
+  if (ptSemAno) {
+    const mes = MESES_PT[ptSemAno[2].toLowerCase()];
+    if (mes) return anoProvavel(Number(ptSemAno[1]), mes, agora);
+  }
+
   return null;
+}
+
+/**
+ * Completa o ano de uma data que veio só com dia e mês.
+ *
+ * Usa o ano corrente; se isso jogar a data pra frente do dia de hoje
+ * (além da folga de fuso), é porque a publicação é do ano passado — caso
+ * de uma página lida em janeiro mostrando "28 de dezembro". Nunca devolve
+ * data no futuro, que numa cotação seria sempre erro.
+ */
+function anoProvavel(dia: number, mes: number, agora?: string | null): string | null {
+  const base = agora ? new Date(agora) : new Date();
+  if (isNaN(base.getTime())) return null;
+  const hoje = new Date(base.getTime() - 3 * 3600 * 1000); // dia no Brasil (UTC-3)
+  const anoAtual = hoje.getUTCFullYear();
+
+  const comAnoAtual = iso(anoAtual, mes, dia);
+  if (comAnoAtual && dentroDaJanela(comAnoAtual, agora)) return comAnoAtual;
+
+  const comAnoPassado = iso(anoAtual - 1, mes, dia);
+  if (comAnoPassado && dentroDaJanela(comAnoPassado, agora)) return comAnoPassado;
+
+  return null; // 29 de fevereiro fora de ano bissexto, por exemplo
 }
 
 function textoLimpo(html: string): string {
@@ -153,7 +195,7 @@ export function extrairDataPublicada(
   for (let i = 0; i < linhas.length; i++) {
     if (!MARCADOR_RE.test(linhas[i])) continue;
     for (let j = i; j <= i + 2 && j < linhas.length; j++) {
-      const data = acharData(linhas[j]);
+      const data = acharData(linhas[j], opcoes.agora);
       if (data && dentroDaJanela(data, opcoes.agora)) { candidatas.push(data); break; }
     }
   }
@@ -171,19 +213,19 @@ export function extrairDataPublicada(
  * de fora do ambiente da Function — foi assim que a data da AIBA foi
  * resolvida, com evidência em vez de suposição.
  */
-export function candidatosDeData(html: string, limite = 15): { linha: number; texto: string; proxima: string; dataLida: string | null }[] {
+export function candidatosDeData(html: string, limite = 15, agora?: string | null): { linha: number; texto: string; proxima: string; dataLida: string | null }[] {
   const linhas = textoLimpo(html).split('\n');
   const achados: { linha: number; texto: string; proxima: string; dataLida: string | null }[] = [];
   for (let i = 0; i < linhas.length && achados.length < limite; i++) {
     const temMarcador = MARCADOR_RE.test(linhas[i]);
-    const temData = !!acharData(linhas[i]);
+    const temData = !!acharData(linhas[i], agora);
     if (!temMarcador && !temData) continue;
     const proxima = linhas[i + 1] || '';
     achados.push({
       linha: i,
       texto: linhas[i].slice(0, 160),
       proxima: proxima.slice(0, 160),
-      dataLida: acharData(linhas[i]) || acharData(proxima),
+      dataLida: acharData(linhas[i], agora) || acharData(proxima, agora),
     });
   }
   return achados;

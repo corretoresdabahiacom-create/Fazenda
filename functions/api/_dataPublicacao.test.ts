@@ -146,3 +146,44 @@ describe('Formatos conferidos nas páginas reais das fontes (22/09/2026)', () =>
     expect(acharData('Data: 21/9/2026')).toBe('2026-09-21');
   });
 });
+
+// Colhido de /api/scot-boi-mundo?debug=1 na produção, em 22/09/2026. O
+// endpoint devolvia os 8 países com preço mas dataPublicada: null, e o
+// diagnóstico mostrou por quê: a linha com o marcador é
+// "Atualizado em: 21 de setembro - Preços US$/@" — dia e mês, SEM ANO, e
+// todos os formatos que o módulo reconhecia exigiam ano de 4 dígitos.
+describe('Scot "Boi no Mundo": data sem ano', () => {
+  const AGORA = '2026-09-22T16:31:05.228Z'; // instante real da resposta
+
+  it('lê a linha exata que a produção devolveu', () => {
+    expect(acharData('Atualizado em: 21 de setembro - Preços US$/@', AGORA)).toBe('2026-09-21');
+  });
+
+  it('fecha o caso de ponta a ponta, com o marcador', () => {
+    const html = '<p>Atualizado em: 21 de setembro - Pre&ccedil;os US$/@</p>';
+    expect(extrairDataPublicada(html, { agora: AGORA })).toBe('2026-09-21');
+  });
+
+  it('a data do cabeçalho do site não vira data de cotação', () => {
+    // A mesma resposta trazia "Terça-feira, 22 de setembro de 2026" na
+    // linha 14 — é a data de hoje no topo do portal, não a da cotação.
+    // Sem marcador, continua sendo ignorada.
+    expect(extrairDataPublicada('<p>Terça-feira, 22 de setembro de 2026</p>', { agora: AGORA })).toBeNull();
+  });
+
+  it('vira o ano pra trás quando o ano corrente jogaria a data no futuro', () => {
+    // Página lida em 02/01 mostrando "28 de dezembro": é de dezembro do
+    // ano anterior, não do que está começando.
+    expect(acharData('Atualizado em: 28 de dezembro', '2027-01-02T12:00:00.000Z')).toBe('2026-12-28');
+  });
+
+  it('não atropela os formatos com ano explícito', () => {
+    expect(acharData('18 de setembro de 2026', AGORA)).toBe('2026-09-18');
+    expect(acharData('Atualizado em: 18/09/2026', AGORA)).toBe('2026-09-18');
+  });
+
+  it('dia e mês impossíveis continuam recusados', () => {
+    expect(acharData('30 de fevereiro', AGORA)).toBeNull();
+    expect(acharData('Atualizado em: 21 de setembril', AGORA)).toBeNull();
+  });
+});

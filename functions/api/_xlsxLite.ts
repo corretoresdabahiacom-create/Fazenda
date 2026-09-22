@@ -16,8 +16,25 @@
 
 import { unzipSync, strFromU8 } from 'fflate';
 
-const MAX_ARQUIVO = 30 * 1024 * 1024;        // 30 MB compactado
-const MAX_DESCOMPACTADO = 150 * 1024 * 1024; // 150 MB somando as partes lidas
+// LIMITES CORRIGIDOS EM 22/09/2026, contra a produção.
+//
+// /api/epagri-sc devolvia HTTP 503 "error code: 1102" — que é a própria
+// Cloudflare matando o Worker por estourar recurso, não uma resposta
+// nossa. A causa: um isolate do Workers tem 128 MB de memória no total
+// (heap do JavaScript incluído), e estes limites estavam em 30 MB
+// compactado e 150 MB descompactado. Ou seja, a guarda de 150 MB NUNCA
+// podia disparar: a plataforma derruba o Worker antes, com um erro
+// opaco que nem chega no /api/sources pra ser reportado.
+//
+// Guarda que só dispara depois que o processo já morreu não é guarda.
+// Os valores agora ficam com folga abaixo do teto do isolate, e quem
+// estourar recebe um erro nosso, em JSON, dizendo o tamanho real.
+//
+// Referência: https://developers.cloudflare.com/workers/platform/limits/
+// ("Each isolate can consume up to 128 MB of memory").
+export const MAX_ARQUIVO = 8 * 1024 * 1024;         // 8 MB compactado
+export const MAX_DESCOMPACTADO = 40 * 1024 * 1024;  // 40 MB somando as partes lidas
+export const LIMITE_MEMORIA_ISOLATE = 128 * 1024 * 1024;
 const MAX_LINHAS = 500_000;
 const MAX_COLUNAS = 16_384; // limite do próprio Excel (XFD)
 
@@ -79,7 +96,9 @@ function serialParaData(serial: number): string {
 
 export function lerXlsx(buffer: ArrayBuffer | Uint8Array): PlanilhaLida {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  if (bytes.byteLength > MAX_ARQUIVO) throw new Error('Planilha grande demais.');
+  if (bytes.byteLength > MAX_ARQUIVO) {
+    throw new Error(`Planilha grande demais: ${(bytes.byteLength / 1048576).toFixed(1)} MB compactada, limite ${(MAX_ARQUIVO / 1048576).toFixed(0)} MB.`);
+  }
 
   let totalDescompactado = 0;
   const arquivos = unzipSync(bytes, {
@@ -88,7 +107,9 @@ export function lerXlsx(buffer: ArrayBuffer | Uint8Array): PlanilhaLida {
         || f.name === 'xl/sharedStrings.xml' || f.name === 'xl/styles.xml' || f.name.startsWith('xl/worksheets/');
       if (!interessa) return false;
       totalDescompactado += f.originalSize;
-      if (totalDescompactado > MAX_DESCOMPACTADO) throw new Error('Planilha descompactada grande demais.');
+      if (totalDescompactado > MAX_DESCOMPACTADO) {
+        throw new Error(`Planilha descompactada grande demais: ${(totalDescompactado / 1048576).toFixed(1)} MB, limite ${(MAX_DESCOMPACTADO / 1048576).toFixed(0)} MB.`);
+      }
       return true;
     },
   });
