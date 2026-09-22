@@ -132,3 +132,17 @@ describe('Falsos positivos que a revisão encontrou', () => {
     expect(extrairDataPublicada(html, { ancora: /boi\s+no\s+mundo/i, agora: AGORA })).toBe('2026-09-20');
   });
 });
+
+describe('Formatos conferidos nas páginas reais das fontes (22/09/2026)', () => {
+  const AGORA = '2026-09-22T09:00:00Z';
+
+  it('TradingEconomics escreve o ano com "of" no meio', () => {
+    expect(acharData('September 21 of 2026')).toBe('2026-09-21');
+    expect(extrairDataPublicada('<p>Beef was last updated on September 21 of 2026</p>', { agora: AGORA }))
+      .toBe('2026-09-21');
+  });
+
+  it('IEA-SP publica "Data: 21/9/2026" (mês com um dígito)', () => {
+    expect(acharData('Data: 21/9/2026')).toBe('2026-09-21');
+  });
+});

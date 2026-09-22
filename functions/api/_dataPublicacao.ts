@@ -97,8 +97,10 @@ export function acharData(texto: string): string | null {
     if (mes) return iso(Number(ptDiaPrimeiro[3]), mes, Number(ptDiaPrimeiro[1]));
   }
 
-  // "setembro 18, 2026" / "September 18, 2026" / "Sep 18 2026"
-  const mesPrimeiro = t.match(/([a-zà-ÿ]{3,9})\.?\s+(\d{1,2})\s*,?\s*(\d{4})/i);
+  // "setembro 18, 2026" / "September 18, 2026" / "Sep 18 2026" e
+  // "September 21 of 2026" — a TradingEconomics escreve o ano com "of"
+  // no meio ("was last updated on September 21 of 2026").
+  const mesPrimeiro = t.match(/([a-zà-ÿ]{3,9})\.?\s+(\d{1,2})(?:\s*,)?\s*(?:of\s+|de\s+)?(\d{4})/i);
   if (mesPrimeiro) {
     const nome = mesPrimeiro[1].toLowerCase();
     const mes = MESES_PT[nome] ?? MESES_EN[nome];
