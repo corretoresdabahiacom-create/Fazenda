@@ -15,7 +15,12 @@ const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 // nessa página; Suínos/Frango aparecem lá também mas sem confirmação
 // clara da moeda usada, então preferimos não arriscar mostrar errado.
 const TE_SLUGS: Record<string, { slug: string; nomeExibido: string; unidade: string }> = {
-  boi_gordo: { slug: 'beef', nomeExibido: 'Boi Gordo (indicador B3 via TradingEconomics)', unidade: 'R$/@ (15kg)' },
+  // "indicador B3" saiu do rótulo: a B3 trocou o índice de liquidação
+  // do futuro de boi gordo do CEPEA para o Datagro, e nós não temos como
+  // afirmar daqui QUAL índice a TradingEconomics republica. Dizer o que
+  // se sabe (é a leitura da TradingEconomics para o boi gordo no Brasil)
+  // é melhor do que nomear um índice por suposição.
+  boi_gordo: { slug: 'beef', nomeExibido: 'Boi Gordo no Brasil (TradingEconomics)', unidade: 'R$/@ (15kg)' },
 };
 
 function parseActualPrice(html: string): number | null {

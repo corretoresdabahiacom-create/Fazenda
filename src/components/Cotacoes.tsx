@@ -402,7 +402,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
   const [locaisDisponiveis, setLocaisDisponiveis] = useState<any[]>([]);
 
   const [data, setData] = useState<CotacoesResponse | null>(null);
-  const [teData, setTeData] = useState<{ nomeExibido: string; preco: number; unidade: string; sourceUrl?: string; fetchedAt?: string } | null>(null);
+  const [teData, setTeData] = useState<{ nomeExibido: string; preco: number; unidade: string; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [boiMundoData, setBoiMundoData] = useState<{ paises: { pais: string; atual: string; haUmAno: string }[]; unidade: string; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [ieaData, setIeaData] = useState<{ recebidosPelosProdutores: { produto: string; unidade: string; preco: string }[]; mercadoInternoInternacional: { produto: string; mercado: string; unidade: string; preco: string }[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [incaperData, setIncaperData] = useState<{ precos: { produto: string; minimo: string; medio: string; maximo: string }[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
@@ -1279,14 +1279,35 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-[10px] font-bold text-theme-secondary">🌐 {teData.nomeExibido}</p>
-                      <p className="text-[9px] text-theme-secondary">Fonte independente, para conferência</p>
+                      {/* "Fonte independente, para conferência" saiu daqui.
+                          Conferido em produção (22/09/2026): esta leitura
+                          marcava R$ 354,65 e o Indicador CEPEA mostrado
+                          logo acima marcava R$ 354,65 — o MESMO valor, até
+                          o centavo. Chamar isso de fonte independente dá
+                          uma sensação de confirmação que não existe: o
+                          número provavelmente é o mesmo indicador
+                          republicado, e não uma segunda apuração. */}
+                      <p className="text-[9px] text-theme-secondary">
+                        Leitura secundária — pode repetir um indicador já mostrado acima, não é uma segunda apuração.
+                      </p>
                     </div>
                     {(() => {
                       const { preco, unidade } = precoComUnidade(teData.preco, teData.unidade, 'BRL');
                       return <p className="text-sm font-bold text-theme-primary">{preco} <span className="text-[10px] font-normal">{unidade}</span></p>;
                     })()}
                   </div>
-                  {teData.sourceUrl && <VerFonte fonte="TradingEconomics" dataHora={teData.fetchedAt ? new Date(teData.fetchedAt).toLocaleString('pt-BR') : undefined} url={teData.sourceUrl} />}
+                  {/* dataCotacao junto: o endpoint já devolve a data que a
+                      TradingEconomics publica, mas o cartão só mostrava a
+                      hora da busca — ou seja, um preço sem data ao lado de
+                      um carimbo de "agora". */}
+                  {teData.sourceUrl && (
+                    <VerFonte
+                      fonte="TradingEconomics"
+                      dataCotacao={teData.dataPublicada || undefined}
+                      dataHora={teData.fetchedAt ? new Date(teData.fetchedAt).toLocaleString('pt-BR') : undefined}
+                      url={teData.sourceUrl}
+                    />
+                  )}
                 </div>
               )}
               {(() => {

@@ -99,23 +99,36 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
         <p className="text-[11px] text-theme-secondary">Logado como {adminEmail} — visível só para administradores do sistema.</p>
       </div>
 
-      {/* flex-wrap, não rolagem horizontal: são sete abas e a barra
-          rolava com scrollbar-hide, ou seja, o conteúdo saía da tela sem
-          nenhum sinal de que havia mais. Na prática "Fontes de Cotações"
-          aparecia cortada e "Cotações Manuais" não aparecia. Quebrar em
-          duas linhas mostra todas. */}
-      <div className="flex flex-wrap gap-1 bg-theme-secondary p-1 rounded-xl">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setTab(t.id)}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all ${
-              tab === t.id ? 'bg-theme-card text-primary shadow-sm' : 'text-theme-secondary'
-            }`}
-          >
-            <t.icon size={12} /> {t.label}
-          </button>
-        ))}
+      {/* Grade de larguras iguais, não flex-wrap.
+          A barra rolava na horizontal com a barra de rolagem escondida:
+          "Fontes de Cotações" saía cortada e "Cotações Manuais" nem
+          aparecia. O flex-wrap resolveu a visibilidade, mas deixava a
+          segunda linha com abas de tamanhos diferentes e alinhamento
+          irregular — parecia acidental.
+          Agora as sete ocupam células do mesmo tamanho: 2 colunas no
+          celular, 4 no tablet e 7 no desktop (uma única fileira). O
+          ícone fica acima do rótulo, então cabe texto longo sem cortar
+          e sem apertar. */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1 bg-theme-secondary p-1 rounded-xl">
+        {TABS.map((t) => {
+          const ativa = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              aria-current={ativa ? 'page' : undefined}
+              title={t.label}
+              className={`flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-lg text-[10px] font-bold leading-tight text-center transition-all ${
+                ativa
+                  ? 'bg-theme-card text-primary shadow-sm ring-1 ring-[var(--primary)]/20'
+                  : 'text-theme-secondary hover:bg-theme-card/50'
+              }`}
+            >
+              <t.icon size={15} className="shrink-0" />
+              <span className="w-full leading-tight">{t.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {tab === 'visao_geral' && <VisaoGeralTab users={users} subscriptions={subscriptions} appExpenses={appExpenses} />}

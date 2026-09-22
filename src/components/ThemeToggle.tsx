@@ -24,7 +24,13 @@ export default function ThemeToggle() {
   return (
     <button
       onClick={() => setIsDark(!isDark)}
-      className="p-2 rounded-xl transition-all duration-200 hover:scale-105 active:scale-95"
+      // Tamanho fixo + grid place-items-center: com `p-2` sozinho o
+      // ícone ficava deslocado dentro do botão, porque o sol e a lua do
+      // lucide têm caixas de desenho de larguras diferentes e o botão se
+      // ajustava a cada troca. Agora a caixa é sempre a mesma e o
+      // símbolo fica no centro exato nos dois modos.
+      className="w-9 h-9 grid place-items-center rounded-xl leading-none transition-all duration-200 hover:scale-105 active:scale-95"
+      aria-label={isDark ? 'Mudar para o modo claro' : 'Mudar para o modo escuro'}
       style={{
         backgroundColor: isDark ? '#2d2d2d' : '#f0f0f0',
         border: `1px solid ${isDark ? '#444' : '#ddd'}`,
