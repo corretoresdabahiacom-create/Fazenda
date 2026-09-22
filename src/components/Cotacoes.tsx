@@ -18,6 +18,7 @@ import { safeUrl } from '../lib/safeUrl';
 import { mencionaNome, mencionaUf } from '../lib/estadoMatch';
 import { dataDaTabela, formatarDataBR, isLinhaRodape, resumirAtualidadeTabelas } from '../lib/dataCotacao';
 import { formatarPreco, precoComUnidade, precoTextoComMoeda, unidadeSemMoeda } from '../lib/formatoPreco';
+import AdCarousel from './AdCarousel';
 
 interface ProductDef { id: string; label: string; backendKey: string; filter?: RegExp }
 
@@ -736,6 +737,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
 
   return (
     <div className="space-y-4">
+      <AdCarousel slot="cotacoes" />
       <div className="flex items-start justify-between gap-2 flex-wrap">
         <div>
           <p className="text-sm text-theme-secondary">Preços de mercado agropecuário e câmbio, buscados em tempo real.</p>

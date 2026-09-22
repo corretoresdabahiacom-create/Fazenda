@@ -12,6 +12,7 @@ import StockAlerts from './StockAlerts';
 import { InventoryItem } from '../types';
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
+import AdCarousel from './AdCarousel';
 
 interface Props {
   inventory: InventoryItem[];
@@ -130,6 +131,7 @@ export default function Inventory({ inventory, onAdd, onDelete }: Props) {
 
   return (
     <div className="space-y-6 legacy-light">
+      <AdCarousel slot="estoque" />
       <StockAlerts items={inventory} />
       {/* Top Filter and Search bar */}
       <div className="flex flex-col md:flex-row gap-4 items-center justify-between">

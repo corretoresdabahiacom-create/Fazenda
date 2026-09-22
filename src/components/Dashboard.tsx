@@ -294,6 +294,7 @@ export default function Dashboard({
   return (
     <div className="container-fluid space-y-8">
       {uid && <AdminNotificationsBanner uid={uid} />}
+      <AdCarousel slot="painel" />
       {/* Farm Location Header */}
       <div className="bg-theme-card p-4 sm:p-6 rounded-3xl border border-theme shadow-theme flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div>
@@ -571,8 +572,6 @@ export default function Dashboard({
         documents={documents}
         onNavigate={onNavigate}
       />
-
-      <AdCarousel />
     </div>
   );
 }

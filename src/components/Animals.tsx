@@ -15,6 +15,7 @@ import { format, differenceInDays } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
 import AIAnalyzer from './AIAnalyzer';
 import WeightHistoryPanel from './WeightHistoryPanel';
+import AdCarousel from './AdCarousel';
 
 interface Props {
   animals: Animal[];
@@ -274,6 +275,7 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
 
   return (
     <div className="space-y-6 legacy-light">
+      <AdCarousel slot="animais" />
       <AnimatePresence>
         {isAIScanning && (
           <AIAnalyzer 

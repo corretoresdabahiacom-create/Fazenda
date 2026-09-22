@@ -9,6 +9,7 @@ import {
   Leaf, Info, Scale, PieChart, HelpingHand, ListOrdered, 
   Warehouse, Calendar, ShoppingBag, ArrowRight, Table, HelpCircle, Dumbbell
 } from 'lucide-react';
+import AdCarousel from './AdCarousel';
 
 interface Props {
   animals: Animal[];
@@ -131,6 +132,7 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
 
   return (
     <div className="space-y-6">
+      <AdCarousel slot="nutricao" />
       {/* Introduction Card */}
       <div className="bg-theme-card border border-theme p-6 md:p-8 rounded-3xl shadow-sm relative overflow-hidden flex flex-col md:flex-row justify-between items-start md:items-center gap-6 text-theme-primary">
         <div className="space-y-2">

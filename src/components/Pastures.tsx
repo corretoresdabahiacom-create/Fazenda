@@ -15,6 +15,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { CloudSun, Wind, Droplets } from 'lucide-react';
 import AIAnalyzer from './AIAnalyzer';
 import { authFetch } from '../lib/authFetch';
+import AdCarousel from './AdCarousel';
 
 interface Props {
   pastures: Pasture[];
@@ -177,6 +178,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
 
   return (
     <div className="space-y-6 legacy-light">
+      <AdCarousel slot="pastos" />
       <AnimatePresence>
         {isAIScanning && (
           <AIAnalyzer 

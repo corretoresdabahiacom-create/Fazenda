@@ -12,6 +12,7 @@ import {
 import { fetchWeatherSnapshot } from '../lib/weatherRules';
 import { answerRuralQuestion } from '../lib/ruralAdvisor';
 import { authFetch } from '../lib/authFetch';
+import AdCarousel from './AdCarousel';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -135,6 +136,7 @@ export default function ConsultorRuralIA({
 
   return (
     <div className="p-4 md:p-6 space-y-4 flex flex-col h-full">
+      <AdCarousel slot="consultor_ia" />
       <div>
         <h1 className="text-xl font-bold text-theme-primary flex items-center gap-2">
           <Sparkles className="text-[var(--primary)]" size={20} /> Consultor Rural IA

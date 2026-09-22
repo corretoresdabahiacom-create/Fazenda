@@ -14,8 +14,12 @@ import {
 } from 'lucide-react';
 import {
   UserDirectoryEntry, Subscription, SubscriptionStatus, PlanTier, PLAN_PRICES,
-  AdminNotification, Advertisement, AdContentType, AppExpense,
+  AdminNotification, Advertisement, AdContentType, AdSlot, AppExpense,
 } from '../types';
+import {
+  AD_SLOTS, AD_SLOT_IDS, rotuloDoSlot, dentroDaJanela, hojeBR, proximaOrdem,
+  urlDeImagemSegura, urlDeVideoSegura,
+} from '../lib/anuncios';
 import { format } from 'date-fns';
 import { compressImageIfNeeded, fileToDataUrl } from '../lib/imageCompression';
 import CotacoesManuais from './CotacoesManuais';
@@ -578,11 +582,35 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
 
 function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: string }) {
   const [isOpen, setIsOpen] = useState(false);
-  const [form, setForm] = useState<Partial<Advertisement>>({ type: AdContentType.TEXTO, active: true });
+  const [form, setForm] = useState<Partial<Advertisement>>(formVazio());
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const MAX_AD_IMAGE_BYTES = 650_000;
+
+  function formVazio(): Partial<Advertisement> {
+    // Começa com todas as telas marcadas: é o que o anunciante espera ao
+    // contratar, e desmarcar é mais rápido do que marcar sete caixas.
+    return { type: AdContentType.TEXTO, active: true, slots: [...AD_SLOT_IDS] };
+  }
+
+  // Um anúncio novo entra no fim da fila; ao editar, mantém a posição.
+  const editando = !!form.id;
+
+  function abrirNovo() {
+    setForm(formVazio());
+    setUploadError(null);
+    setIsOpen(true);
+  }
+
+  function abrirEdicao(ad: Advertisement) {
+    // `slots` ausente = anúncio antigo, que hoje aparece em todas as
+    // telas. Ao abrir pra editar, mostra isso marcado, senão salvar sem
+    // tocar no campo o tiraria do ar sem ninguém perceber.
+    setForm({ ...ad, slots: ad.slots ?? [...AD_SLOT_IDS] });
+    setUploadError(null);
+    setIsOpen(true);
+  }
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const picked = e.target.files?.[0];
@@ -590,12 +618,24 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
     setUploadError(null);
     setUploading(true);
     try {
-      const compressed = await compressImageIfNeeded(picked, MAX_AD_IMAGE_BYTES);
-      if (compressed.size > MAX_AD_IMAGE_BYTES) {
-        setUploadError(`Imagem ainda grande demais (${(compressed.size / 1024).toFixed(0)}KB) mesmo após comprimir. Tente uma foto menor.`);
+      // GIF NÃO pode passar pelo compressor: ele redesenha a imagem num
+      // canvas e salva como JPEG, o que descarta a animação inteira e
+      // devolve um quadro parado. Um GIF grande é recusado com instrução
+      // clara em vez de virar figura estática sem aviso.
+      const ehGif = picked.type === 'image/gif';
+      if (ehGif && picked.size > MAX_AD_IMAGE_BYTES) {
+        setUploadError(
+          `Este GIF tem ${(picked.size / 1024).toFixed(0)}KB e o limite de upload é ${(MAX_AD_IMAGE_BYTES / 1024).toFixed(0)}KB. ` +
+          'Comprimir aqui apagaria a animação, então use o campo "Endereço da imagem (https)" e hospede o GIF fora do app.',
+        );
         return;
       }
-      const dataUrl = await fileToDataUrl(compressed);
+      const arquivo = ehGif ? picked : await compressImageIfNeeded(picked, MAX_AD_IMAGE_BYTES);
+      if (arquivo.size > MAX_AD_IMAGE_BYTES) {
+        setUploadError(`Imagem ainda grande demais (${(arquivo.size / 1024).toFixed(0)}KB) mesmo após comprimir. Tente uma foto menor.`);
+        return;
+      }
+      const dataUrl = await fileToDataUrl(arquivo);
       setForm(f => ({ ...f, imageUrl: dataUrl }));
     } catch {
       setUploadError('Não foi possível processar essa imagem.');
@@ -604,64 +644,128 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
     }
   }
 
+  function alternarSlot(slot: AdSlot) {
+    setForm(f => {
+      const atuais = f.slots ?? [...AD_SLOT_IDS];
+      const novos = atuais.includes(slot) ? atuais.filter(s => s !== slot) : [...atuais, slot];
+      return { ...f, slots: novos };
+    });
+  }
+
+  const slotsSelecionados = form.slots ?? [...AD_SLOT_IDS];
+
+  // O botão de salvar fica travado enquanto não dá pra veicular: sem tela
+  // marcada o anúncio não apareceria em lugar nenhum, e sem conteúdo
+  // apareceria um cartão vazio com o selo "Publicidade".
+  const temConteudo = !!(form.title?.trim() || form.text?.trim() || form.imageUrl?.trim() || form.videoUrl?.trim());
+  const podeSalvar = !uploading && slotsSelecionados.length > 0 && temConteudo;
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (!podeSalvar) return;
+    const existente = form.id ? ads.find(a => a.id === form.id) : undefined;
     const item: Advertisement = {
-      id: `ad_${Date.now()}`,
+      id: form.id || `ad_${Date.now()}`,
       type: form.type || AdContentType.TEXTO,
-      title: form.title,
-      text: form.text,
-      imageUrl: form.imageUrl,
-      videoUrl: form.videoUrl,
-      linkUrl: form.linkUrl,
+      title: vazioParaUndefined(form.title),
+      text: vazioParaUndefined(form.text),
+      imageUrl: vazioParaUndefined(form.imageUrl),
+      videoUrl: vazioParaUndefined(form.videoUrl),
+      linkUrl: vazioParaUndefined(form.linkUrl),
+      advertiser: vazioParaUndefined(form.advertiser),
+      startDate: vazioParaUndefined(form.startDate),
+      endDate: vazioParaUndefined(form.endDate),
+      slots: slotsSelecionados,
       active: form.active ?? true,
-      order: ads.length,
-      createdAt: new Date().toISOString(),
-      createdBy: adminEmail,
+      // `ads.length` repetia posição depois de qualquer exclusão; agora
+      // pega o próximo número livre de verdade.
+      order: existente?.order ?? proximaOrdem(ads),
+      createdAt: existente?.createdAt || new Date().toISOString(),
+      createdBy: existente?.createdBy || adminEmail,
     };
     await setDoc(doc(db, 'advertisements', item.id), stripUndefined(item));
     setIsOpen(false);
-    setForm({ type: AdContentType.TEXTO, active: true });
+    setForm(formVazio());
   }
 
   async function toggleActive(ad: Advertisement) {
-    await setDoc(doc(db, 'advertisements', ad.id), { ...ad, active: !ad.active }, { merge: true });
+    await setDoc(doc(db, 'advertisements', ad.id), { active: !ad.active }, { merge: true });
+  }
+
+  async function moverPosicao(ad: Advertisement, delta: number) {
+    const ordenados = [...ads].sort((a, b) => a.order - b.order);
+    const i = ordenados.findIndex(a => a.id === ad.id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= ordenados.length) return;
+    // Regrava as posições da lista inteira em vez de trocar dois números:
+    // os anúncios antigos podem ter `order` repetido, e aí a troca não
+    // mudava nada na tela.
+    const trocados = [...ordenados];
+    [trocados[i], trocados[j]] = [trocados[j], trocados[i]];
+    await Promise.all(trocados.map((a, pos) =>
+      setDoc(doc(db, 'advertisements', a.id), { order: pos }, { merge: true })));
   }
 
   async function handleDelete(id: string) {
     if (confirm('Excluir este anúncio?')) await deleteDoc(doc(db, 'advertisements', id));
   }
 
+  const hoje = hojeBR();
+  const ordenados = [...ads].sort((a, b) => a.order - b.order);
+
   return (
     <div className="space-y-3">
       <p className="text-xs text-theme-secondary bg-theme-secondary rounded-xl p-3">
-        Os anúncios ativos aparecem em um carrossel na tela inicial do app, logo acima do rodapé — trocando
-        automaticamente a cada 5 segundos, com setas para o usuário navegar manualmente.
+        Cada anúncio ativo entra num carrossel no topo das telas que você marcar. Ele troca sozinho a cada
+        6 segundos e <strong>para enquanto o usuário está com o mouse em cima</strong> (ou com o dedo, no celular),
+        para ninguém clicar no anunciante errado. Aceita texto, banner, GIF, vídeo do YouTube/Vimeo e link de destino.
       </p>
       <div className="flex justify-end">
-        <button onClick={() => setIsOpen(true)} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
+        <button onClick={abrirNovo} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
           <Plus size={18} /> Novo Anúncio
         </button>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {ads.map(ad => (
-          <div key={ad.id} className="bg-theme-card rounded-2xl border border-theme p-4 space-y-1">
-            <div className="flex items-start justify-between">
-              <span className="text-[10px] font-bold uppercase text-theme-secondary">{ad.type}</span>
-              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${ad.active ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
-                {ad.active ? 'Ativo' : 'Inativo'}
-              </span>
+        {ordenados.map((ad, i) => {
+          const noAr = ad.active && dentroDaJanela(ad, hoje);
+          const telas = ad.slots ?? AD_SLOT_IDS;
+          return (
+            <div key={ad.id} className="bg-theme-card rounded-2xl border border-theme p-4 space-y-1">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase text-theme-secondary">{ad.type}</span>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${noAr ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
+                  {!ad.active ? 'Inativo' : noAr ? 'No ar' : 'Fora do período'}
+                </span>
+              </div>
+              {ad.advertiser && <p className="text-[10px] font-bold uppercase text-theme-secondary/70">{ad.advertiser}</p>}
+              {ad.imageUrl && <img src={ad.imageUrl} alt="" className="w-full max-h-24 object-cover rounded-xl" />}
+              {ad.title && <h3 className="font-bold text-theme-primary">{ad.title}</h3>}
+              {ad.text && <p className="text-xs text-theme-secondary line-clamp-3">{ad.text}</p>}
+              {ad.linkUrl && <p className="text-xs text-primary truncate">{ad.linkUrl}</p>}
+              <div className="flex flex-wrap gap-1 pt-1">
+                {telas.map(s => (
+                  <span key={s} className="text-[9px] font-bold uppercase bg-theme-secondary text-theme-secondary px-1.5 py-0.5 rounded">
+                    {rotuloDoSlot(s)}
+                  </span>
+                ))}
+                {telas.length === 0 && <span className="text-[9px] font-bold uppercase text-red-500">Nenhuma tela marcada</span>}
+              </div>
+              {(ad.startDate || ad.endDate) && (
+                <p className="text-[10px] text-theme-secondary pt-1">
+                  Veiculação: {ad.startDate ? formatarDataFonte(ad.startDate) : 'desde já'} até {ad.endDate ? formatarDataFonte(ad.endDate) : 'sem prazo'}
+                </p>
+              )}
+              <div className="flex items-center gap-3 pt-2">
+                <button onClick={() => abrirEdicao(ad)} className="text-xs font-semibold text-primary flex items-center gap-1"><Edit3 size={12} /> Editar</button>
+                <button onClick={() => toggleActive(ad)} className="text-xs font-semibold text-theme-secondary">{ad.active ? 'Desativar' : 'Ativar'}</button>
+                <button onClick={() => moverPosicao(ad, -1)} disabled={i === 0} className="text-xs font-semibold text-theme-secondary disabled:opacity-30" aria-label="Subir">↑</button>
+                <button onClick={() => moverPosicao(ad, 1)} disabled={i === ordenados.length - 1} className="text-xs font-semibold text-theme-secondary disabled:opacity-30" aria-label="Descer">↓</button>
+                <button onClick={() => handleDelete(ad.id)} className="text-xs font-semibold text-red-500 ml-auto flex items-center gap-1"><Trash2 size={12} /> Excluir</button>
+              </div>
             </div>
-            {ad.title && <h3 className="font-bold text-theme-primary">{ad.title}</h3>}
-            {ad.text && <p className="text-xs text-theme-secondary">{ad.text}</p>}
-            {ad.linkUrl && <p className="text-xs text-primary truncate">{ad.linkUrl}</p>}
-            <div className="flex gap-2 pt-2">
-              <button onClick={() => toggleActive(ad)} className="text-xs font-semibold text-theme-secondary">{ad.active ? 'Desativar' : 'Ativar'}</button>
-              <button onClick={() => handleDelete(ad.id)} className="text-xs font-semibold text-red-500 ml-auto flex items-center gap-1"><Trash2 size={12} /> Excluir</button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
         {ads.length === 0 && <p className="text-sm text-theme-secondary col-span-full text-center py-8">Nenhum anúncio cadastrado ainda.</p>}
       </div>
 
@@ -669,7 +773,7 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
           <div className="bg-theme-card rounded-2xl w-full max-w-md p-5 space-y-3 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h2 className="font-bold text-theme-primary">Novo Anúncio</h2>
+              <h2 className="font-bold text-theme-primary">{editando ? 'Editar Anúncio' : 'Novo Anúncio'}</h2>
               <button onClick={() => setIsOpen(false)}><X size={20} className="text-theme-secondary" /></button>
             </div>
             <form onSubmit={handleSave} className="space-y-3">
@@ -679,6 +783,36 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
                   {Object.values(AdContentType).map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
+
+              <div>
+                <label className="text-xs font-semibold text-theme-secondary">Anunciante (banco, empresa)</label>
+                <input value={form.advertiser ?? ''} onChange={e => setForm({ ...form, advertiser: e.target.value })} placeholder="Ex: Banco do Brasil" className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
+                <p className="text-[10px] text-theme-secondary mt-1">Aparece junto do selo “Publicidade”, para o usuário saber de quem é o anúncio.</p>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-theme-secondary">Telas onde aparece</label>
+                <div className="grid grid-cols-1 gap-1 mt-1">
+                  {AD_SLOTS.map(s => (
+                    <label key={s.id} className="flex items-start gap-2 text-sm text-theme-primary cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={slotsSelecionados.includes(s.id)}
+                        onChange={() => alternarSlot(s.id)}
+                        className="mt-1"
+                      />
+                      <span>
+                        {s.label}
+                        <span className="block text-[10px] text-theme-secondary">{s.descricao}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                {slotsSelecionados.length === 0 && (
+                  <p className="text-[11px] text-red-500 mt-1">Marque ao menos uma tela — sem isso o anúncio não aparece para ninguém.</p>
+                )}
+              </div>
+
               <div>
                 <label className="text-xs font-semibold text-theme-secondary">Título</label>
                 <input value={form.title ?? ''} onChange={e => setForm({ ...form, title: e.target.value })} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
@@ -687,44 +821,93 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
                 <label className="text-xs font-semibold text-theme-secondary">Texto</label>
                 <textarea value={form.text ?? ''} onChange={e => setForm({ ...form, text: e.target.value })} rows={2} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
               </div>
-              {(form.type === AdContentType.VIDEO) && (
+
+              {form.type === AdContentType.VIDEO && (
                 <div>
-                  <label className="text-xs font-semibold text-theme-secondary">Link do vídeo (YouTube/Vimeo)</label>
-                  <input value={form.videoUrl ?? ''} onChange={e => setForm({ ...form, videoUrl: e.target.value })} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
-                </div>
-              )}
-              {(form.type === AdContentType.BANNER_IMAGEM || form.type === AdContentType.IMAGEM_LINK) && (
-                <div>
-                  <label className="text-xs font-semibold text-theme-secondary">Imagem (até ~650KB, comprimida automaticamente)</label>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleFileChange}
-                    className="w-full text-sm mt-1"
-                  />
-                  {uploading && <p className="text-[11px] text-theme-secondary mt-1">Processando imagem...</p>}
-                  {uploadError && <p className="text-[11px] text-red-500 mt-1">{uploadError}</p>}
-                  {form.imageUrl && !uploading && (
-                    <img src={form.imageUrl} alt="Pré-visualização" className="w-full max-h-32 object-cover rounded-xl mt-2" />
+                  <label className="text-xs font-semibold text-theme-secondary">Link do vídeo (YouTube ou Vimeo)</label>
+                  <input value={form.videoUrl ?? ''} onChange={e => setForm({ ...form, videoUrl: e.target.value })} placeholder="https://www.youtube.com/watch?v=..." className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
+                  {form.videoUrl?.trim() && !urlDeVideoSegura(form.videoUrl) && (
+                    <p className="text-[11px] text-red-500 mt-1">Link não aceito. Use um endereço https do YouTube ou do Vimeo — outros domínios são recusados pelo app.</p>
                   )}
                 </div>
               )}
-              {(form.type === AdContentType.TEXTO_LINK || form.type === AdContentType.IMAGEM_LINK || form.type === AdContentType.BANNER_IMAGEM) && (
+
+              {(form.type === AdContentType.BANNER_IMAGEM || form.type === AdContentType.IMAGEM_LINK || form.type === AdContentType.GIF) && (
+                <div className="space-y-2">
+                  <div>
+                    <label className="text-xs font-semibold text-theme-secondary">
+                      {form.type === AdContentType.GIF ? 'Enviar GIF (sem recompressão, até ~650KB)' : 'Enviar imagem (até ~650KB, comprimida automaticamente)'}
+                    </label>
+                    <input
+                      type="file"
+                      accept={form.type === AdContentType.GIF ? 'image/gif' : 'image/*'}
+                      onChange={handleFileChange}
+                      className="w-full text-sm mt-1"
+                    />
+                    {uploading && <p className="text-[11px] text-theme-secondary mt-1">Processando imagem...</p>}
+                    {uploadError && <p className="text-[11px] text-red-500 mt-1">{uploadError}</p>}
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-theme-secondary">…ou endereço da imagem (https)</label>
+                    <input value={form.imageUrl?.startsWith('data:') ? '' : (form.imageUrl ?? '')} onChange={e => setForm({ ...form, imageUrl: e.target.value })} placeholder="https://.../banner.gif" className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
+                    <p className="text-[10px] text-theme-secondary mt-1">Use para GIF ou banner grande hospedado fora do app. Só https — endereço http é recusado pelo navegador.</p>
+                  </div>
+                  {form.imageUrl && !uploading && (
+                    urlDeImagemSegura(form.imageUrl)
+                      ? <img src={form.imageUrl} alt="Pré-visualização" className="w-full max-h-32 object-cover rounded-xl" />
+                      : <p className="text-[11px] text-red-500">Endereço de imagem não aceito (só https ou arquivo enviado aqui).</p>
+                  )}
+                </div>
+              )}
+
+              {(form.type === AdContentType.TEXTO_LINK || form.type === AdContentType.IMAGEM_LINK || form.type === AdContentType.BANNER_IMAGEM || form.type === AdContentType.GIF) && (
                 <div>
                   <label className="text-xs font-semibold text-theme-secondary">Link de destino</label>
                   <input value={form.linkUrl ?? ''} onChange={e => setForm({ ...form, linkUrl: e.target.value })} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" placeholder="https://..." />
                 </div>
               )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-xs font-semibold text-theme-secondary">Começa em (opcional)</label>
+                  <input type="date" value={form.startDate ?? ''} onChange={e => setForm({ ...form, startDate: e.target.value })} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-theme-secondary">Termina em (opcional)</label>
+                  <input type="date" value={form.endDate ?? ''} onChange={e => setForm({ ...form, endDate: e.target.value })} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
+                </div>
+              </div>
+              {form.startDate && form.endDate && form.endDate < form.startDate && (
+                <p className="text-[11px] text-red-500">A data final é anterior à inicial — o anúncio nunca apareceria.</p>
+              )}
+
+              <label className="flex items-center gap-2 text-sm text-theme-primary">
+                <input type="checkbox" checked={form.active ?? true} onChange={e => setForm({ ...form, active: e.target.checked })} />
+                Ativo
+              </label>
+
               <div className="flex gap-2 pt-2">
-                <button type="submit" disabled={uploading} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">Salvar</button>
+                <button type="submit" disabled={!podeSalvar} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">Salvar</button>
                 <button type="button" onClick={() => setIsOpen(false)} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary">Cancelar</button>
               </div>
+              {!temConteudo && (
+                <p className="text-[11px] text-theme-secondary">Preencha ao menos um título, texto, imagem ou vídeo.</p>
+              )}
             </form>
           </div>
         </div>
       )}
     </div>
   );
+}
+
+// Campo de texto em branco precisa virar `undefined` pra ser removido do
+// documento por stripUndefined — gravar string vazia faria, por exemplo,
+// `endDate: ''` valer como "termina antes de qualquer data" e derrubar o
+// anúncio do ar.
+function vazioParaUndefined(v: string | undefined | null): string | undefined {
+  const s = (v ?? '').trim();
+  return s ? s : undefined;
 }
 
 // ---------- Despesas do App ----------

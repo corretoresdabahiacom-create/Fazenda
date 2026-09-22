@@ -808,11 +808,24 @@ export interface AdminNotification {
 // controlado pelo admin.
 export enum AdContentType {
   BANNER_IMAGEM = "Banner (imagem)",
+  GIF = "GIF animado",
   VIDEO = "Vídeo",
   TEXTO = "Texto",
   TEXTO_LINK = "Texto + Link",
   IMAGEM_LINK = "Imagem + Link",
 }
+
+// Espaços publicitários do app. O rótulo de cada um e a ordem no Painel
+// ficam em src/lib/anuncios.ts (AD_SLOTS) — aqui só o identificador, que
+// é o que vai gravado no Firestore.
+export type AdSlot =
+  | 'painel'
+  | 'cotacoes'
+  | 'consultor_ia'
+  | 'estoque'
+  | 'nutricao'
+  | 'animais'
+  | 'pastos';
 
 export interface Advertisement {
   id: string;
@@ -826,6 +839,13 @@ export interface Advertisement {
   order: number; // posição no carrossel
   startDate?: string; // opcional: veiculação programada
   endDate?: string;
+  // Telas em que o anúncio aparece. Ausente = todas (compatibilidade com
+  // os anúncios cadastrados antes de existirem espaços separados).
+  slots?: AdSlot[];
+  // Rótulo do anunciante, exibido junto do selo "Publicidade" — exigência
+  // prática do CDC/CONAR: propaganda precisa ser identificável como tal e
+  // o leitor precisa saber de quem é.
+  advertiser?: string;
   createdAt: string;
   createdBy: string;
 }
