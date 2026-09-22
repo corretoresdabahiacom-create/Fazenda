@@ -1,0 +1,85 @@
+name: Atualiza precos da Epagri/Cepa (SC)
+
+# Processa a planilha de precos de Santa Catarina FORA do Cloudflare.
+#
+# Motivo, medido em producao (22/09/2026): o arquivo da Epagri e o
+# historico diario de 2020 em diante, 4,89 MB, e a fonte nao publica
+# nenhuma versao so com os dias recentes. Descompactar e varrer esse XML
+# nao cabe nos 10 ms de CPU do plano gratuito do Cloudflare Workers — o
+# endpoint /api/epagri-sc respondia HTTP 503 "error code: 1102", que e a
+# plataforma matando o processo. O limite de 10 ms vale tambem para
+# tarefa agendada (Cron Trigger), entao mover para la nao resolveria.
+#
+# Aqui o trabalho roda num executor do GitHub, sem esse limite, e o
+# resultado e um JSON pequeno commitado no repositorio. O Cloudflare
+# Pages publica no deploy automatico, e o endpoint so le o arquivo.
+
+on:
+  schedule:
+    # 18:00 UTC = 15:00 em Brasilia. A Epagri publica "a partir das
+    # 14:00", entao 15:00 da uma hora de folga. Cron do GitHub e sempre
+    # em UTC e pode atrasar alguns minutos em horario de pico — nao ha
+    # problema, o dado e diario.
+    - cron: '0 18 * * *'
+  # Permite rodar na mao pelo botao "Run workflow", util para testar ou
+  # para forcar uma atualizacao fora de hora.
+  workflow_dispatch:
+
+# Sem isto o job nao consegue commitar o JSON gerado.
+permissions:
+  contents: write
+
+# Duas execucoes ao mesmo tempo dariam conflito no push. A segunda
+# espera a primeira terminar.
+concurrency:
+  group: epagri-sc
+  cancel-in-progress: false
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    # A fonte e um site do governo estadual: pode estar fora do ar ou
+    # lenta. Sem limite, um job travado ficaria horas ocupando a fila.
+    timeout-minutes: 10
+
+    steps:
+      - name: Baixar o repositorio
+        uses: actions/checkout@v4
+
+      - name: Preparar o Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Ler a planilha e gerar o JSON
+        run: npx tsx scripts/atualiza-epagri.ts
+
+      - name: Commitar se o preco mudou
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # `git diff --quiet` sai com 1 quando ha mudanca. Se o preco do
+          # dia for igual ao de ontem, nao commita nada — evita encher o
+          # historico com commits que nao mudam dado nenhum.
+          if git diff --quiet -- public/dados/epagri-sc.json; then
+            echo "Nenhuma mudanca no preco de SC. Nada a commitar."
+            exit 0
+          fi
+
+          git add public/dados/epagri-sc.json
+          git commit -m "Atualiza precos da Epagri/Cepa (SC)
+
+          Gerado automaticamente por scripts/atualiza-epagri.ts.
+          Fonte: https://docweb.epagri.sc.gov.br/website_cepa/precos/Historico_precos_diario.xlsx"
+
+          # Alguem pode ter feito push enquanto o job rodava. O rebase
+          # evita falhar por isso; se houver conflito de verdade, o job
+          # fica vermelho e alguem olha.
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

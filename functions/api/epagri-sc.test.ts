@@ -12,7 +12,7 @@
 // antes do cabeçalho.
 
 import { describe, it, expect } from 'vitest';
-import { acharLinhaDeCabecalho, lerAbaComo } from './epagri-sc';
+import { acharLinhaDeCabecalho, lerAbaComo, maisRecente } from './_epagriPlanilha';
 import { lerXlsx, MAX_ARQUIVO, MAX_DESCOMPACTADO, LIMITE_MEMORIA_ISOLATE } from './_xlsxLite';
 
 describe('Epagri/Cepa: cabeçalho não está necessariamente na primeira linha', () => {
@@ -127,5 +127,25 @@ describe('Limites de tamanho cabem dentro do Worker', () => {
   it('planilha maior que o limite e recusada com o tamanho real na mensagem', () => {
     const grande = new Uint8Array(MAX_ARQUIVO + 1);
     expect(() => lerXlsx(grande)).toThrow(/grande demais.*MB.*limite/i);
+  });
+});
+
+describe('maisRecente: preço de hoje, não o primeiro do arquivo', () => {
+  const linha = (data: string, preco: number) => ({ data, produto: 'Boi gordo', preco });
+
+  it('escolhe pela DATA, não pela ordem das linhas', () => {
+    // A planilha cobre 2020 em diante e não há garantia de ordem
+    // crescente. Pegar "a última linha" entregaria um preço de anos
+    // atrás como se fosse o de hoje.
+    const fora_de_ordem = [linha('2026-09-22', 340), linha('2020-03-10', 180), linha('2026-09-19', 335)];
+    expect(maisRecente(fora_de_ordem)?.data).toBe('2026-09-22');
+  });
+
+  it('entende a data em formato brasileiro', () => {
+    expect(maisRecente([linha('19/09/2026', 335), linha('22/09/2026', 340)])?.preco).toBe(340);
+  });
+
+  it('lista vazia devolve null em vez de inventar linha', () => {
+    expect(maisRecente([])).toBeNull();
   });
 });
