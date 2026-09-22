@@ -5,6 +5,8 @@
 // não tabelas HTML), essa seção específica vem em <table> de verdade,
 // então usamos o mesmo parser testado já usado no Notícias Agrícolas.
 
+import { extrairDataPublicada, candidatosDeData } from './_dataPublicacao';
+
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
 function stripTags(html: string): string {
@@ -33,8 +35,9 @@ function parseBoiNoMundo(html: string): PaisPreco[] {
   return rows;
 }
 
-export const onRequestGet: PagesFunction = async () => {
+export const onRequestGet: PagesFunction = async (context) => {
   try {
+    const showDebug = new URL(context.request.url).searchParams.has('debug');
     const sourceUrl = 'https://www.scotconsultoria.com.br/';
     const res = await fetch(sourceUrl, {
       headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
@@ -60,10 +63,20 @@ export const onRequestGet: PagesFunction = async () => {
     return new Response(JSON.stringify({
       paises,
       unidade: 'US$/@ (15kg)',
+      // O comparativo internacional aparecia na tela sem data nenhuma,
+      // e o cache de 30 min faz uma leitura antiga continuar sendo
+      // servida — conferido em produção: em 22/09 a resposta ainda era
+      // a leitura de 20/09. Com a data da fonte (e o aviso de
+      // atualidade que já existe), isso fica visível.
+      // Âncora obrigatória aqui: esta URL é a HOME do portal, cheia de
+      // manchete com data. Sem restringir a busca ao redor da tabela
+      // "Boi no Mundo", a data de uma notícia viraria a data da cotação.
+      dataPublicada: extrairDataPublicada(html, { ancora: /boi\s+no\s+mundo/i }),
       sourceUrl,
       fetchedAt: new Date().toISOString(),
+      debug: showDebug ? { candidatosDeData: candidatosDeData(html) } : undefined,
     }), {
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=1800' },
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': showDebug ? 'no-store' : 'public, max-age=1800' },
     });
   } catch (error: any) {
     console.error('scot-boi-mundo error:', error);

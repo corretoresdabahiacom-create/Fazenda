@@ -18,6 +18,8 @@
 // no resultado o que for encontrado com confiança; nunca inventa valor
 // pra um estado que a notícia não citou.
 
+import { extrairDataPublicada, acharData } from './_dataPublicacao';
+
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
 // \b do JavaScript trata letra acentuada como "não-palavra" por padrão,
@@ -108,6 +110,10 @@ export const onRequestGet: PagesFunction = async () => {
     return new Response(JSON.stringify({
       precos, // { "São Paulo": "310,59", "Bahia": "312,72", ... }
       titulo: tituloMatch?.[1] || null,
+      // A cotação é do dia da NOTÍCIA, não do dia em que a lemos — e
+      // essa data nunca era devolvida, então quem consome não tinha
+      // como saber de quando era o número.
+      dataPublicada: extrairDataPublicada(artigoHtml) || acharData(artigoUrl),
       sourceUrl: artigoUrl,
       fonteOriginal: 'Datagro (via redistribuição gratuita do Canal Rural/Giro do Boi)',
       avisoCobertura: `Encontrados ${Object.keys(precos).length} de até 10 estados possíveis — a notícia do dia nem sempre cita todos.`,

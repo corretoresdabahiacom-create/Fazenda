@@ -64,9 +64,35 @@ const FAIXAS_SANIDADE_USD: Record<string, [number, number]> = {
   boi_gordo: [30, 300], vaca: [30, 300], novilho: [30, 300], novilha: [30, 300],
 };
 
-export function isValidPrice(price: unknown, produto?: string, currency: 'BRL' | 'USD' = 'BRL'): price is number {
+// MESMA CLASSE DE BUG DA FAIXA EM DÓLAR, encontrada ao ligar a tabela
+// de praças da Scot: as praças do Rio Grande do Sul (RS Oeste, RS
+// Pelotas) são cotadas em R$/KG, não em R$/arroba — R$ 12,55/kg em vez
+// de R$ 346,00/@. Validadas contra a faixa da arroba (150 a 600), as
+// duas seriam descartadas em silêncio como "preço inválido" e o
+// gaúcho simplesmente não veria cotação nenhuma do seu estado.
+//
+// 1 arroba = 15 kg, então a faixa por quilo é a faixa da arroba
+// dividida por 15, com a mesma folga.
+const FAIXAS_SANIDADE_KG: Record<string, [number, number]> = {
+  boi_gordo: [8, 45], vaca: [7, 40], novilho: [7, 40], novilha: [7, 40],
+};
+
+function ehUnidadePorQuilo(unidade?: string | null): boolean {
+  const u = String(unidade || '').toLowerCase();
+  // "Saca 60kg" tem "kg" no texto mas NÃO é preço por quilo.
+  if (/saca|sc\b|60\s*kg/.test(u)) return false;
+  return /\/\s*kg|\bkg\b|quilo/.test(u);
+}
+
+export function isValidPrice(
+  price: unknown,
+  produto?: string,
+  currency: 'BRL' | 'USD' = 'BRL',
+  unidade?: string | null,
+): price is number {
   if (typeof price !== 'number' || isNaN(price) || !isFinite(price) || price <= 0) return false;
-  const tabela = currency === 'USD' ? FAIXAS_SANIDADE_USD : FAIXAS_SANIDADE;
+  const porQuilo = currency === 'BRL' && ehUnidadePorQuilo(unidade) && !!produto && !!FAIXAS_SANIDADE_KG[produto];
+  const tabela = porQuilo ? FAIXAS_SANIDADE_KG : currency === 'USD' ? FAIXAS_SANIDADE_USD : FAIXAS_SANIDADE;
   const faixa = produto ? tabela[produto] : undefined;
   if (faixa && (price < faixa[0] || price > faixa[1])) return false;
   return true;
@@ -538,12 +564,18 @@ export function normalizeIeaSp(data: any, productId: string, productLabel: strin
     return {
       productId, productLabel,
       state: 'São Paulo', stateCode: 'SP', region: null, municipality: null, marketPlace: null, referenceLabel: null,
-      price: isValidPrice(price, productId) ? price : null,
+      price: isValidPrice(price, productId, 'BRL', row.unidade) ? price : null,
       currency: 'BRL', unit: row.unidade || '@',
       priceType: 'a_vista' as PriceType,
-      date: null, fetchedAt: data.fetchedAt || new Date().toISOString(),
+      // Data do boletim do IEA (capturada em iea-sp.ts). Antes era
+      // sempre null e a tela dizia "não informada" para um órgão que
+      // publica a data todo dia.
+      date: normalizarDataIso(data.dataPublicada, data.fetchedAt),
+      fetchedAt: data.fetchedAt || new Date().toISOString(),
       source: 'IEA-SP', sourceUrl: data.sourceUrl, sourceKind: 'oficial' as SourceKind,
-      isOfficial: true, isEstimated: false, isAvailable: isValidPrice(price, productId),
+      // A unidade também entra aqui: sem ela, uma linha em R$/kg teria
+      // preço válido e isAvailable false, e sumiria da resposta.
+      isOfficial: true, isEstimated: false, isAvailable: isValidPrice(price, productId, 'BRL', row.unidade),
     };
   });
 }
@@ -562,7 +594,8 @@ export function normalizeIncaperEs(data: any, productId: string, productLabel: s
       price: isValidPrice(price, productId) ? price : null,
       currency: 'BRL', unit: '@',
       priceType: 'a_vista' as PriceType,
-      date: null, fetchedAt: data.fetchedAt || new Date().toISOString(),
+      date: normalizarDataIso(data.dataPublicada, data.fetchedAt),
+      fetchedAt: data.fetchedAt || new Date().toISOString(),
       source: 'Incaper', sourceUrl: data.sourceUrl, sourceKind: 'oficial' as SourceKind,
       isOfficial: true, isEstimated: false, isAvailable: isValidPrice(price, productId),
     };
@@ -619,6 +652,61 @@ export function normalizeAiba(data: any, productId: string, productLabel: string
   });
 }
 
+// Scot Consultoria — tabela "Mercado Físico" por PRAÇA (33 praças em 20
+// estados), publicada de graça pelo Notícias Agrícolas.
+//
+// LACUNA DE COBERTURA ENCONTRADA NA AUDITORIA DE FONTES: esta é a fonte
+// com MAIS cobertura estadual que o app tem, e ela não aparecia em
+// /api/quotes — só era usada pra montar a lista de produtos por estado
+// e pro card de praça na tela de Cotações. Resultado conferido em
+// produção: /api/quotes?product=boi_gordo&state=Goiás devolvia 2 fontes
+// regionais (AgroBrazil e Datagro, ambas via Notícias Agrícolas),
+// enquanto a Scot tinha GO Goiânia (R$ 333,50) e GO Reg. Sul
+// (R$ 331,50) prontas e datadas. O usuário via menos fontes do que o
+// app realmente tinha.
+//
+// Duas decisões deliberadas:
+//  - Só entra o preço À VISTA. A mesma tabela traz "prazo 30 dias", que
+//    é outra condição de negócio, não outra fonte — misturar os dois
+//    reintroduz o alerta falso de "divergência entre fontes" que já foi
+//    corrigido antes.
+//  - A unidade vem da praça, não de um padrão: as praças do Rio Grande
+//    do Sul são cotadas em R$/kg, e converter pra arroba sem a fonte
+//    dizer isso seria inventar número.
+export function normalizeScotPracas(
+  data: any,
+  productId: string,
+  productLabel: string,
+  estado?: string | null,
+): MarketQuote[] {
+  if (!data?.pracas?.length) return [];
+  const campo = productId === 'vaca' ? 'vacaGorda' : productId === 'boi_gordo' ? 'boiGordoVista' : null;
+  if (!campo) return []; // a tabela só publica boi gordo e vaca gorda
+  // A data de fechamento é a data de publicação da tabela inteira —
+  // é o que a Scot informa, então é o que mostramos.
+  const dataPublicacao = normalizarDataIso(data.fechamento, data.fetchedAt);
+
+  return data.pracas
+    .filter((p: any) => p?.[campo] && (!estado || p.estado === estado))
+    .map((p: any): MarketQuote => {
+      const price = parsePrecoBR(p[campo]);
+      return {
+        productId, productLabel,
+        state: p.estado || null, stateCode: null, region: p.regiao || null,
+        municipality: null, marketPlace: p.praca || null, referenceLabel: null,
+        // A unidade entra na validação: sem isso, as praças gaúchas
+        // (R$/kg) caem fora da faixa da arroba e somem da tela.
+        price: isValidPrice(price, productId, 'BRL', p.unidade) ? price : null,
+        currency: 'BRL', unit: p.unidade || 'R$/@',
+        priceType: 'a_vista',
+        date: dataPublicacao,
+        fetchedAt: data.fetchedAt || new Date().toISOString(),
+        source: 'Scot Consultoria', sourceUrl: data.sourceUrl, sourceKind: 'mercado',
+        isOfficial: false, isEstimated: false, isAvailable: isValidPrice(price, productId, 'BRL', p.unidade),
+      };
+    });
+}
+
 // BUG CRÍTICO ENCONTRADO E CORRIGIDO: esta função rotulava a cotação
 // como marketPlace "Estados Unidos" e sourceKind "internacional" — mas
 // a TradingEconomics (ver comentário no topo de tradingeconomics.ts)
@@ -649,7 +737,7 @@ export function normalizeTradingEconomics(data: any, productId: string, productL
     // A TradingEconomics não publica a data do pregão na resposta que
     // lemos — fica null de propósito (item 8 avisa o usuário disso em
     // vez de fingir que é de hoje).
-    date: normalizarDataIso(data.data ?? data.dataReferencia, data.fetchedAt),
+    date: normalizarDataIso(data.dataPublicada ?? data.data ?? data.dataReferencia, data.fetchedAt),
     fetchedAt: data.fetchedAt || new Date().toISOString(),
     source: 'TradingEconomics', sourceUrl: data.sourceUrl, sourceKind: 'mercado',
     isOfficial: false, isEstimated: false, isAvailable: true,
@@ -680,7 +768,7 @@ export function normalizeBoiMundo(data: any, productId: string, productLabel: st
       // O comparativo "Boi no Mundo" é publicado sem data por país;
       // `data.data`/`dataReferencia` existem quando a página informa a
       // data do levantamento. Null quando não informa (item 8 avisa).
-      date: normalizarDataIso(data.data ?? data.dataReferencia, data.fetchedAt),
+      date: normalizarDataIso(data.dataPublicada ?? data.data ?? data.dataReferencia, data.fetchedAt),
       fetchedAt: data.fetchedAt || new Date().toISOString(),
       source: 'Scot Consultoria (Boi no Mundo)', sourceUrl: data.sourceUrl, sourceKind: 'internacional',
       isOfficial: false, isEstimated: false, isAvailable: isValidPrice(price, productId, 'USD'),

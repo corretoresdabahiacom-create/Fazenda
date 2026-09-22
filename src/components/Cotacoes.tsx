@@ -222,10 +222,19 @@ function findRegionRow(table: ParsedTable, region: string, uf?: string, estadoNo
   return null;
 }
 
-function buildEstadosTable(tables: ParsedTable[]): { estado: string; valor: string }[] {
-  const found = new Map<string, string>();
+// AUDITORIA DE FONTES: este quadro ("Preço por Estados da Federação")
+// mostrava só Estado e Preço. Cada linha pode vir de uma tabela
+// diferente — Cepea, Datagro, AgroBrazil, IMEA — e de dias diferentes,
+// e nada disso aparecia. Um preço sem fonte e sem data ao lado é
+// exatamente o que faz o produtor não confiar no número. Agora cada
+// linha carrega de onde veio e de quando é.
+interface LinhaEstado { estado: string; valor: string; fonte: string; data: string | null }
+
+function buildEstadosTable(tables: ParsedTable[], fetchedAt?: string): LinhaEstado[] {
+  const found = new Map<string, LinhaEstado>();
   for (const table of tables) {
     if (classifyTable(table) !== 'atual') continue;
+    const dataTabela = dataDaTabela(table, fetchedAt);
     for (const row of table.rows.slice(1)) {
       if (isLinhaRodape(row)) continue; // nota/data de rodapé cita estados, mas não é cotação
       for (const estado of ESTADOS) {
@@ -234,12 +243,18 @@ function buildEstadosTable(tables: ParsedTable[]): { estado: string; valor: stri
         const matches = row.some(cell => mencionaNome(cell, estado) || mencionaUf(cell, uf));
         if (matches) {
           const priceCell = findPriceCell(row);
-          if (priceCell) found.set(estado, priceCell);
+          if (priceCell) {
+            found.set(estado, {
+              estado, valor: priceCell,
+              fonte: table.source || 'Notícias Agrícolas',
+              data: dataTabela,
+            });
+          }
         }
       }
     }
   }
-  return Array.from(found.entries()).map(([estado, valor]) => ({ estado, valor }));
+  return Array.from(found.values());
 }
 
 function BandeiraPais({ codigo }: { codigo: string }) {
@@ -387,7 +402,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
 
   const [data, setData] = useState<CotacoesResponse | null>(null);
   const [teData, setTeData] = useState<{ nomeExibido: string; preco: number; unidade: string; sourceUrl?: string; fetchedAt?: string } | null>(null);
-  const [boiMundoData, setBoiMundoData] = useState<{ paises: { pais: string; atual: string; haUmAno: string }[]; unidade: string; sourceUrl?: string; fetchedAt?: string } | null>(null);
+  const [boiMundoData, setBoiMundoData] = useState<{ paises: { pais: string; atual: string; haUmAno: string }[]; unidade: string; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [ieaData, setIeaData] = useState<{ recebidosPelosProdutores: { produto: string; unidade: string; preco: string }[]; mercadoInternoInternacional: { produto: string; mercado: string; unidade: string; preco: string }[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [incaperData, setIncaperData] = useState<{ precos: { produto: string; minimo: string; medio: string; maximo: string }[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [epagriData, setEpagriData] = useState<{ boiGordo: { data: string; preco: number; praca?: string } | null; vacaGorda: { data: string; preco: number; praca?: string } | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
@@ -401,7 +416,6 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
   const [precosManuais, setPrecosManuais] = useState<any[]>([]);
   const [produtosManuais, setProdutosManuais] = useState<any[]>([]);
   const [localizacoesManuais, setLocalizacoesManuais] = useState<any[]>([]);
-  const [pecuariaData, setPecuariaData] = useState<{ rows: { data: string; SP: string; MS: string; MG: string; GO: string; MT: string; RJ: string }[]; unidade: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -552,13 +566,12 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
       .catch(() => setDatagroData(null));
   }, [produto]);
 
-  useEffect(() => {
-    if (produto !== 'boi_gordo') { setPecuariaData(null); return; }
-    fetch('/api/pecuaria-com-br')
-      .then(res => res.json())
-      .then(json => { if (!json.error) setPecuariaData(json); else setPecuariaData(null); })
-      .catch(() => setPecuariaData(null));
-  }, [produto]);
+  // FONTE FANTASMA REMOVIDA (auditoria de fontes, 22/09/2026): esta
+  // tela buscava /api/pecuaria-com-br, um endpoint que NÃO EXISTE no
+  // projeto — a chamada devolvia 404 em toda carga da página e o bloco
+  // "Pecuária.com.br" nunca aparecia. Ficava no código anunciando uma
+  // fonte que o app não tem. Se a integração for feita um dia, o bloco
+  // volta junto com o adapter de verdade.
 
   useEffect(() => {
     if (!['boi_gordo', 'vaca', 'novilho', 'novilha'].includes(produto)) { setBoiMundoData(null); return; }
@@ -875,9 +888,37 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
         <p className="text-[10px] text-theme-secondary">
           Outros países além do Brasil ainda não têm fonte de dados integrada — em breve. A cobertura de cidades varia por produto: quando a cidade exata não tem dado, mostramos o local mais próximo do mesmo estado.
         </p>
-        <p className="text-[10px] text-theme-secondary">
-          Fontes oficiais/regionais em implementação gradual — hoje cobrimos <strong>São Paulo</strong> (IEA-SP), <strong>Espírito Santo</strong> (Incaper), <strong>Santa Catarina</strong> (Epagri/Cepa) e <strong>Bahia — grãos do Oeste</strong> (AIBA). Outros estados usam as fontes de mercado (Notícias Agrícolas/Scot Consultoria/Datagro).
-        </p>
+        {/* Esta frase era fixa e afirmava cobertura oficial de quatro
+            estados. Na verificação de 22/09/2026, o IEA-SP respondia com
+            a tabela estadual VAZIA e a Epagri/Cepa devolvia HTTP 404 —
+            ou seja, o app prometia dado oficial de São Paulo e Santa
+            Catarina que não existia naquele momento. Agora a lista é
+            montada a partir das fontes que responderam AGORA, nesta
+            sessão: estado sem dado não é anunciado. */}
+        {(() => {
+          // As quatro consultas são assíncronas: enquanto nenhuma
+          // respondeu, a tela não pode afirmar que ninguém está
+          // publicando — seria uma afirmação falsa no primeiro render.
+          const respondeu = ieaData !== null || incaperData !== null || epagriData !== null || aibaData !== null;
+          const oficiaisComDado = [
+            ieaData?.recebidosPelosProdutores?.length ? 'São Paulo (IEA-SP)' : null,
+            incaperData?.precos?.length ? 'Espírito Santo (Incaper)' : null,
+            (epagriData?.boiGordo || epagriData?.vacaGorda) ? 'Santa Catarina (Epagri/Cepa)' : null,
+            aibaData?.rows?.length ? 'Bahia — grãos do Oeste (AIBA)' : null,
+          ].filter(Boolean) as string[];
+          return (
+            <p className="text-[10px] text-theme-secondary">
+              {!respondeu ? (
+                <>Verificando quais fontes oficiais estaduais estão publicando agora. </>
+              ) : oficiaisComDado.length > 0 ? (
+                <>Fontes oficiais/regionais publicando agora (cada uma cobre só parte dos produtos): <strong>{oficiaisComDado.join(', ')}</strong>. </>
+              ) : (
+                <>Nenhuma fonte oficial estadual respondeu com dado agora. </>
+              )}
+              Os demais estados usam fontes de mercado (Notícias Agrícolas, Scot Consultoria por praça, Datagro), sempre com o nome da fonte e a data ao lado do preço.
+            </p>
+          );
+        })()}
       </div>
 
       {isProdutoModalOpen && (
@@ -1111,7 +1152,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
         const capitalPreco = findPriceCell(capitalMatch?.row);
 
         const primaryFuturo = futuroTables[0];
-        const estadosTable = buildEstadosTable(filteredTables);
+        const estadosTable = buildEstadosTable(filteredTables, data.fetchedAt);
 
         return (
           <div className="space-y-4">
@@ -1390,6 +1431,8 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                       <tr className="bg-theme-secondary">
                         <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Estado</th>
                         <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Preço</th>
+                        <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Publicado em</th>
+                        <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Fonte</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-theme">
@@ -1397,32 +1440,12 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                         <tr key={i} className={r.estado === estado ? 'bg-[var(--primary-soft)]' : ''}>
                           <td className="p-2.5 text-xs font-semibold text-theme-primary">{r.estado}</td>
                           <td className="p-2.5 text-xs text-theme-secondary">{r.valor}</td>
+                          <td className="p-2.5 text-xs text-theme-secondary whitespace-nowrap">
+                            {formatarDataBR(r.data) || <span className="italic">não informada</span>}
+                          </td>
+                          <td className="p-2.5 text-xs text-theme-secondary">{r.fonte}</td>
                         </tr>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              {pecuariaData && pecuariaData.rows[0] && (
-                <div className="bg-theme-card rounded-2xl border border-theme overflow-hidden overflow-x-auto shadow-theme text-theme-primary">
-                  <div className="p-3 pb-1">
-                    <p className="text-xs font-bold text-theme-primary">Pecuária.com.br — fonte de mercado (conferência)</p>
-                    <p className="text-[9px] text-theme-secondary">{pecuariaData.unidade}</p>
-                  </div>
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="bg-theme-secondary">
-                        {(['SP', 'MS', 'MG', 'GO', 'MT', 'RJ'] as const).map(uf => (
-                          <th key={uf} className="text-left p-2 text-xs font-bold text-theme-primary">{uf}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        {(['SP', 'MS', 'MG', 'GO', 'MT', 'RJ'] as const).map(uf => (
-                          <td key={uf} className="p-2 text-xs text-theme-secondary">R$ {pecuariaData.rows[0][uf]}</td>
-                        ))}
-                      </tr>
                     </tbody>
                   </table>
                 </div>
@@ -1436,6 +1459,10 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                   <div className="p-3 pb-1">
                     <p className="text-xs font-bold text-theme-primary">Comparativo internacional — Boi Gordo</p>
                     <p className="text-[9px] text-theme-secondary">{boiMundoData.unidade}</p>
+                    {/* Este quadro aparecia sem data nenhuma, e a
+                        resposta fica em cache por 30 min — em 22/09 a
+                        produção ainda servia a leitura de 20/09. */}
+                    <DataCotacaoChip data={boiMundoData.dataPublicada || null} fetchedAt={boiMundoData.fetchedAt} />
                   </div>
                   <table className="w-full text-sm">
                     <thead>

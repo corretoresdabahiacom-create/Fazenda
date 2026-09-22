@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   collection, onSnapshot, doc, setDoc, deleteDoc, query as fsQuery,
 } from 'firebase/firestore';
@@ -732,54 +732,113 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
 // Fontes ativas — testadas e confirmadas trazendo dado real (não vem de
 // nenhuma API, é uma lista fixa documentando o que já foi verificado
 // manualmente nas conversas de desenvolvimento).
-const FONTES_ATIVAS = [
-  { nome: 'Notícias Agrícolas', cobertura: 'Nacional — todos os produtos', tipo: 'Mercado (agregador)' },
-  { nome: 'IEA-SP', cobertura: 'Só Estado de São Paulo', tipo: 'Oficial (Governo de SP)' },
-  { nome: 'Incaper', cobertura: 'Só Espírito Santo', tipo: 'Oficial (Governo do ES)' },
-  { nome: 'Epagri/Cepa', cobertura: 'Só Santa Catarina', tipo: 'Oficial (Governo de SC)' },
-  { nome: 'AIBA', cobertura: 'Oeste da Bahia — grãos', tipo: 'Associação de produtores' },
-  { nome: 'Scot Consultoria (Boi no Mundo)', cobertura: 'Comparativo internacional', tipo: 'Mercado' },
-  // NÃO é referência dos EUA — espelha o mesmo indicador nacional
-  // B3/CEPEA (mesmo dado do Notícias Agrícolas, via outro agregador).
-  { nome: 'TradingEconomics', cobertura: 'Boi Gordo — mesmo indicador B3/CEPEA, via agregador americano', tipo: 'Mercado (agregador)' },
-  { nome: 'Yahoo Finance', cobertura: 'Futuros dos EUA (CBOT/ICE/CME)', tipo: 'Mercado (internacional)' },
-  { nome: 'Frankfurter (BCE)', cobertura: 'Câmbio — todas as moedas', tipo: 'Oficial (Banco Central Europeu)' },
-  { nome: 'Banco Central do Brasil (PTAX)', cobertura: 'Câmbio — reserva', tipo: 'Oficial (BCB)' },
-];
+// A lista fixa de FONTES_ATIVAS foi REMOVIDA daqui. Ela declarava as 10
+// fontes como "Ativa" com um selo verde, sempre — e a verificação
+// contra a produção em 22/09/2026 mostrou Epagri/Cepa em HTTP 404,
+// Datagro em 502, Cooperfeira em 404 e IEA-SP respondendo com a tabela
+// estadual vazia. O Painel Admin é justamente onde isso precisa ser
+// verdade, então agora a aba consulta /api/sources, que mede cada
+// fonte na hora e devolve status, quantidade de cotações e a data que
+// a fonte publicou.
+
+// As fontes publicam a data em formatos diferentes (ISO, ISO com hora,
+// DD/MM/AAAA). A coluna mostra sempre no formato brasileiro, e diz
+// claramente quando a fonte não informa — sem inventar uma data.
+function formatarDataFonte(valor: string | null) {
+  if (!valor) return <span className="italic">não informada</span>;
+  const iso = valor.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+  return valor;
+}
+
+interface FonteVerificada {
+  nome: string; tipo: string; cobertura: string; endpoint: string;
+  status: 'ok' | 'sem_dado' | 'indisponivel';
+  itens: number | null; dataPublicada: string | null; detalhe: string;
+}
 
 function FontesCotacoesTab() {
   const [preparedAdapters, setPreparedAdapters] = useState<{ nome: string; status: string; motivo: string; urlInvestigada: string; proximoPasso: string }[]>([]);
   const [loadingAdapters, setLoadingAdapters] = useState(true);
+  const [fontes, setFontes] = useState<FonteVerificada[]>([]);
+  const [verificadoEm, setVerificadoEm] = useState<string | null>(null);
+  const [verificando, setVerificando] = useState(true);
+  const [erroFontes, setErroFontes] = useState<string | null>(null);
+  const jaVerificou = useRef(false);
+
+  function verificarFontes() {
+    setVerificando(true);
+    setErroFontes(null);
+    // ?refresh=1: mede de novo em vez de devolver a última medição
+    // guardada. A verificação consulta todas as fontes, então só o
+    // clique explícito do admin refaz.
+    fetch(`/api/sources${jaVerificou.current ? '?refresh=1' : ''}`)
+      .then(res => res.json())
+      .then(json => {
+        if (json.error) { setErroFontes(json.error); return; }
+        setFontes(json.fontes || []);
+        setVerificadoEm(json.verificadoEm || null);
+        jaVerificou.current = true;
+      })
+      .catch(() => setErroFontes('Não foi possível verificar as fontes agora.'))
+      .finally(() => setVerificando(false));
+  }
 
   useEffect(() => {
     fetch('/api/adapters-status')
       .then(res => res.json())
       .then(json => setPreparedAdapters(json.adapters || []))
       .finally(() => setLoadingAdapters(false));
+    verificarFontes();
   }, []);
 
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-lg font-bold text-theme-primary mb-1">Fontes de Cotações — Ativas</h2>
-        <p className="text-xs text-theme-secondary mb-3">Testadas e confirmadas trazendo dado real. Nenhuma delas exige chave de API paga.</p>
+        <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+          <h2 className="text-lg font-bold text-theme-primary">Fontes de Cotações — verificadas agora</h2>
+          <button
+            onClick={verificarFontes}
+            disabled={verificando}
+            className="text-xs font-semibold px-3 py-1 rounded-full border border-theme text-theme-secondary disabled:opacity-50"
+          >
+            {verificando ? 'Verificando...' : 'Verificar de novo'}
+          </button>
+        </div>
+        <p className="text-xs text-theme-secondary mb-3">
+          Cada fonte é consultada de verdade nesta tela — o status abaixo é o que ela respondeu, não uma lista escrita à mão.
+          {verificadoEm && ` Última verificação: ${new Date(verificadoEm).toLocaleString('pt-BR')}.`}
+        </p>
+        {erroFontes && <p className="text-xs text-red-600 mb-2">{erroFontes}</p>}
+        {verificando && fontes.length === 0 && <p className="text-xs text-theme-secondary">Consultando cada fonte...</p>}
         <div className="bg-theme-card rounded-2xl border border-theme overflow-hidden overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="bg-theme-secondary">
                 <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Fonte</th>
                 <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Cobertura</th>
-                <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Tipo</th>
+                <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Cotações</th>
+                <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Publicado em</th>
                 <th className="text-left p-2.5 text-xs font-bold text-theme-primary">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-theme">
-              {FONTES_ATIVAS.map((f, i) => (
+              {fontes.map((f, i) => (
                 <tr key={i}>
                   <td className="p-2.5 text-xs font-semibold text-theme-primary">{f.nome}</td>
                   <td className="p-2.5 text-xs text-theme-secondary">{f.cobertura}</td>
-                  <td className="p-2.5 text-xs text-theme-secondary">{f.tipo}</td>
-                  <td className="p-2.5 text-xs"><span className="bg-green-50 text-green-700 font-bold px-2 py-0.5 rounded-full">Ativa</span></td>
+                  <td className="p-2.5 text-xs text-theme-secondary">{f.itens ?? '—'}</td>
+                  <td className="p-2.5 text-xs text-theme-secondary whitespace-nowrap">{formatarDataFonte(f.dataPublicada)}</td>
+                  <td className="p-2.5 text-xs">
+                    <span className={`font-bold px-2 py-0.5 rounded-full ${
+                      f.status === 'ok' ? 'bg-green-50 text-green-700'
+                        : f.status === 'sem_dado' ? 'bg-amber-50 text-amber-700'
+                        : 'bg-red-50 text-red-700'
+                    }`} title={f.detalhe}>
+                      {f.status === 'ok' ? 'Trazendo dado' : f.status === 'sem_dado' ? 'Sem dado' : 'Indisponível'}
+                    </span>
+                    <p className="text-[10px] text-theme-secondary mt-0.5">{f.detalhe}</p>
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -6,6 +6,8 @@
 // pago da TradingEconomics é a API/exportação em massa — a página
 // pública com o valor atual é livre.
 
+import { extrairDataPublicada, candidatosDeData } from './_dataPublicacao';
+
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
 // Mapeia nosso produto interno pro slug da página da TradingEconomics —
@@ -67,8 +69,14 @@ export const onRequestGet: PagesFunction = async (context) => {
       nomeExibido: config.nomeExibido,
       preco,
       unidade: config.unidade,
+      // A página é em inglês ("Last Updated", "Updated on") — o
+      // extrator cobre os dois idiomas. Null quando a página não
+      // anuncia data: a tela então diz isso, em vez de deixar o
+      // usuário supor que o número é de agora.
+      dataPublicada: extrairDataPublicada(html),
       sourceUrl,
       fetchedAt: new Date().toISOString(),
+      debug: url.searchParams.has('debug') ? { candidatosDeData: candidatosDeData(html) } : undefined,
     }), {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=900' },
     });

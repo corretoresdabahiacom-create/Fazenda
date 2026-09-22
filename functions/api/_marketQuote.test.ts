@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import {
   isValidPrice, findPriceCell,
   normalizeNoticiasAgricolas, normalizeIeaSp, normalizeIncaperEs, normalizeEpagriSc,
-  normalizeAiba, normalizeTradingEconomics, normalizeBoiMundo,
+  normalizeAiba, normalizeTradingEconomics, normalizeBoiMundo, normalizeScotPracas,
   unidadeCanonica, filtrarPorUnidade,
   parseDataCotacao, normalizarDataIso, textoEhDataOuPeriodo, isLinhaRodape,
   extrairDataTabela, resumirAtualidade, diaLocalBR,
@@ -794,5 +794,83 @@ describe('Revisão da correção dos itens 5-8', () => {
     expect(parseDataCotacao('Atualizado em: 31/02/2026', FETCHED)).toBeNull();
     expect(parseDataCotacao('Atualizado em: 32/01/2026', FETCHED)).toBeNull();
     expect(parseDataCotacao('sem data nenhuma aqui', FETCHED)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------
+// Auditoria de fontes por estado: a tabela de praças da Scot (33 praças,
+// 20 estados) existia no app mas não entrava em /api/quotes. Os dados
+// abaixo são verbatim da resposta de /api/scot-pracas em 22/09/2026.
+// ---------------------------------------------------------------------
+describe('Scot Consultoria por praça: cobertura estadual que estava fora do /api/quotes', () => {
+  const dados = {
+    pracas: [
+      { praca: 'SP Barretos', estado: 'São Paulo', regiao: 'Barretos', unidade: 'R$/@', boiGordoVista: '346,00', boiGordoPrazo: '350,00', vacaGorda: '326,50' },
+      { praca: 'GO Goiânia', estado: 'Goiás', regiao: 'Goiânia', unidade: 'R$/@', boiGordoVista: '333,50', boiGordoPrazo: '337,00', vacaGorda: '319,50' },
+      { praca: 'GO Reg. Sul', estado: 'Goiás', regiao: 'Reg. Sul', unidade: 'R$/@', boiGordoVista: '331,50', boiGordoPrazo: '335,00', vacaGorda: '316,50' },
+      { praca: 'RS Oeste (kg)', estado: 'Rio Grande do Sul', regiao: 'Oeste', unidade: 'R$/kg', boiGordoVista: '12,55', boiGordoPrazo: '12,70', vacaGorda: '11,35' },
+    ],
+    fechamento: '18/09/2026',
+    sourceUrl: 'https://www.noticiasagricolas.com.br/cotacoes/boi-gordo/boi-gordo-scot-consultoria',
+    fetchedAt: '2026-09-22T09:22:28.356Z',
+  };
+
+  it('traz as praças do estado pedido, com a data de fechamento da fonte', () => {
+    const quotes = normalizeScotPracas(dados, 'boi_gordo', 'Boi Gordo', 'Goiás');
+    expect(quotes).toHaveLength(2);
+    expect(quotes.map(q => q.marketPlace)).toEqual(['GO Goiânia', 'GO Reg. Sul']);
+    expect(quotes[0].price).toBe(333.5);
+    expect(quotes[0].date).toBe('2026-09-18');       // data publicada, não a da busca
+    expect(quotes[0].source).toBe('Scot Consultoria');
+    expect(quotes[0].isOfficial).toBe(false);        // consultoria privada
+    expect(quotes[0].state).toBe('Goiás');
+  });
+
+  it('vaca usa a coluna da vaca gorda, não a do boi', () => {
+    const quotes = normalizeScotPracas(dados, 'vaca', 'Vaca', 'Goiás');
+    expect(quotes[0].price).toBe(319.5);
+  });
+
+  it('praça gaúcha em R$/kg não é descartada pela faixa da arroba', () => {
+    // 12,55 está fora da faixa 150-600 (arroba), mas é preço por quilo.
+    const quotes = normalizeScotPracas(dados, 'boi_gordo', 'Boi Gordo', 'Rio Grande do Sul');
+    expect(quotes).toHaveLength(1);
+    expect(quotes[0].price).toBe(12.55);
+    expect(quotes[0].isAvailable).toBe(true);
+    expect(quotes[0].unit).toBe('R$/kg');   // unidade preservada, sem converter
+  });
+
+  it('sem filtro de estado, devolve todas as praças (quem chama decide)', () => {
+    // /api/quotes só pede a Scot quando há estado escolhido; a função
+    // em si não filtra sozinha.
+    expect(normalizeScotPracas(dados, 'boi_gordo', 'Boi Gordo', null)).toHaveLength(4);
+  });
+
+  it('produto que a tabela não cobre devolve vazio em vez de improvisar', () => {
+    expect(normalizeScotPracas(dados, 'soja', 'Soja', 'Goiás')).toHaveLength(0);
+  });
+
+  it('só preço à vista — prazo 30 dias não vira "outra fonte"', () => {
+    const quotes = normalizeScotPracas(dados, 'boi_gordo', 'Boi Gordo', 'São Paulo');
+    expect(quotes).toHaveLength(1);
+    expect(quotes[0].priceType).toBe('a_vista');
+    expect(quotes[0].price).toBe(346);
+  });
+});
+
+describe('Faixa de sanidade por unidade (R$/kg x R$/@)', () => {
+  it('12,55 é válido por quilo e inválido por arroba', () => {
+    expect(isValidPrice(12.55, 'boi_gordo', 'BRL', 'R$/kg')).toBe(true);
+    expect(isValidPrice(12.55, 'boi_gordo', 'BRL', 'R$/@')).toBe(false);
+  });
+
+  it('"Saca 60kg" não é confundida com preço por quilo', () => {
+    // 145,88 a saca é válido; se fosse lido como R$/kg, cairia fora da faixa.
+    expect(isValidPrice(145.88, 'soja', 'BRL', 'Saca 60kg')).toBe(true);
+  });
+
+  it('erro grosseiro continua sendo barrado nas duas unidades', () => {
+    expect(isValidPrice(1805, 'boi_gordo', 'BRL', 'R$/kg')).toBe(false);
+    expect(isValidPrice(0.6, 'boi_gordo', 'BRL', 'R$/kg')).toBe(false);
   });
 });
