@@ -7,12 +7,13 @@
 // Cada teste abaixo referencia explicitamente qual cenário cobre.
 
 import { describe, it, expect } from 'vitest';
+import { detectDivergence } from '../../src/lib/alertLogic';
 import {
   isValidPrice, findPriceCell,
   normalizeNoticiasAgricolas, normalizeIeaSp, normalizeIncaperEs, normalizeEpagriSc,
   normalizeAiba, normalizeTradingEconomics, normalizeBoiMundo, normalizeScotPracas,
   unidadeCanonica, filtrarPorUnidade,
-  parseDataCotacao, normalizarDataIso, textoEhDataOuPeriodo, isLinhaRodape,
+  parseDataCotacao, normalizarDataIso, textoEhDataOuPeriodo, isLinhaRodape, detectarLocal,
   extrairDataTabela, resumirAtualidade, diaLocalBR,
 } from './_marketQuote';
 
@@ -336,10 +337,34 @@ describe('Bug real reportado em produção: Notícias Agrícolas comparado contr
       sourceUrl: 'x', fetchedAt: '2026-09-10T00:00:00.000Z',
     };
     const result = normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo');
-    // Só a tabela com "Indicador" no nome deve entrar quando ela existir —
-    // a variante "a prazo" some da comparação, evitando divergência falsa.
-    expect(result).toHaveLength(1);
-    expect(result[0].price).toBe(349.5);
+    // MUDANÇA DE ABORDAGEM (auditoria de cobertura por estado): antes a
+    // tabela "a prazo" era DESCARTADA pra não virar divergência falsa.
+    // Descartar tabela custou caro — o mesmo filtro jogava fora as
+    // tabelas de mercado físico por praça, que são o dado estadual que
+    // o usuário procura (29 praças na soja, 9 no café). Agora as duas
+    // entram, cada uma com o TIPO certo, e quem compara preços agrupa
+    // por tipo: indicador com indicador, a prazo com a prazo.
+    expect(result).toHaveLength(2);
+    const indicador = result.find(q => q.priceType === 'indicador');
+    const aPrazo = result.find(q => q.priceType === 'a_prazo');
+    expect(indicador?.price).toBe(349.5);
+    expect(aPrazo?.price).toBe(156);
+  });
+
+  it('e a comparação entre fontes continua sem juntar indicador com "a prazo"', () => {
+    const data = {
+      tables: [
+        { heading: 'Indicador do Boi Gordo Esalq/B3', source: 'Cepea/Esalq', rows: [['Local', 'R$/@'], ['SP', '349,50']] },
+        { heading: 'Boi Gordo - Média SP a prazo', source: 'Scot Consultoria', rows: [['Local', 'R$/@'], ['SP', '156,00']] },
+      ],
+      sourceUrl: 'x', fetchedAt: '2026-09-10T00:00:00.000Z',
+    };
+    const quotes = normalizeNoticiasAgricolas(data, 'boi_gordo', 'Boi Gordo');
+    // 349,50 x 156,00 daria "124% de divergência" se fossem comparados.
+    const r = detectDivergence(quotes.map(q => ({
+      source: q.source, price: q.price, currency: q.currency, priceType: q.priceType, unit: q.unit, date: q.date,
+    })));
+    expect(r.hasDivergence).toBe(false);
   });
 
   it('não mistura tabela de outro produto (ex: Milho) quando o pedido é Boi Gordo', () => {
@@ -872,5 +897,147 @@ describe('Faixa de sanidade por unidade (R$/kg x R$/@)', () => {
   it('erro grosseiro continua sendo barrado nas duas unidades', () => {
     expect(isValidPrice(1805, 'boi_gordo', 'BRL', 'R$/kg')).toBe(false);
     expect(isValidPrice(0.6, 'boi_gordo', 'BRL', 'R$/kg')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------
+// Cobertura por estado: as tabelas de MERCADO FÍSICO (o dado por praça,
+// que é o que o produtor procura) estavam sendo descartadas, e as praças
+// que sobravam não eram associadas ao estado. Os nomes abaixo são os que
+// a fonte realmente publica, lidos das páginas de café e soja do
+// Notícias Agrícolas em 22/09/2026.
+// ---------------------------------------------------------------------
+describe('Estado reconhecido a partir do nome da praça', () => {
+  it('praça com UF colada (formato do mercado físico de soja e café)', () => {
+    expect(detectarLocal('Guaxupé/MG')).toEqual({ estado: 'Minas Gerais', uf: 'MG', ehSomenteEstado: false });
+    expect(detectarLocal('Não-Me-Toque/RS').estado).toBe('Rio Grande do Sul');
+    expect(detectarLocal('Luís Eduardo Magalhães/BA').estado).toBe('Bahia');
+    expect(detectarLocal('Brasília/DF').estado).toBe('Distrito Federal');
+    expect(detectarLocal('Marechal Cândido Rondon/PR').estado).toBe('Paraná');
+    expect(detectarLocal('Porto Santos/SP').estado).toBe('São Paulo');
+  });
+
+  it('estado por extenso dentro do texto da linha', () => {
+    expect(detectarLocal('Média Rio Grande do Sul').estado).toBe('Rio Grande do Sul');
+    expect(detectarLocal('Oeste da Bahia').estado).toBe('Bahia');
+  });
+
+  it('não confunde Mato Grosso do Sul com Mato Grosso', () => {
+    expect(detectarLocal('São Gabriel do Oeste/MS').estado).toBe('Mato Grosso do Sul');
+    expect(detectarLocal('Média Mato Grosso do Sul').estado).toBe('Mato Grosso do Sul');
+    expect(detectarLocal('Média Mato Grosso').estado).toBe('Mato Grosso');
+  });
+
+  it('linha que É o estado não vira município (mas a praça, sim)', () => {
+    expect(detectarLocal('Bahia').ehSomenteEstado).toBe(true);
+    expect(detectarLocal('Oeste da Bahia').ehSomenteEstado).toBe(false);
+  });
+
+  it('praça sem UF continua sem estado — não chuta', () => {
+    expect(detectarLocal('Campo Grande').estado).toBeNull();
+    expect(detectarLocal('Chapadão do Sul').estado).toBeNull();
+    expect(detectarLocal('')).toEqual({ estado: null, uf: null, ehSomenteEstado: false });
+  });
+
+  it('sigla de duas letras que não é UF não vira estado', () => {
+    expect(detectarLocal('Cooperativa XY').estado).toBeNull();
+  });
+});
+
+describe('Mercado físico deixa de ser descartado (café e soja reais)', () => {
+  const FETCHED = '2026-09-22T09:00:00.000Z';
+
+  it('café: as praças de MG/SP/BA convivem com o indicador nacional', () => {
+    const data = {
+      fetchedAt: FETCHED, sourceUrl: 'x',
+      tables: [
+        { heading: 'Indicador Café Arábica - Cepea/Esalq', source: 'Cepea/Esalq',
+          rows: [['Data', 'R$/sc'], ['21/09/2026', '1.546,58'], ['Atualizado em: 21/09/2026', 'Ver histórico']] },
+        { heading: 'Café Arábica-Mercado Físico (Tipo 6 Bebida Dura Bica Corrida)', source: 'Notícias Agrícolas',
+          rows: [['Praça', 'R$/sc'], ['Guaxupé/MG', '1.520,00'], ['Franca/SP', '1.510,00'], ['Oeste da Bahia', '1.505,00'],
+                 ['Atualizado em: 21/09/2026', 'Ver histórico']] },
+      ],
+    };
+    const quotes = normalizeNoticiasAgricolas(data, 'cafe', 'Café');
+    expect(quotes).toHaveLength(4);   // 1 indicador + 3 praças
+
+    const guaxupe = quotes.find(q => q.marketPlace === 'Guaxupé/MG');
+    expect(guaxupe?.state).toBe('Minas Gerais');
+    expect(guaxupe?.stateCode).toBe('MG');
+    expect(guaxupe?.priceType).toBe('a_vista');
+    expect(guaxupe?.date).toBe('2026-09-21');
+    expect(guaxupe?.price).toBe(1520);
+
+    expect(quotes.find(q => q.priceType === 'indicador')?.price).toBe(1546.58);
+    expect(quotes.filter(q => q.state === 'Bahia')).toHaveLength(1);
+  });
+
+  it('soja: praça gaúcha e mato-grossense entram com o estado certo', () => {
+    const data = {
+      fetchedAt: FETCHED, sourceUrl: 'x',
+      tables: [{
+        heading: 'Soja - Mercado Físico', source: 'Notícias Agrícolas',
+        rows: [['Praça', 'R$/sc'], ['Não-Me-Toque/RS', '157,00'], ['Sorriso/MT', '149,00'], ['Jataí/GO', '152,00'],
+               ['Atualizado em: 18/09/2026', 'Ver histórico']],
+      }],
+    };
+    const quotes = normalizeNoticiasAgricolas(data, 'soja', 'Soja');
+    expect(quotes.map(q => q.state)).toEqual(['Rio Grande do Sul', 'Mato Grosso', 'Goiás']);
+    expect(quotes.every(q => q.date === '2026-09-18')).toBe(true);
+    expect(quotes.every(q => q.isAvailable)).toBe(true);
+  });
+});
+
+// Achados da revisão independente sobre a correção de cobertura. O
+// primeiro é grave: o texto da praça que a fonte publica NÃO é
+// "Guaxupé/MG" — é "Guaxupé/MG (Cooxupé)", com a cooperativa na mesma
+// célula. Conferido na página real do Notícias Agrícolas em 22/09/2026.
+describe('Formato REAL da célula de praça (com a cooperativa junto)', () => {
+  it('reconhece o estado mesmo com a cooperativa no fim da célula', () => {
+    expect(detectarLocal('Não-Me-Toque/RS (Cotrijal)').estado).toBe('Rio Grande do Sul');
+    expect(detectarLocal('Nonoai/RS (Coopertradição)').estado).toBe('Rio Grande do Sul');
+    expect(detectarLocal('Ubiratã/PR (Coagru)').estado).toBe('Paraná');
+    expect(detectarLocal('Marechal Cândido Rondon/PR (Copagril)').estado).toBe('Paraná');
+    expect(detectarLocal('Palma Sola/SC (Coopertradição)').estado).toBe('Santa Catarina');
+    expect(detectarLocal('Rio do Sul/SC (Cravil)').estado).toBe('Santa Catarina');
+    expect(detectarLocal('Guaxupé/MG (Cooxupé)').estado).toBe('Minas Gerais');
+  });
+
+  it('com duas UFs na célula, vale a da PRAÇA (a primeira), não a da base', () => {
+    // "Castro/PR (Base - Ponta Grossa/PR)": a praça é Castro, no Paraná.
+    expect(detectarLocal('Castro/PR (Base - Ponta Grossa/PR)').estado).toBe('Paraná');
+    // Caso perigoso: base em outro estado. A praça continua mandando.
+    expect(detectarLocal('Sorriso/MT (Base - Paranaguá/PR)').estado).toBe('Mato Grosso');
+  });
+
+  it('nome de cooperativa terminado em duas letras não vira estado', () => {
+    expect(detectarLocal('Campo Grande (Aprosoja)').estado).toBeNull();
+    expect(detectarLocal('Cooperativa Central').estado).toBeNull();
+  });
+});
+
+describe('Tabelas que casam o nome do produto mas não são o preço dele', () => {
+  const base = { fetchedAt: '2026-09-22T09:00:00.000Z', sourceUrl: 'x' };
+
+  it('bolsa estrangeira é futuro, não preço à vista', () => {
+    const data = { ...base, tables: [
+      { heading: 'Café - Bolsa de Nova Iorque (NYBOT)', source: 'NYBOT',
+        rows: [['Contrato', 'US$/lb'], ['Dez/26', '294,55']] },
+    ] };
+    const quotes = normalizeNoticiasAgricolas(data, 'cafe', 'Café');
+    expect(quotes.every(q => q.priceType === 'futuro')).toBe(true);
+  });
+
+  it('farelo, óleo e prêmio não entram como preço da soja', () => {
+    const data = { ...base, tables: [
+      { heading: 'Farelo de Soja', source: 'x', rows: [['Praça', 'R$/t'], ['Média Rio Grande do Sul', '1.900,00']] },
+      { heading: 'Óleo de Soja - Bolsa de Chicago', source: 'x', rows: [['Contrato', 'US$'], ['Out/26', '52,30']] },
+      { heading: 'Prêmio Soja Paranaguá/PR', source: 'x', rows: [['Mês', 'US$/sc'], ['Setembro/26', '1,50']] },
+      { heading: 'Soja - Mercado Físico', source: 'x', rows: [['Praça', 'R$/sc'], ['Sorriso/MT (Sindicato)', '149,00']] },
+    ] };
+    const quotes = normalizeNoticiasAgricolas(data, 'soja', 'Soja');
+    expect(quotes).toHaveLength(1);
+    expect(quotes[0].marketPlace).toBe('Sorriso/MT (Sindicato)');
+    expect(quotes[0].state).toBe('Mato Grosso');
   });
 });

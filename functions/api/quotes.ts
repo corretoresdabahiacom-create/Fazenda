@@ -64,7 +64,14 @@ async function talvezGravarHistorico(env: GoogleServiceAccountEnv, produto: stri
     let principal: MarketQuote | undefined;
     if (ultimo) {
       const mesmaUnidade = disponiveis.filter(q => unidadeCanonica(q.unit, q.currency) === ultimo.unidade);
-      principal = mesmaUnidade.find(q => q.source === ultimo.fonte) || mesmaUnidade[0];
+      // A PRAÇA também precisa continuar a mesma. Com o mercado físico
+      // entrando na resposta (várias praças da mesma fonte e unidade),
+      // a série trocaria de cidade sozinha de um dia pro outro — um
+      // degrau no gráfico que não aconteceu no mercado.
+      const mesmaPraca = mesmaUnidade.filter(q => (q.marketPlace || null) === (ultimo.praca ?? null));
+      principal = mesmaPraca.find(q => q.source === ultimo.fonte)
+        || mesmaPraca[0]
+        || mesmaUnidade.find(q => q.source === ultimo.fonte && !q.marketPlace);
     }
     // Se a unidade da série sumiu de todas as fontes há mais de 14 dias,
     // começa um trecho novo na unidade disponível (a leitura mostra só a
@@ -72,9 +79,13 @@ async function talvezGravarHistorico(env: GoogleServiceAccountEnv, produto: stri
     const ultimoMs = ultimo ? new Date(ultimo.data).getTime() : 0;
     if (ultimo && !principal && Date.now() - ultimoMs < 14 * 86400000) return;
     if (!principal) {
-      principal = disponiveis.find(q => q.currency === 'BRL' && !unidadeCanonica(q.unit, q.currency).endsWith('/?'))
-        || disponiveis.find(q => q.currency === 'BRL')
-        || disponiveis[0];
+      // Série nova: prefere o indicador nacional (sem praça), que é
+      // estável, a uma praça qualquer que pode sumir da fonte amanhã.
+      const nacionais = disponiveis.filter(q => !q.marketPlace);
+      const candidatos = nacionais.length > 0 ? nacionais : disponiveis;
+      principal = candidatos.find(q => q.currency === 'BRL' && !unidadeCanonica(q.unit, q.currency).endsWith('/?'))
+        || candidatos.find(q => q.currency === 'BRL')
+        || candidatos[0];
     }
 
     // ITEM 5 da auditoria externa, também aqui: o ponto do histórico era
@@ -94,6 +105,7 @@ async function talvezGravarHistorico(env: GoogleServiceAccountEnv, produto: stri
     pontos.push({
       preco: principal.price,
       fonte: principal.source,
+      praca: principal.marketPlace || null,
       unidade: unidadeCanonica(principal.unit, principal.currency),
       unidadeOriginal: principal.unit,
       data: dataDoPonto,
@@ -228,7 +240,15 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     let quotesRegionais = quotes;
     let quotesNacionais: MarketQuote[] = [];
     if (state) {
-      quotesNacionais = quotes.filter(q => !q.state);
+      // "Nacional" é o indicador sem praça (Cepea, B3, TradingEconomics)
+      // e a referência internacional. Uma cotação que TEM praça mas cujo
+      // estado não foi identificado não é nacional coisa nenhuma — antes
+      // ela era exibida como "Referência nacional (Sorriso/MT)" no card
+      // de qualquer estado, ou seja, preço do Mato Grosso aparecendo na
+      // tela da Bahia. Fica de fora quando há filtro de estado.
+      const ehReferenciaNacional = (q: MarketQuote) =>
+        !q.state && (!q.marketPlace || q.sourceKind === 'internacional');
+      quotesNacionais = quotes.filter(ehReferenciaNacional);
       quotesRegionais = quotes.filter(q => q.state === state);
     }
 

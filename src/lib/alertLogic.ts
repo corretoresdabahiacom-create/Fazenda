@@ -11,6 +11,10 @@ export interface SimpleQuote {
   source: string;
   price: number | null;
   currency: 'BRL' | 'USD';
+  // Praça a que o preço se refere. Duas praças diferentes do mesmo
+  // produto NÃO são duas fontes discordando — ver comentário no
+  // agrupamento de detectDivergence.
+  marketPlace?: string | null;
   fetchedAt?: string;
   // Data em que a FONTE publicou o preço (ISO "AAAA-MM-DD"), diferente
   // de fetchedAt (quando o app buscou). Item 5 da auditoria externa.
@@ -48,9 +52,17 @@ export function detectDivergence(quotes: SimpleQuote[]): DivergenceResult {
   // futuro x à vista assim que surgisse uma fonte sem priceType. A
   // unidade também separa: R$/@ contra R$/saca não é divergência.
   const unidadeNorm = (u?: string) => String(u || '').toLowerCase().replace(/\s+/g, '');
+  // A PRAÇA também entra na chave. Sem isso, ao passar a exibir o
+  // mercado físico por praça (auditoria de cobertura por estado), o
+  // alerta voltaria a disparar falso: no dia 18/09 a soja ia de
+  // R$ 134,50 em Canarana/MT a R$ 163,00 no Porto de Paranaguá — 21%
+  // de diferença que é porto contra interior, não fonte discordando de
+  // fonte. Cotação sem praça (indicador nacional) continua comparada
+  // com as outras nacionais, que é o caso que o alerta existe pra pegar.
+  const escopo = (q: SimpleQuote) => (q.marketPlace ? `praca:${String(q.marketPlace).toLowerCase()}` : 'nacional');
   const grupos = new Map<string, SimpleQuote[]>();
   for (const q of candidatos) {
-    const chave = `${q.priceType || 'sem_tipo'}|${unidadeNorm(q.unit)}`;
+    const chave = `${q.priceType || 'sem_tipo'}|${unidadeNorm(q.unit)}|${escopo(q)}`;
     if (!grupos.has(chave)) grupos.set(chave, []);
     grupos.get(chave)!.push(q);
   }
@@ -58,6 +70,9 @@ export function detectDivergence(quotes: SimpleQuote[]): DivergenceResult {
   // só grupos com 2+ cotações (antes um grupo "indicador" com 1 item só
   // escondia um grupo "a_vista" com várias).
   const ordem = (chave: string) => (chave.startsWith('indicador|') ? 0 : chave.startsWith('a_vista|') ? 1 : 2);
+  // Grupo nacional na frente: divergência entre indicadores nacionais é
+  // o que interessa; entre duas leituras da mesma praça, também vale.
+
   const precosBRL = [...grupos.entries()]
     .filter(([, g]) => g.length >= 2)
     .sort((a, b) => ordem(a[0]) - ordem(b[0]))[0]?.[1] || [];

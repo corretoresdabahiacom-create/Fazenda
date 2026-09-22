@@ -230,3 +230,34 @@ describe('Item 8: divergência entre fontes de datas diferentes', () => {
     expect(r.percentualDiferenca).toBe(1);
   });
 });
+
+describe('Praças diferentes não são "fontes divergindo"', () => {
+  const q = (source: string, price: number, marketPlace: string | null) => ({
+    source, price, currency: 'BRL' as const, priceType: 'a_vista', unit: 'R$/sc', marketPlace, date: '2026-09-18',
+  });
+
+  it('CASO REAL: soja de Canarana/MT a R$ 134,50 e Porto Paranaguá a R$ 163,00 (21%) não é divergência', () => {
+    // Porto contra interior: a diferença é frete, não desacordo de fonte.
+    const r = detectDivergence([
+      q('Notícias Agrícolas', 134.5, 'Canarana'),
+      q('Notícias Agrícolas', 163, 'Porto Paranaguá'),
+    ]);
+    expect(r.hasDivergence).toBe(false);
+  });
+
+  it('mas duas fontes na MESMA praça continuam sendo comparadas', () => {
+    const r = detectDivergence([
+      q('Notícias Agrícolas', 134.5, 'Sorriso/MT'),
+      q('IMEA', 163, 'Sorriso/MT'),
+    ]);
+    expect(r.hasDivergence).toBe(true);
+  });
+
+  it('e os indicadores nacionais (sem praça) também', () => {
+    const r = detectDivergence([
+      q('Cepea/Esalq', 134.5, null),
+      q('Datagro', 163, null),
+    ]);
+    expect(r.hasDivergence).toBe(true);
+  });
+});

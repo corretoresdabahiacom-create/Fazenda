@@ -82,6 +82,9 @@ export default function AlertasCotacoes({ produto, produtoLabel, quotesResponse 
       }
     }
 
+    // marketPlace vai junto: o agrupamento em detectDivergence usa a
+    // praça pra não comparar cidades diferentes como se fossem fontes
+    // discordando.
     const divergencia = detectDivergence(quotes);
     if (divergencia.hasDivergence) {
       // ITEM 8: quando as duas pontas não são do mesmo dia, chamar isso

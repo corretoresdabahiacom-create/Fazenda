@@ -445,6 +445,86 @@ function detectarEstado(texto: string): string | null {
   return ESTADOS_E_UF[chave] || null;
 }
 
+// Sigla → nome, pra resolver o sufixo de UF das praças.
+const NOME_POR_UF: Record<string, string> = {
+  ac: 'Acre', al: 'Alagoas', ap: 'Amapá', am: 'Amazonas', ba: 'Bahia', ce: 'Ceará',
+  df: 'Distrito Federal', es: 'Espírito Santo', go: 'Goiás', ma: 'Maranhão',
+  mt: 'Mato Grosso', ms: 'Mato Grosso do Sul', mg: 'Minas Gerais', pa: 'Pará',
+  pb: 'Paraíba', pr: 'Paraná', pe: 'Pernambuco', pi: 'Piauí', rj: 'Rio de Janeiro',
+  rn: 'Rio Grande do Norte', rs: 'Rio Grande do Sul', ro: 'Rondônia', rr: 'Roraima',
+  sc: 'Santa Catarina', sp: 'São Paulo', se: 'Sergipe', to: 'Tocantins',
+};
+
+const UF_POR_NOME: Record<string, string> = Object.fromEntries(
+  Object.entries(NOME_POR_UF).map(([uf, nome]) => [nome, uf.toUpperCase()]),
+);
+
+/**
+ * LACUNA DE COBERTURA CORRIGIDA (auditoria por estado): a detecção de
+ * estado só aceitava a célula que fosse EXATAMENTE o nome do estado
+ * ("Bahia") ou a sigla ("SP"). As tabelas de mercado físico — que são a
+ * cobertura estadual de verdade — escrevem a praça com a UF colada:
+ * "Guaxupé/MG", "Não-Me-Toque/RS", "Luís Eduardo Magalhães/BA",
+ * "Brasília/DF", e às vezes o estado por extenso no meio da frase
+ * ("Média Rio Grande do Sul", "Oeste da Bahia"). Sem reconhecer isso,
+ * cada uma dessas praças virava cotação SEM estado, caía no balaio
+ * nacional e o estado aparecia como "sem dado disponível".
+ *
+ * `ehSomenteEstado` distingue "Bahia" (a linha é o estado inteiro) de
+ * "Oeste da Bahia" (é uma praça dentro dele) — no primeiro caso não faz
+ * sentido repetir o texto como município.
+ */
+export function detectarLocal(texto: string): { estado: string | null; uf: string | null; ehSomenteEstado: boolean } {
+  const limpo = String(texto || '').trim();
+  if (!limpo) return { estado: null, uf: null, ehSomenteEstado: false };
+
+  const exato = detectarEstado(limpo);
+  if (exato) return { estado: exato, uf: UF_POR_NOME[exato] || null, ehSomenteEstado: true };
+
+  // UF colada na praça. ATENÇÃO AO FORMATO REAL, conferido na página do
+  // Notícias Agrícolas em 22/09/2026: a célula traz a cooperativa junto,
+  // na MESMA célula —
+  //   "Não-Me-Toque/RS (Cotrijal)"
+  //   "Marechal Cândido Rondon/PR (Copagril)"
+  //   "Castro/PR (Base - Ponta Grossa/PR)"
+  // Uma regra ancorada no FIM do texto (que foi a minha primeira
+  // tentativa) erraria em quase todas: leria o fim do nome da
+  // cooperativa. E no caso do Castro há DUAS UFs na mesma célula — a
+  // primeira é a da praça, a segunda é a da base de referência. Por
+  // isso: primeira ocorrência de "/UF" logo após um nome de lugar.
+  const comBarra = limpo.match(/[A-Za-zÀ-ÿ.'\-\s]{2,}\/\s*([A-Za-z]{2})(?![A-Za-zÀ-ÿ])/);
+  if (comBarra) {
+    const nome = NOME_POR_UF[comBarra[1].toLowerCase()];
+    if (nome) return { estado: nome, uf: comBarra[1].toUpperCase(), ehSomenteEstado: false };
+  }
+  // "Sorriso - MT" e "Franca (SP)" — a UF isolada por traço/parênteses.
+  const isolada = limpo.match(/[\-(]\s*([A-Za-z]{2})\s*\)?\s*$/);
+  if (isolada) {
+    const nome = NOME_POR_UF[isolada[1].toLowerCase()];
+    if (nome) return { estado: nome, uf: isolada[1].toUpperCase(), ehSomenteEstado: false };
+  }
+
+  // Nome do estado por extenso dentro do texto ("Média Rio Grande do
+  // Sul", "Oeste da Bahia"). Testa do nome mais longo pro mais curto
+  // pra "Mato Grosso do Sul" não ser lido como "Mato Grosso".
+  const nomes = Object.values(NOME_POR_UF).sort((a, b) => b.length - a.length);
+  const semAcento = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const alvo = semAcento(limpo);
+  for (const nome of nomes) {
+    const n = semAcento(nome);
+    const i = alvo.indexOf(n);
+    if (i === -1) continue;
+    const antes = alvo[i - 1];
+    const depois = alvo[i + n.length];
+    const bordaOk = (c?: string) => c === undefined || !/[a-z0-9]/.test(c);
+    if (bordaOk(antes) && bordaOk(depois)) {
+      return { estado: nome, uf: UF_POR_NOME[nome] || null, ehSomenteEstado: false };
+    }
+  }
+
+  return { estado: null, uf: null, ehSomenteEstado: false };
+}
+
 // Cabeçalhos de tabela relevantes por produto — usado pra filtrar
 // TABELAS inteiras (não só linhas) do Notícias Agrícolas, que organiza
 // a resposta em várias tabelas por chamada (indicador nacional, futuro
@@ -485,25 +565,57 @@ export function normalizeNoticiasAgricolas(data: any, productId: string, product
   const aliasTabela = TABELA_ALIASES[productId];
   const tabelasRelevantes = aliasTabela ? data.tables.filter((t: any) => aliasTabela.test(t.heading || '')) : data.tables;
 
-  // Dentre as tabelas "à vista" (não-futuro), variantes como "a prazo"
-  // ou de uma praça só representam um número FUNDAMENTALMENTE diferente
-  // do indicador nacional — não é a mesma coisa medida por duas fontes.
-  // Pra evitar comparar isso como se fosse "divergência", só a tabela
-  // com "indicador" no título (a referência oficial CEPEA/ESALQ) entra
-  // como cotação "à vista" quando existir mais de uma candidata; as
-  // demais tabelas à vista sem "indicador" só entram se NENHUMA tabela
-  // com "indicador" foi encontrada (evita perder dado quando a fonte
-  // não tiver a tabela principal disponível).
-  const tabelasAtual = tabelasRelevantes.filter((t: any) => !/pregão|futuro|vencimento/i.test(t.heading || ''));
-  const temIndicador = tabelasAtual.some((t: any) => /indicador/i.test(t.heading || ''));
-  const tabelasAtualFiltradas = temIndicador
-    ? tabelasAtual.filter((t: any) => /indicador/i.test(t.heading || ''))
-    : tabelasAtual;
-  const tabelasFuturo = tabelasRelevantes.filter((t: any) => /pregão|futuro|vencimento/i.test(t.heading || ''));
+  // PERDA DE COBERTURA ENCONTRADA NA AUDITORIA POR ESTADO (22/09/2026),
+  // conferida nas páginas reais da fonte:
+  //
+  // Existia aqui um filtro que, havendo qualquer tabela com "indicador"
+  // no título, DESCARTAVA todas as outras tabelas à vista. A intenção
+  // era boa (não comparar "a prazo" com o indicador nacional e gerar
+  // alerta falso de divergência), mas o efeito foi jogar fora justamente
+  // o dado por praça, que é o que o produtor procura:
+  //
+  //   Café  — 7 tabelas de mercado físico descartadas, com Guaxupé/MG,
+  //           Poços de Caldas/MG, Patrocínio/MG, Varginha/MG,
+  //           Machado/MG, Campos Gerais/MG, Franca/SP, Oeste da Bahia
+  //           e Vitória/ES (conilon).
+  //   Soja  — a tabela "Mercado Físico" com 29 praças em RS, PR, SC,
+  //           MT, MS, GO, DF, BA, MG e SP, mais "Soja Disponível -
+  //           IMEA" (8 municípios de MT) e "Mercado Físico - MS".
+  //
+  // Ou seja: o app buscava essas tabelas, recebia, e descartava —
+  // enquanto mostrava ao usuário que aquele estado não tinha cotação.
+  //
+  // A proteção contra divergência falsa continua, mas pelo caminho
+  // certo: cada tabela recebe o TIPO de preço certo, e a comparação
+  // entre fontes (src/lib/alertLogic.ts) já agrupa por tipo — indicador
+  // com indicador, à vista com à vista, a prazo com a prazo.
+  const tipoDaTabela = (heading: string): PriceType => {
+    // Tabela de bolsa é contrato futuro mesmo sem a palavra "futuro" no
+    // título: "Café - Bolsa de Nova Iorque (NYBOT)", "Soja - Bolsa de
+    // Chicago", "Bolsa de Londres (Ice Futures Europe)". Sem isso elas
+    // entravam como preço À VISTA do produto.
+    if (/pregão|futuro|vencimento|bolsa de|nybot|ice futures|\bcme\b|\bcbot\b/i.test(heading)) return 'futuro';
+    if (/a\s*prazo|prazo\s*\d+/i.test(heading)) return 'a_prazo';
+    if (/indicador/i.test(heading)) return 'indicador';
+    return 'a_vista';
+  };
+
+  // Tabelas que casam o nome do produto mas NÃO são o preço dele:
+  //  - "Prêmio Soja Paranaguá/PR" é diferencial de base (pode ser
+  //    negativo), não preço;
+  //  - "Farelo de Soja" e "Óleo de Soja" são outros produtos, que casam
+  //    /\bsoja\b/ por conterem a palavra.
+  // Hoje só as faixas de sanidade impediam esses números de vazarem — e
+  // isso é coincidência de ordem de grandeza, não proteção.
+  const ehOutraCoisa = (heading: string) => /pr[êe]mio|farelo|[óo]leo|biodiesel/i.test(heading);
+  const tabelasDoProduto = tabelasRelevantes.filter((t: any) => !ehOutraCoisa(t.heading || ''));
+
+  const tabelasAtualFiltradas = tabelasDoProduto.filter((t: any) => tipoDaTabela(t.heading || '') !== 'futuro');
+  const tabelasFuturo = tabelasDoProduto.filter((t: any) => tipoDaTabela(t.heading || '') === 'futuro');
 
   const quotes: MarketQuote[] = [];
   for (const table of [...tabelasAtualFiltradas, ...tabelasFuturo]) {
-    const isFuturo = /pregão|futuro|vencimento/i.test(table.heading || '');
+    const tipo = tipoDaTabela(table.heading || '');
     // Data que a tabela declara no próprio rodapé (item 5) — vale pra
     // todas as linhas dela que não tenham data própria na 1ª coluna.
     const dataTabela = extrairDataTabela(table, data.fetchedAt);
@@ -523,22 +635,26 @@ export function normalizeNoticiasAgricolas(data: any, productId: string, product
       const dataDaLinha = textoEhDataOuPeriodo(localTexto) ? parseDataCotacao(localTexto, data.fetchedAt) : null;
       // Item 6: "18/09/2026" e "Setembro/2026" não são lugares.
       const ehRotuloDeData = textoEhDataOuPeriodo(localTexto);
-      const estadoDetectado = ehRotuloDeData ? null : detectarEstado(localTexto);
+      const local = ehRotuloDeData
+        ? { estado: null, uf: null, ehSomenteEstado: false }
+        : detectarLocal(localTexto);
       quotes.push({
         productId, productLabel,
-        state: estadoDetectado, stateCode: null, region: null,
+        state: local.estado, stateCode: local.uf, region: null,
         // Se a célula era literalmente um nome de estado, não faz
-        // sentido repetir o mesmo texto como "município" — só preenche
-        // município/praça quando for de fato um local mais específico.
-        municipality: estadoDetectado || ehRotuloDeData ? null : (localTexto || null),
-        marketPlace: estadoDetectado || ehRotuloDeData ? null : (localTexto || null),
+        // sentido repetir o mesmo texto como "município" — mas
+        // "Guaxupé/MG" é praça E estado ao mesmo tempo: aí o nome da
+        // praça precisa ser preservado, senão o dado mais específico da
+        // tabela se perde na hora de exibir.
+        municipality: local.ehSomenteEstado || ehRotuloDeData ? null : (localTexto || null),
+        marketPlace: local.ehSomenteEstado || ehRotuloDeData ? null : (localTexto || null),
         // Guarda o mês do contrato futuro ("Setembro/2026") sem fingir
         // que é uma praça; data pura não vira rótulo (já vai em `date`).
         referenceLabel: ehRotuloDeData && !dataDaLinha ? localTexto : null,
         price: isValidPrice(price, productId) ? price : null,
         currency: 'BRL',
         unit: (table.rows?.[0] || []).find((h: string) => /r\$|us\$/i.test(h)) || 'R$',
-        priceType: isFuturo ? 'futuro' : 'indicador',
+        priceType: tipo,
         // Item 5: data REAL da fonte (linha > rodapé da tabela), nunca
         // mais o fetchedAt disfarçado de data da cotação.
         date: dataDaLinha || dataTabela,
