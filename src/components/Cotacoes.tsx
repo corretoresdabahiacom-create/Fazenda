@@ -17,6 +17,7 @@ import {
 import { safeUrl } from '../lib/safeUrl';
 import { mencionaNome, mencionaUf } from '../lib/estadoMatch';
 import { dataDaTabela, formatarDataBR, isLinhaRodape, resumirAtualidadeTabelas } from '../lib/dataCotacao';
+import { formatarPreco, precoComUnidade, precoTextoComMoeda, unidadeSemMoeda } from '../lib/formatoPreco';
 
 interface ProductDef { id: string; label: string; backendKey: string; filter?: RegExp }
 
@@ -161,7 +162,10 @@ function checkSimplePriceAnomaly(produto: string, priceStr: string | undefined):
   return isPriceAnomalous(produto, priceStr);
 }
 
-interface CambioEntry { compra: number; venda: number; variacaoPct: number; atualizadoEm: string }
+// `compra` agora é null quando a fonte não publica preço de compra —
+// antes o backend inventava um (venda x 0,98 no ouro, x 0,998 nas
+// moedas) e a tela exibia isso como se fosse cotação real de compra.
+interface CambioEntry { compra: number | null; venda: number; variacaoPct: number; atualizadoEm: string; fonte?: string }
 
 interface CambioData {
   usd: CambioEntry | null; eur: CambioEntry | null; jpy: CambioEntry | null;
@@ -268,16 +272,28 @@ function CambioCard({ label, entry, flag, paisCodigo, decimals = 4 }: { label: s
           </span>
         )}
       </div>
-      <div className={isLongValue ? 'space-y-1' : 'grid grid-cols-2 gap-1.5'}>
-        <div className="min-w-0">
-          <p className="text-[9px] uppercase text-theme-secondary">Compra</p>
-          <p className="text-xs font-bold text-theme-primary truncate">R$ {entry.compra.toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}</p>
+      {/* Só mostra o par Compra/Venda quando a FONTE publica os dois
+          (PTAX, Binance, Mercado Bitcoin). Nos demais casos é um preço
+          de referência só — exibir dois valores ali seria inventar um
+          spread que ninguém cotou. */}
+      {entry.compra != null ? (
+        <div className={isLongValue ? 'space-y-1' : 'grid grid-cols-2 gap-1.5'}>
+          <div className="min-w-0">
+            <p className="text-[9px] uppercase text-theme-secondary">Compra</p>
+            <p className="text-xs font-bold text-theme-primary truncate">R$ {entry.compra.toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}</p>
+          </div>
+          <div className="min-w-0">
+            <p className="text-[9px] uppercase text-theme-secondary">Venda</p>
+            <p className="text-xs font-bold text-theme-primary truncate">R$ {formatted}</p>
+          </div>
         </div>
+      ) : (
         <div className="min-w-0">
-          <p className="text-[9px] uppercase text-theme-secondary">Venda</p>
+          <p className="text-[9px] uppercase text-theme-secondary">Cotação</p>
           <p className="text-xs font-bold text-theme-primary truncate">R$ {formatted}</p>
         </div>
-      </div>
+      )}
+      {entry.fonte && <p className="text-[9px] text-theme-secondary mt-1 truncate" title={entry.fonte}>{entry.fonte}</p>}
     </div>
   );
 }
@@ -424,7 +440,13 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                 tables: [{
                   heading: `${melhor.productLabel} (fonte de reserva)`,
                   source: `${melhor.source} (reserva — fonte principal indisponível)`,
-                  rows: [['Local', 'Preço'], [melhor.marketPlace || melhor.state || melhor.region || 'Referência', `${melhor.price.toFixed(2)} ${melhor.unit}`]],
+                  rows: [['Local', 'Preço'], [melhor.marketPlace || melhor.state || melhor.region || 'Referência',
+                    (() => {
+                      const { preco, unidade } = precoComUnidade(melhor.price, melhor.unit, melhor.currency);
+                      // Sem preço legível, escreve isso — nunca a
+                      // palavra "null" numa célula de cotação.
+                      return preco ? `${preco} ${unidade}`.trim() : 'sem preço disponível';
+                    })()]],
                 }],
                 fetchedAt: melhor.fetchedAt,
               });
@@ -957,7 +979,13 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                 const tipoTexto = maisRecente.tipoNegocio !== 'nao_informado' ? `, ${maisRecente.tipoNegocio}` : '';
                 return {
                   fonte: `Cadastro Manual — ${local?.local || estadoEfetivo}`,
-                  preco: maisRecente.preco.toFixed(2),
+                  oficial: false,
+                  // Marca explícita: antes a tela deduzia "manual" da
+                  // FALTA de link, então uma fonte de governo que
+                  // viesse sem URL seria descrita como "preço digitado
+                  // à mão no Painel Admin".
+                  manual: true,
+                  preco: maisRecente.preco.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
                   unidade: `${maisRecente.unidade.replace('R$/', '')}${prazoTexto}${tipoTexto}`,
                   sourceUrl: '',
                   fetchedAt: maisRecente.atualizadoEm || maisRecente.dataCotacao,
@@ -978,6 +1006,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
               (/feira de santana/i.test(cidade) || (estadoEfetivo === 'Bahia' && /feira/i.test(cidade)))) {
             return {
               fonte: 'Cooperfeira / Frifeira — Feira de Santana',
+              oficial: false, // cooperativa/frigorífico, não é órgão de governo
               preco: cooperfeiraData.preco,
               unidade: cooperfeiraData.unidade,
               sourceUrl: cooperfeiraData.sourceUrl,
@@ -1008,6 +1037,10 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
             if (!valor) return null;
             return {
               fonte: `Scot Consultoria — ${escolhida.praca}`,
+              // BUG REAL: a tela carimbava "🏛️ Fonte Oficial" em
+              // QUALQUER fonte que tivesse link, e a Scot é consultoria
+              // privada — não é órgão oficial coisa nenhuma.
+              oficial: false,
               preco: valor,
               unidade: escolhida.unidade.replace('R$/', ''),
               sourceUrl: scotPracasData.sourceUrl,
@@ -1026,21 +1059,22 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
             const row = keyword ? ieaData.recebidosPelosProdutores.find(r => keyword.test(r.produto)) : null;
             // O adapter do IEA-SP ainda não captura a data do boletim —
             // fica sem data (a tela diz isso) em vez de exibir a hora da busca.
-            if (row) return { fonte: 'IEA-SP', preco: row.preco, unidade: row.unidade, sourceUrl: ieaData.sourceUrl, fetchedAt: ieaData.fetchedAt, dataCotacao: null };
+            if (row) return { fonte: 'IEA-SP', preco: row.preco, unidade: row.unidade, sourceUrl: ieaData.sourceUrl, fetchedAt: ieaData.fetchedAt, dataCotacao: null, oficial: true };
           }
           if (estadoEfetivo === 'Espírito Santo' && incaperData) {
             const keyword = INCAPER_KEYWORDS[produto];
             const row = keyword ? incaperData.precos.find(r => keyword.test(r.produto)) : null;
-            if (row) return { fonte: 'Incaper', preco: row.medio, unidade: '@', sourceUrl: incaperData.sourceUrl, fetchedAt: incaperData.fetchedAt, dataCotacao: null };
+            if (row) return { fonte: 'Incaper', preco: row.medio, unidade: '@', sourceUrl: incaperData.sourceUrl, fetchedAt: incaperData.fetchedAt, dataCotacao: null, oficial: true };
           }
           if (estadoEfetivo === 'Santa Catarina' && epagriData) {
             const row = produto === 'boi_gordo' ? epagriData.boiGordo : produto === 'vaca' ? epagriData.vacaGorda : null;
-            if (row) return { fonte: 'Epagri/Cepa', preco: row.preco.toFixed(2), unidade: '@', sourceUrl: epagriData.sourceUrl, fetchedAt: epagriData.fetchedAt, dataCotacao: row.data || null };
+            if (row) return { fonte: 'Epagri/Cepa', preco: row.preco.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), unidade: '@', sourceUrl: epagriData.sourceUrl, fetchedAt: epagriData.fetchedAt, dataCotacao: row.data || null, oficial: true };
           }
           if (estadoEfetivo === 'Bahia' && produto !== 'boi_gordo' && aibaData) {
             const keyword = AIBA_KEYWORDS[produto];
             const row = keyword ? aibaData.rows.find(r => keyword.test(r.produto)) : null;
-            if (row) return { fonte: 'AIBA (Oeste da Bahia)', preco: row.preco, unidade: row.unidade, sourceUrl: aibaData.sourceUrl, fetchedAt: aibaData.fetchedAt, dataCotacao: row.data || aibaData.dataReferencia || null };
+            // AIBA é associação de produtores, não órgão de governo.
+            if (row) return { fonte: 'AIBA (Oeste da Bahia)', preco: row.preco, unidade: row.unidade, sourceUrl: aibaData.sourceUrl, fetchedAt: aibaData.fetchedAt, dataCotacao: row.data || aibaData.dataReferencia || null, oficial: false };
           }
           // Datagro (redistribuído de graça pelo Giro do Boi/Canal
           // Rural) cobre 10 estados pra Boi Gordo especificamente —
@@ -1050,11 +1084,19 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
           // acima já respondida, pra não substituir um dado de governo
           // por um de fonte comercial redistribuída.
           if (produto === 'boi_gordo' && datagroData?.precos[estadoEfetivo]) {
-            return { fonte: 'Datagro (via Giro do Boi/Canal Rural)', preco: datagroData.precos[estadoEfetivo], unidade: '@', sourceUrl: datagroData.sourceUrl, fetchedAt: datagroData.fetchedAt, dataCotacao: null };
+            return { fonte: 'Datagro (via Giro do Boi/Canal Rural)', preco: datagroData.precos[estadoEfetivo], unidade: '@', sourceUrl: datagroData.sourceUrl, fetchedAt: datagroData.fetchedAt, dataCotacao: null, oficial: false };
           }
           // Última tentativa: Scot sem exigir praça exata (usa a primeira
           // praça do estado escolhido) — cobre Boi Gordo E Vaca em 20
           // estados, muito além do que as fontes de governo alcançam.
+          //
+          // BUG REAL: sem estado nenhum selecionado ("Geral (Brasil)"),
+          // isso pegava a PRIMEIRA praça da lista (SP Barretos) e a
+          // exibia como se fosse o preço do mercado selecionado — um
+          // preço de uma praça paulista apresentado como referência do
+          // Brasil inteiro. Sem estado, o lugar certo é o indicador
+          // nacional CEPEA, que a tela já mostra logo abaixo.
+          if (!estadoEfetivo) return null;
           return buscarScotPraca(false);
         })();
 
@@ -1091,20 +1133,46 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                   </p>
                 </div>
               )}
-              {officialOverride && (
-                <div className={`border-2 rounded-2xl p-4 ${officialOverride.sourceUrl ? 'bg-green-50 dark:bg-green-950/30 border-green-300 dark:border-green-700' : 'bg-blue-50 dark:bg-blue-950/40 border-blue-300'}`}>
+              {officialOverride && (() => {
+                // BUG REAL (visto em tela): qualquer fonte com link
+                // ganhava o selo "🏛️ Fonte Oficial" — inclusive Scot
+                // Consultoria e Datagro, que são empresas privadas.
+                // Chamar consultoria de "oficial" é exatamente o que
+                // faz o usuário parar de confiar no resto dos números.
+                // Agora só órgão de governo (IEA-SP, Incaper, Epagri)
+                // leva esse selo; as demais aparecem como "Fonte de
+                // mercado", com a mesma clareza e sem promessa falsa.
+                const ehOficial = !!(officialOverride as any).oficial;
+                const ehManual = !!(officialOverride as any).manual;
+                const cor = ehOficial
+                  ? { caixa: 'bg-green-50 dark:bg-green-950/30 border-green-300 dark:border-green-700', selo: 'text-green-800 dark:text-green-300 bg-green-100 dark:bg-green-900/30', texto: 'text-green-900 dark:text-green-200', nota: 'text-green-700 dark:text-green-300' }
+                  : ehManual
+                    ? { caixa: 'bg-blue-50 dark:bg-blue-950/40 border-blue-300', selo: 'text-blue-800 dark:text-blue-200 bg-blue-100', texto: 'text-blue-900 dark:text-blue-100', nota: 'text-blue-700 dark:text-blue-300' }
+                    : { caixa: 'bg-theme-card border-[var(--primary)]/30', selo: 'text-theme-secondary bg-theme-secondary', texto: 'text-theme-primary', nota: 'text-theme-secondary' };
+                const local = estado || regiao || cidade;
+                const nota = ehManual
+                  ? 'Preço lançado manualmente no Painel Admin — confira a data antes de usar pra negociar.'
+                  : ehOficial
+                    ? `Levantamento de órgão público${local ? ` de ${local}` : ''} — mais específico que a referência nacional abaixo.`
+                    : `Preço de mercado levantado por ${officialOverride.fonte.split(' — ')[0]}${local ? ` em ${local}` : ''} — empresa/associação privada, não é fonte oficial. Compare com a referência nacional abaixo.`;
+                return (
+                <div className={`border-2 rounded-2xl p-4 ${cor.caixa}`}>
                   <div className="flex items-center justify-between mb-2">
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${officialOverride.sourceUrl ? 'text-green-800 dark:text-green-300 bg-green-100 dark:bg-green-900/30' : 'text-blue-800 dark:text-blue-200 bg-blue-100'}`}>
-                      {officialOverride.sourceUrl ? '🏛️' : '✍️'} {officialOverride.sourceUrl ? 'Fonte Oficial' : 'Cadastro Manual'} — {officialOverride.fonte}
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${cor.selo}`}>
+                      {ehManual ? '✍️ Cadastro Manual' : ehOficial ? '🏛️ Fonte Oficial' : '📊 Fonte de Mercado'} — {officialOverride.fonte}
                     </span>
                   </div>
-                  <p className={`text-2xl font-bold ${officialOverride.sourceUrl ? 'text-green-900 dark:text-green-200' : 'text-blue-900 dark:text-blue-100'}`}>R$ {officialOverride.preco} <span className="text-sm font-normal">/{officialOverride.unidade}</span></p>
-                  <p className={`text-[10px] mt-1 ${officialOverride.sourceUrl ? 'text-green-700 dark:text-green-300' : 'text-blue-700 dark:text-blue-300'}`}>
-                    {officialOverride.sourceUrl ? `Preço oficial específico de ${estado} — mais preciso que a referência nacional abaixo.` : 'Preço lançado manualmente no Painel Admin — confira a data antes de usar pra negociar.'}
+                  <p className={`text-2xl font-bold ${cor.texto}`}>{precoTextoComMoeda(officialOverride.preco)} <span className="text-sm font-normal">/{unidadeSemMoeda(officialOverride.unidade)}</span></p>
+                  <p className={`text-[10px] mt-1 ${cor.nota}`}>
+                    {/* A frase era "Preço oficial específico de ${estado}"
+                        e saía truncada ("específico de —") sempre que
+                        nenhum estado estava selecionado. */}
+                    {nota}
                   </p>
                   <VerFonte fonte={officialOverride.fonte} dataCotacao={(officialOverride as any).dataCotacao || null} dataHora={officialOverride.fetchedAt ? new Date(officialOverride.fetchedAt).toLocaleString('pt-BR') : undefined} url={officialOverride.sourceUrl || ''} />
                 </div>
-              )}
+                );
+              })()}
               {!primaryAtual && <p className="text-xs text-theme-secondary bg-theme-card border border-theme rounded-2xl p-4 shadow-theme text-theme-primary">Nenhum dado de mercado atual encontrado para {produtoDef.label} no momento.</p>}
               {buscouCidadeEspecifica && !regionMatch && !officialOverride && (
                 <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-3">
@@ -1170,7 +1238,10 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                       <p className="text-[10px] font-bold text-theme-secondary">🌐 {teData.nomeExibido}</p>
                       <p className="text-[9px] text-theme-secondary">Fonte independente, para conferência</p>
                     </div>
-                    <p className="text-sm font-bold text-theme-primary">{teData.preco.toFixed(2)} <span className="text-[10px] font-normal">{teData.unidade}</span></p>
+                    {(() => {
+                      const { preco, unidade } = precoComUnidade(teData.preco, teData.unidade, 'BRL');
+                      return <p className="text-sm font-bold text-theme-primary">{preco} <span className="text-[10px] font-normal">{unidade}</span></p>;
+                    })()}
                   </div>
                   {teData.sourceUrl && <VerFonte fonte="TradingEconomics" dataHora={teData.fetchedAt ? new Date(teData.fetchedAt).toLocaleString('pt-BR') : undefined} url={teData.sourceUrl} />}
                 </div>
@@ -1246,7 +1317,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                         <p className="text-[10px] font-bold text-blue-800 dark:text-blue-200">🏛️ Epagri/Cepa (Oficial — só Santa Catarina)</p>
                         <p className="text-[9px] text-blue-700 dark:text-blue-300">{row.praca ? `${row.praca} — ` : ''}{row.data}</p>
                       </div>
-                      <p className="text-sm font-bold text-blue-800 dark:text-blue-200">R$ {row.preco.toFixed(2)} <span className="text-[10px] font-normal">/@</span></p>
+                      <p className="text-sm font-bold text-blue-800 dark:text-blue-200">{formatarPreco(row.preco)} <span className="text-[10px] font-normal">/@</span></p>
                     </div>
                     {epagriData.sourceUrl && <VerFonte fonte="Epagri/Cepa (Governo de Santa Catarina)" dataCotacao={row.data || null} dataHora={epagriData.fetchedAt ? new Date(epagriData.fetchedAt).toLocaleString('pt-BR') : undefined} url={epagriData.sourceUrl} />}
                   </div>
@@ -1269,7 +1340,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                           {row.data || aibaData.dataReferencia || 'Data não informada pela fonte'} · {row.variacaoPct}%
                         </p>
                       </div>
-                      <p className="text-sm font-bold text-blue-800 dark:text-blue-200">R$ {row.preco} <span className="text-[10px] font-normal">/{row.unidade}</span></p>
+                      <p className="text-sm font-bold text-blue-800 dark:text-blue-200">{precoTextoComMoeda(row.preco)} <span className="text-[10px] font-normal">/{row.unidade}</span></p>
                     </div>
                     {aibaAnomaly && <p className="text-[10px] text-red-600 font-semibold mt-1">⚠️ Valor fora da faixa esperada — confira a fonte.</p>}
                     {aibaData.sourceUrl && <VerFonte fonte="AIBA (Associação de Agricultores e Irrigantes da Bahia)" dataCotacao={row.data || aibaData.dataReferencia || null} dataHora={aibaData.fetchedAt ? new Date(aibaData.fetchedAt).toLocaleString('pt-BR') : undefined} url={aibaData.sourceUrl} />}
@@ -1283,13 +1354,19 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
               {!primaryFuturo && <p className="text-xs text-theme-secondary bg-theme-card border border-theme rounded-2xl p-4 shadow-theme text-theme-primary">Sem contrato futuro na B3 disponível para {produtoDef.label} no momento.</p>}
               {primaryFuturo && (
                 <div className="bg-theme-card rounded-2xl border border-theme overflow-hidden overflow-x-auto shadow-theme text-theme-primary">
-                  <div className="p-3 pb-1 flex items-center gap-2">
+                  <div className="p-3 pb-1 flex items-center gap-2 flex-wrap">
                     <Badge kind="futuro" />
                     <span className="text-[9px] font-bold text-theme-secondary bg-theme-secondary px-1.5 py-0.5 rounded-full">{detectCurrency(primaryFuturo.rows[0])}</span>
+                    <DataCotacaoChip data={dataDaTabela(primaryFuturo, data.fetchedAt)} fetchedAt={data.fetchedAt} />
                   </div>
                   <table className="w-full text-sm">
                     <tbody className="divide-y divide-theme">
-                      {primaryFuturo.rows.slice(0, 12).map((row, ri) => (
+                      {/* A linha de rodapé da fonte ("Atualizado em:
+                          21/09/2026 | Ver histórico") era desenhada como
+                          se fosse mais um contrato da tabela. A data
+                          agora aparece no selo abaixo, onde é lida como
+                          informação da tabela e não como cotação. */}
+                      {primaryFuturo.rows.filter(row => !isLinhaRodape(row)).slice(0, 12).map((row, ri) => (
                         <tr key={ri} className={ri === 0 ? 'bg-theme-secondary font-bold' : ''}>
                           {row.map((cell, ci) => <td key={ci} className="p-2.5 text-xs text-theme-secondary whitespace-nowrap">{cell}</td>)}
                         </tr>

@@ -21,6 +21,7 @@ import { useFirebase } from '../contexts/FirebaseContext';
 import { isAdminEmail } from '../../shared/adminEmails';
 import '../styles/bandeirasEstados.css';
 import { formatarDataBR } from '../lib/dataCotacao';
+import { precoComUnidade } from '../lib/formatoPreco';
 
 const ESTADOS_UF: { nome: string; uf: string; cor: string }[] = [
   { nome: 'Acre', uf: 'AC', cor: '#1a936f' },
@@ -216,7 +217,12 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
         <div className="space-y-1">
           {itensManuais.map(item => (
             <div key={item.precoId} className="flex items-center justify-between bg-theme-card rounded-lg p-2 text-xs">
-              <span>{item.icone} {item.produtoNome} — {item.praca}: <strong>R$ {item.preco.toFixed(2)}</strong> {item.unidade} ({item.prazoDias === 0 ? 'à vista' : `${item.prazoDias}d`}{item.tipoNegocio !== 'nao_informado' ? `, ${item.tipoNegocio}` : ''})</span>
+              {/* Mesma correção da tabela: formato brasileiro e sem repetir
+                  a moeda que já vem na unidade. */}
+              {(() => {
+                const { preco, unidade } = precoComUnidade(item.preco, item.unidade, 'BRL');
+                return <span>{item.icone} {item.produtoNome} — {item.praca}: <strong>{preco}</strong> {unidade} ({item.prazoDias === 0 ? 'à vista' : `${item.prazoDias}d`}{item.tipoNegocio !== 'nao_informado' ? `, ${item.tipoNegocio}` : ''})</span>;
+              })()}
               <div className="flex gap-1 shrink-0 ml-2">
                 <button onClick={() => abrirEdicao(item)} className="p-1 hover:bg-theme-secondary rounded"><Edit3 size={12} /></button>
                 <button onClick={() => excluir(item.precoId)} className="p-1 hover:bg-red-100 dark:hover:bg-red-950/40 text-red-500 rounded"><Trash2 size={12} /></button>
@@ -286,7 +292,7 @@ interface ProdutoEncontrado { id: string; label: string; icone: string }
 // Cotações.
 function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto }: {
   produtoId: string; produtoLabel: string; estado: string;
-  itensManuaisDoProduto?: { praca: string; preco: number; unidade: string; criadoEm?: string | null; atualizadoEm?: string | null }[];
+  itensManuaisDoProduto?: { praca: string; preco: number; unidade: string; dataCotacao?: string | null; criadoEm?: string | null; atualizadoEm?: string | null }[];
 }) {
   const [quotes, setQuotes] = useState<any[]>([]);
   const [quotesNacionais, setQuotesNacionais] = useState<any[]>([]);
@@ -330,6 +336,8 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
     const foiEditado = !!item.criadoEm && !!item.atualizadoEm && item.atualizadoEm > item.criadoEm;
     return {
       marketPlace: item.praca, price: item.preco, unit: item.unidade,
+      currency: 'BRL',
+      date: item.dataCotacao || null,
       source: foiEditado ? 'Editado' : 'Adicionado manualmente',
       __manual: true,
     };
@@ -384,7 +392,13 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
               <td className="p-2 text-theme-primary font-semibold">
                 {(q as any).__escopoAmplo ? (
                   <span className="text-theme-secondary font-normal italic">
-                    Referência {q.sourceKind === 'internacional' ? 'internacional' : 'nacional'}
+                    {/* Sete vencimentos do futuro B3 apareciam como
+                        "Referência nacional", com preços diferentes e
+                        nada dizendo que são contratos futuros e não
+                        preço de hoje. */}
+                    {q.priceType === 'futuro'
+                      ? 'Futuro B3'
+                      : `Referência ${q.sourceKind === 'internacional' ? 'internacional' : 'nacional'}`}
                     {/* referenceLabel = mês do contrato futuro
                         ("Setembro/2026"). Antes vinha em marketPlace
                         (item 6); sem exibi-lo aqui, os vencimentos
@@ -396,7 +410,19 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
                   </span>
                 ) : (q.marketPlace || q.municipality || q.region || estado)}
               </td>
-              <td className="p-2 text-theme-primary font-bold">R$ {q.price?.toFixed(2)} <span className="font-normal text-theme-secondary">{q.unit}</span></td>
+              {/* O "R$" era fixo no código e o número saía com ponto
+                  decimal: as cotações em dólar do comparativo
+                  internacional apareciam como "R$ 67.93 US$/@", como se
+                  o boi tivesse desabado pra R$ 68 a arroba. */}
+              {(() => {
+                const { preco, unidade } = precoComUnidade(q.price, q.unit, (q as any).currency);
+                return (
+                  <td className="p-2 text-theme-primary font-bold whitespace-nowrap">
+                    {preco ?? <span className="font-normal text-theme-secondary italic">sem preço</span>}
+                    {preco && unidade ? <span className="font-normal text-theme-secondary"> {unidade}</span> : null}
+                  </td>
+                );
+              })()}
               <td className="p-2 text-theme-secondary whitespace-nowrap">
                 {formatarDataBR((q as any).date) || <span className="italic">não informada</span>}
               </td>
@@ -498,6 +524,9 @@ function CardEstado({ estado }: CardEstadoProps) {
         localizacaoId: p.localizacaoId, praca: local.local, preco: p.preco, unidade: p.unidade,
         prazoDias: p.prazoDias, tipoNegocio: p.tipoNegocio,
         criadoEm: p.criadoEm || null, atualizadoEm: p.atualizadoEm || null,
+        // Sem isso a linha do preço manual aparecia com "não informada"
+        // na coluna Data, mesmo tendo a data que o admin digitou.
+        dataCotacao: p.dataCotacao || null,
       });
     }
 
