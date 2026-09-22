@@ -69,9 +69,24 @@ export const onRequestGet: PagesFunction = async (context) => {
       // a leitura de 20/09. Com a data da fonte (e o aviso de
       // atualidade que já existe), isso fica visível.
       // Âncora obrigatória aqui: esta URL é a HOME do portal, cheia de
-      // manchete com data. Sem restringir a busca ao redor da tabela
-      // "Boi no Mundo", a data de uma notícia viraria a data da cotação.
-      dataPublicada: extrairDataPublicada(html, { ancora: /boi\s+no\s+mundo/i }),
+      // manchete com data. Sem restringir a busca, a data de uma notícia
+      // viraria a data da cotação.
+      //
+      // A âncora era /boi no mundo/ e NÃO funcionava. Conferido na
+      // produção em 22/09/2026, com ?debug=1: a linha da data é
+      //
+      //     "Atualizado em: 21 de setembro - Preços US$/@"
+      //
+      // e o diagnóstico (que varre a página inteira) já a lia como
+      // 2026-09-21 — mas dataPublicada continuava null, porque essa
+      // linha fica fora da janela de 600/2500 caracteres ao redor do
+      // título "Boi no Mundo".
+      //
+      // Agora a âncora é a PRÓPRIA LEGENDA da tabela, que é o texto
+      // colado na data. Continua segura contra manchete de notícia
+      // porque exige "atualizado em" E a unidade em dólar na MESMA
+      // linha — combinação que só a legenda da tabela tem.
+      dataPublicada: extrairDataPublicada(html, { ancora: /atualizad[oa]\s+em[^\n]{0,80}US\$/i }),
       sourceUrl,
       fetchedAt: new Date().toISOString(),
       debug: showDebug ? { candidatosDeData: candidatosDeData(html) } : undefined,

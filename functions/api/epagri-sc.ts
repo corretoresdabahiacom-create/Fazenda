@@ -220,10 +220,28 @@ export const onRequestGet: PagesFunction = async (context) => {
     // recentes). Se ele não couber, a resposta agora diz isso em JSON,
     // com o tamanho real, e o estado aparece honestamente como sem fonte
     // automática em vez de quebrado.
+    // MEDIDO NA PRODUÇÃO (22/09/2026): o arquivo tem 5.131.089 bytes
+    // (4,89 MB) e, mesmo abaixo do teto de memória do leitor, DERRUBA o
+    // Worker — /api/epagri-sc respondia HTTP 503 "error code: 1102". O
+    // gargalo não é o arquivo compactado: é descompactar sharedStrings e
+    // as abas de seis anos de preços diários e varrer esse XML dentro do
+    // orçamento de CPU do Workers (10 ms por requisição no plano
+    // gratuito).
+    //
+    // Enquanto não houver outra abordagem (processar fora da requisição
+    // e servir o resultado pronto), o limite prático fica ABAIXO do
+    // tamanho real do arquivo, de propósito: é melhor devolver um erro
+    // nosso, explicando, do que deixar a plataforma matar o processo com
+    // um código opaco que o /api/sources não consegue nem reportar.
+    //
+    // Se a conta migrar para o plano pago do Workers (30 s de CPU em vez
+    // de 10 ms), basta subir esta constante e medir de novo.
+    const MAX_PLANILHA_NO_WORKER = Math.min(MAX_ARQUIVO, 3 * 1024 * 1024);
+
     const tamanhoAnunciado = Number(res.headers.get('content-length') || 0);
-    if (tamanhoAnunciado > MAX_ARQUIVO) {
+    if (tamanhoAnunciado > MAX_PLANILHA_NO_WORKER) {
       return new Response(JSON.stringify({
-        error: `A planilha da Epagri/Cepa tem ${(tamanhoAnunciado / 1048576).toFixed(1)} MB e não cabe no limite de processamento do Cloudflare Workers (${(MAX_ARQUIVO / 1048576).toFixed(0)} MB compactado, com 128 MB de memória por isolate).`,
+        error: `A planilha da Epagri/Cepa tem ${(tamanhoAnunciado / 1048576).toFixed(1)} MB e não pode ser processada dentro do orçamento do Cloudflare Workers (limite prático de ${(MAX_PLANILHA_NO_WORKER / 1048576).toFixed(0)} MB, medido contra a produção).`,
         detalhe: 'A fonte publica apenas o histórico diário completo de 2020 em diante, sem arquivo só com os dias recentes. Enquanto isso, Santa Catarina depende de cotação cadastrada manualmente pelo administrador.',
         tamanhoBytes: tamanhoAnunciado,
         sourceUrl: XLSX_URL,
