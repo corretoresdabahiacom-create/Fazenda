@@ -62,6 +62,9 @@ const SERIAL_MIN = 30000;  // ~1982
 const SERIAL_MAX = 60000;  // ~2064
 export function dataDaPlanilha(valor: unknown): string {
   const t = String(valor ?? '').trim();
+  // "2026 / 9 / 22", "2026/09/22" → ISO.
+  const amd = t.match(/^(\d{4})\s*[\/-]\s*(\d{1,2})\s*[\/-]\s*(\d{1,2})$/);
+  if (amd) return `${amd[1]}-${amd[2].padStart(2, '0')}-${amd[3].padStart(2, '0')}`;
   if (/^\d{4}-\d{2}-\d{2}/.test(t) || /\d{1,2}\/\d{1,2}\/\d{2,4}/.test(t)) return t;
   const n = Number(t);
   if (Number.isFinite(n) && n >= SERIAL_MIN && n <= SERIAL_MAX) {
@@ -80,10 +83,18 @@ export function instanteDaData(texto: string): number {
   return isFinite(t) ? t : -Infinity;
 }
 
-const COLUNA_DATA = [/^data/i, /^dia$/i, /per[ií]odo/i, /compet[êe]ncia/i];
+// Planilha real (22/09/2026): "Ano / Mês / Dia | Mês Preço | dia |
+// Produto | nom_praca | Val. Minimo | Val. Mais Comum | Val. Maximo".
+// A data completa é "Ano / Mês / Dia"; "dia" é só o número do dia e
+// "Mês Preço" é o mês — por isso os padrões específicos vêm primeiro.
+// Antes, "dia" virava a data e "Mês Preço" virava o preço, e nenhuma
+// linha era aproveitada (o job diário falhava).
+const COLUNA_DATA = [/ano\s*\/\s*m[êe]s\s*\/\s*dia/i, /^data/i, /^dia$/i, /per[ií]odo/i, /compet[êe]ncia/i];
 const COLUNA_PRODUTO = [/produto/i, /^item$/i, /esp[ée]cie/i, /descri[çc][ãa]o/i];
 const COLUNA_PRACA = [/pra[çc]a|munic[ií]pio|regi[ãa]o|local/i];
-const COLUNA_PRECO = [/pre[çc]o/i, /valor/i, /m[ée]dia/i, /^r\$/i];
+// "Val. Mais Comum" é o preço de referência que a Epagri divulga (o mais
+// praticado na praça); mínimo e máximo são a faixa.
+const COLUNA_PRECO = [/mais\s*comum/i, /pre[çc]o/i, /valor/i, /m[ée]dia/i, /^r\$/i];
 const LINHAS_PARA_PROCURAR_CABECALHO = 15;
 
 export function acharLinhaDeCabecalho(linhas: string[][]): number {
@@ -118,9 +129,15 @@ export function lerAbaComo(linhas: string[][], iCabecalho: number, debug: string
   const rows: PrecoRow[] = [];
 
   if (colData !== -1 && colProduto !== -1 && colPreco !== -1) {
-    debug.push(`  formato "longo" (data=${colData}, produto=${colProduto}, praça=${colPraca}, preço=${colPreco})`);
+    debug.push(`  formato "longo" (data=${colData} "${headers[colData]}", produto=${colProduto}, praça=${colPraca}, preço=${colPreco} "${headers[colPreco]}")`);
+    // Mostra a primeira linha crua no log: se o formato mudar de novo, o
+    // erro já diz como as células vieram.
+    if (corpo[0]) debug.push(`  primeira linha de dados: ${corpo[0].slice(0, 8).join(' | ')}`);
     for (const row of corpo) {
       const preco = numeroDaPlanilha(row[colPreco]);
+      // Linha sem data legível não entra: sem data, não dá para saber se
+      // o preço é de hoje ou de 2020.
+      if (!isFinite(instanteDaData(dataDaPlanilha(row[colData])))) continue;
       if (row[colProduto] && preco > 0) {
         rows.push({
           data: dataDaPlanilha(row[colData]),

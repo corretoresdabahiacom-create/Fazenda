@@ -12,7 +12,7 @@
 // antes do cabeçalho.
 
 import { describe, it, expect } from 'vitest';
-import { acharLinhaDeCabecalho, lerAbaComo, maisRecente } from './_epagriPlanilha';
+import { acharLinhaDeCabecalho, lerAbaComo, maisRecente, dataDaPlanilha } from './_epagriPlanilha';
 import { lerXlsx, MAX_ARQUIVO, MAX_DESCOMPACTADO, LIMITE_MEMORIA_ISOLATE } from './_xlsxLite';
 
 describe('Epagri/Cepa: cabeçalho não está necessariamente na primeira linha', () => {
@@ -147,5 +147,32 @@ describe('maisRecente: preço de hoje, não o primeiro do arquivo', () => {
 
   it('lista vazia devolve null em vez de inventar linha', () => {
     expect(maisRecente([])).toBeNull();
+  });
+});
+
+describe('Layout real da planilha da Epagri (22/09/2026)', () => {
+  const cab = ['Ano / Mês / Dia', 'Mês Preço', 'dia', 'Produto', 'nom_praca', 'Val. Minimo', 'Val. Mais Comum', 'Val. Maximo'];
+  it('usa "Ano / Mês / Dia" como data e "Val. Mais Comum" como preço', () => {
+    const linhas = [
+      ['Preços diários', '', '', '', '', '', '', ''],
+      ['', '', '', '', '', '', '', ''],
+      cab,
+      ['46287', 'set/26', '22', 'Boi gordo', 'Chapecó', '320.00', '330.50', '340.00'],
+      ['2026-09-21', 'set/26', '21', 'Vaca gorda', 'Lages', '290', '300', '310'],
+    ];
+    const i = acharLinhaDeCabecalho(linhas);
+    expect(i).toBe(2);
+    const rows = lerAbaComo(linhas, i, [], 'x');
+    expect(rows).toEqual([
+      { data: '2026-09-22', produto: 'Boi gordo', praca: 'Chapecó', preco: 330.5 },
+      { data: '2026-09-21', produto: 'Vaca gorda', praca: 'Lages', preco: 300 },
+    ]);
+  });
+  it('linha sem data legível não vira preço', () => {
+    const rows = lerAbaComo([cab, ['', 'set/26', '22', 'Boi gordo', 'X', '1', '330', '2']], 0, [], 'x');
+    expect(rows).toHaveLength(0);
+  });
+  it('aceita "2026 / 9 / 22"', () => {
+    expect(dataDaPlanilha('2026 / 9 / 22')).toBe('2026-09-22');
   });
 });

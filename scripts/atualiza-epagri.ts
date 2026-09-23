@@ -74,7 +74,11 @@ async function main(): Promise<void> {
 
   for (const { chave, padrao } of PRODUTOS) {
     const encontrado = maisRecente(rows.filter(r => padrao.test(r.produto)));
-    saida[chave] = encontrado;
+    // A planilha não tem coluna de unidade. Só grava a unidade quando o
+    // próprio nome do produto a informa; senão fica null e a tela diz isso.
+    saida[chave] = encontrado
+      ? { ...encontrado, unidade: /arroba|@/i.test(encontrado.produto) ? '@' : /\bkg\b|quilo/i.test(encontrado.produto) ? 'kg' : null }
+      : null;
     console.log(`${chave}: ${encontrado ? `${encontrado.preco} em ${encontrado.data} (${encontrado.praca ?? 'sem praça'})` : 'não encontrado'}`);
   }
 

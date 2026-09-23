@@ -268,6 +268,15 @@ function BandeiraPais({ codigo }: { codigo: string }) {
   return <span className={`fi fi-${codigo}`} style={{ width: '1.1em', height: '1.1em', borderRadius: '3px', display: 'inline-block', verticalAlign: 'middle', marginRight: 4 }} />;
 }
 
+// Unidade do preço da Epagri. A planilha não tem coluna de unidade: vale
+// a que vier no nome do produto; sem ela, só "@" quando o valor está na
+// faixa de preço por arroba de bovino (R$ 150 a 600 — por kg seria ~R$ 10
+// a 30). Fora disso, não afirma unidade nenhuma.
+function unidadeEpagri(row: { preco: number; unidade?: string | null }): string | null {
+  if (row.unidade) return row.unidade;
+  return row.preco >= 150 && row.preco <= 600 ? '@' : null;
+}
+
 function CambioCard({ label, entry, flag, paisCodigo, decimals = 4 }: { label: string; entry: CambioEntry | null; flag: string; paisCodigo?: string; decimals?: number }) {
   if (!entry) {
     return (
@@ -420,7 +429,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
   const [boiMundoData, setBoiMundoData] = useState<{ paises: { pais: string; atual: string; haUmAno: string }[]; unidade: string; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [ieaData, setIeaData] = useState<{ recebidosPelosProdutores: { produto: string; unidade: string; preco: string }[]; mercadoInternoInternacional: { produto: string; mercado: string; unidade: string; preco: string }[]; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [incaperData, setIncaperData] = useState<{ precos: { produto: string; minimo: string; medio: string; maximo: string }[]; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
-  const [epagriData, setEpagriData] = useState<{ boiGordo: { data: string; preco: number; praca?: string } | null; vacaGorda: { data: string; preco: number; praca?: string } | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
+  const [epagriData, setEpagriData] = useState<{ boiGordo: { data: string; preco: number; praca?: string; unidade?: string | null } | null; vacaGorda: { data: string; preco: number; praca?: string; unidade?: string | null } | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
   // `dataReferencia`: data do levantamento publicada pela AIBA (item 7
   // da auditoria — antes NENHUMA linha vinha com data, e a tela mostrava
   // só " · -0,68%" com o separador solto onde deveria estar a data).
@@ -1137,7 +1146,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
           }
           if (estadoEfetivo === 'Santa Catarina' && epagriData) {
             const row = produto === 'boi_gordo' ? epagriData.boiGordo : produto === 'vaca' ? epagriData.vacaGorda : null;
-            if (row) return { fonte: 'Epagri/Cepa', preco: row.preco.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), unidade: '@', sourceUrl: epagriData.sourceUrl, fetchedAt: epagriData.fetchedAt, dataCotacao: row.data || null, oficial: true };
+            if (row && unidadeEpagri(row)) return { fonte: 'Epagri/Cepa', preco: row.preco.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), unidade: unidadeEpagri(row)!, sourceUrl: epagriData.sourceUrl, fetchedAt: epagriData.fetchedAt, dataCotacao: row.data || null, oficial: true };
           }
           if (estadoEfetivo === 'Bahia' && produto !== 'boi_gordo' && aibaData) {
             const keyword = AIBA_KEYWORDS[produto];
@@ -1418,9 +1427,9 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                     <div className="flex items-center justify-between">
                       <div>
                         <p className="text-[10px] font-bold text-blue-800 dark:text-blue-200">🏛️ Epagri/Cepa (Oficial — só Santa Catarina)</p>
-                        <p className="text-[9px] text-blue-700 dark:text-blue-300">{row.praca ? `${row.praca} — ` : ''}{row.data}</p>
+                        <p className="text-[9px] text-blue-700 dark:text-blue-300">{row.praca ? `${row.praca} — ` : ''}{/^\d{4}-\d{2}-\d{2}$/.test(row.data) ? formatarDataBR(row.data) : row.data} · valor mais comum</p>
                       </div>
-                      <p className="text-sm font-bold text-blue-800 dark:text-blue-200">{formatarPreco(row.preco)} <span className="text-[10px] font-normal">/@</span></p>
+                      <p className="text-sm font-bold text-blue-800 dark:text-blue-200">{formatarPreco(row.preco)} <span className="text-[10px] font-normal">{unidadeEpagri(row) ? `/${unidadeEpagri(row)}` : '(unidade não informada na planilha)'}</span></p>
                     </div>
                     {epagriData.sourceUrl && <VerFonte fonte="Epagri/Cepa (Governo de Santa Catarina)" dataCotacao={row.data || null} dataHora={epagriData.fetchedAt ? new Date(epagriData.fetchedAt).toLocaleString('pt-BR') : undefined} url={epagriData.sourceUrl} />}
                   </div>
