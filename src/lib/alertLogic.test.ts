@@ -177,7 +177,9 @@ describe('Item 5: alerta de cotação desatualizada olha a data da FONTE', () =>
 
   it('BUG ORIGINAL: o alerta usava fetchedAt, que é sempre "agora" — nunca disparava', () => {
     // A cotação é de 5 dias atrás, mas o app buscou agora mesmo.
-    expect(isStale(AGORA)).toBe(false);                       // era isso que o alerta checava
+    // isStale compara com o relógio real: usa a hora atual de verdade
+    // (com AGORA fixo, o teste quebrava 48 h depois de escrito).
+    expect(isStale(new Date().toISOString())).toBe(false);                       // era isso que o alerta checava
     expect(isCotacaoDefasada('2026-09-16', 3, AGORA)).toBe(true); // e isto é o que importa
   });
 

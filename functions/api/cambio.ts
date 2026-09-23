@@ -35,10 +35,40 @@ interface CambioEntry {
   /** Data/hora que a PRÓPRIA fonte informou para a taxa. Ausente quando a
    *  fonte não informa — aí atualizadoEm é só a hora da nossa busca. */
   dataDaFonte?: string | null;
+  /** Data do valor anterior usado na variação (mesma fonte). Ausente
+   *  quando a fonte não permite comparar — a tela diz isso em vez de
+   *  mostrar "0%" como se o preço estivesse parado. */
+  variacaoDesde?: string | null;
   fonte: string;
 }
 
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+
+// Variação em relação ao dia útil anterior, na MESMA fonte (Frankfurter).
+// Pede a taxa de datas anteriores até achar uma publicada antes da atual
+// (fim de semana e feriado não têm taxa nova).
+async function variacaoFrankfurter(moeda: string, dataAtual: string, taxaAtual: number, debug: string[]): Promise<{ pct: number; desde: string } | null> {
+  for (let voltar = 1; voltar <= 6; voltar++) {
+    const d = new Date(Date.parse(dataAtual + 'T00:00:00Z') - voltar * 86400000).toISOString().slice(0, 10);
+    try {
+      const res = await fetch(`https://api.frankfurter.dev/v2/rate/${moeda.toLowerCase()}/brl?date=${d}`, {
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+      });
+      if (!res.ok) { debug.push(`Frankfurter ${moeda} ${d}: HTTP ${res.status}`); continue; }
+      const data = (await res.json()) as any;
+      const anterior = Number(data?.rate);
+      const dataAnterior = String(data?.date || d).slice(0, 10);
+      if (!(anterior > 0) || dataAnterior >= dataAtual) continue;
+      const pct = ((taxaAtual - anterior) / anterior) * 100;
+      // Mais de 20% num dia, num par de moedas, é erro de leitura.
+      if (!isFinite(pct) || Math.abs(pct) > 20) return null;
+      return { pct: Number(pct.toFixed(2)), desde: dataAnterior };
+    } catch (e: any) {
+      debug.push(`Frankfurter ${moeda} ${d}: ${e?.message || String(e)}`);
+    }
+  }
+  return null;
+}
 
 function toMMDDYYYY(d: Date): string {
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}-${d.getFullYear()}`;
@@ -58,11 +88,13 @@ async function fetchMoeda(moeda: 'USD' | 'EUR' | 'JPY' | 'CNY', debug: string[])
       const data = (await res.json()) as any;
       const rate = data?.rate;
       if (rate > 0) {
-        // Sem variação %: a do Yahoo é intradiária e de outra fonte; ao
-        // lado da taxa de referência da Frankfurter (outro horário e
-        // outra metodologia), o número misturava duas coisas.
-        const variacaoPct = 0;
+        // Variação contra a taxa do dia útil anterior DA PRÓPRIA
+        // Frankfurter (antes vinha do Yahoo, outra fonte e outro horário;
+        // depois ficou zerada e a seta sumiu).
+        const variacao = data.date ? await variacaoFrankfurter(moeda, String(data.date).slice(0, 10), rate, debug) : null;
+        const variacaoPct = variacao?.pct ?? 0;
         return {
+          variacaoDesde: variacao?.desde ?? null,
           // A Frankfurter devolve UMA taxa de referência (média de
           // bancos centrais), não um par compra/venda.
           compra: null,
@@ -116,9 +148,30 @@ async function fetchMoeda(moeda: 'USD' | 'EUR' | 'JPY' | 'CNY', debug: string[])
       const venda = Number(fechamento.cotacaoVenda);
       if (!compra || !venda) continue;
 
+      // Variação contra o fechamento PTAX do dia útil anterior (mesma fonte).
+      let variacaoPct = 0;
+      let variacaoDesde: string | null = null;
+      for (let j = i + 1; j < i + 8; j++) {
+        const dAnt = new Date();
+        dAnt.setDate(dAnt.getDate() - j);
+        try {
+          const r2 = await fetch(buildUrl(toMMDDYYYY(dAnt)), { headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' } });
+          if (!r2.ok) continue;
+          const v2 = ((await r2.json()) as { value?: any[] }).value || [];
+          const ant = Number(v2[v2.length - 1]?.cotacaoVenda);
+          if (!(ant > 0)) continue;
+          const pct = ((venda - ant) / ant) * 100;
+          if (isFinite(pct) && Math.abs(pct) <= 20) {
+            variacaoPct = Number(pct.toFixed(2));
+            variacaoDesde = String(v2[v2.length - 1]?.dataHoraCotacao || '').slice(0, 10) || null;
+          }
+          break;
+        } catch { /* tenta o dia anterior */ }
+      }
+
       // PTAX publica compra e venda de verdade — aqui os dois valores
       // são da fonte, não calculados por nós.
-      return { compra, venda, variacaoPct: 0, atualizadoEm: fechamento.dataHoraCotacao, dataDaFonte: fechamento.dataHoraCotacao || null, fonte: 'Banco Central do Brasil (PTAX)' };
+      return { compra, venda, variacaoPct, variacaoDesde, atualizadoEm: fechamento.dataHoraCotacao, dataDaFonte: fechamento.dataHoraCotacao || null, fonte: 'Banco Central do Brasil (PTAX)' };
     } catch (e: any) {
       debug.push(`BCB ${moeda} ${dateStr}: ${e?.message || String(e)}`);
       continue;
@@ -365,10 +418,17 @@ async function fetchGold(usdBrl: CambioEntry | null, ouroFuturoBrl: number | nul
       if (closeUsdPerOz > 0) {
         const usdPerGram = closeUsdPerOz / GRAMS_PER_TROY_OUNCE;
         const brlPerGram = usdPerGram * usdBrl.venda;
+        // Variação do ouro em dólar contra o fechamento anterior do mesmo
+        // arquivo da Stooq.
+        const colsAnt = lines[lines.length - 2]?.split(',') || [];
+        const anteriorOz = Number(colsAnt[4]);
+        const pctOuro = anteriorOz > 0 ? ((closeUsdPerOz - anteriorOz) / anteriorOz) * 100 : NaN;
+        const temVar = isFinite(pctOuro) && Math.abs(pctOuro) <= 20;
         return {
           compra: null,
           venda: Number(brlPerGram.toFixed(2)),
-          variacaoPct: 0,
+          variacaoPct: temVar ? Number(pctOuro.toFixed(2)) : 0,
+          variacaoDesde: temVar ? (colsAnt[0] || null) : null,
           atualizadoEm: new Date().toISOString(),
           fonte: 'Stooq (XAU/USD) convertido pelo dólar do dia',
         };

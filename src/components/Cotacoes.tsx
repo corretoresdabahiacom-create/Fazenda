@@ -168,7 +168,7 @@ function checkSimplePriceAnomaly(produto: string, priceStr: string | undefined):
 // `compra` agora é null quando a fonte não publica preço de compra —
 // antes o backend inventava um (venda x 0,98 no ouro, x 0,998 nas
 // moedas) e a tela exibia isso como se fosse cotação real de compra.
-interface CambioEntry { compra: number | null; venda: number; variacaoPct: number; atualizadoEm: string; dataDaFonte?: string | null; fonte?: string }
+interface CambioEntry { compra: number | null; venda: number; variacaoPct: number; atualizadoEm: string; dataDaFonte?: string | null; variacaoDesde?: string | null; fonte?: string }
 
 interface CambioData {
   usd: CambioEntry | null; eur: CambioEntry | null; jpy: CambioEntry | null;
@@ -296,11 +296,16 @@ function CambioCard({ label, entry, flag, paisCodigo, decimals = 4 }: { label: s
     <div className="bg-theme-card rounded-2xl border border-theme p-3 min-w-0 overflow-hidden shadow-theme text-theme-primary">
       <div className="flex items-center justify-between mb-1.5 gap-1">
         <p className="text-[11px] font-bold text-theme-secondary truncate">{paisCodigo ? <BandeiraPais codigo={paisCodigo} /> : flag} {label}</p>
-        {entry.variacaoPct !== 0 && (
-          <span className={`text-[9px] font-bold flex items-center gap-0.5 shrink-0 ${isUp ? 'text-green-600' : 'text-red-500'}`}>
-            {isUp ? <TrendingUp size={10} /> : <TrendingDown size={10} />} {entry.variacaoPct}%
+        {entry.variacaoPct !== 0 ? (
+          <span
+            className={`text-[9px] font-bold flex items-center gap-0.5 shrink-0 ${isUp ? 'text-green-600' : 'text-red-500'}`}
+            title={entry.variacaoDesde ? `Comparado com ${formatarDataBR(entry.variacaoDesde)}, na mesma fonte` : 'Variação informada pela fonte'}
+          >
+            {isUp ? <TrendingUp size={10} /> : <TrendingDown size={10} />} {isUp ? '+' : ''}{entry.variacaoPct.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%
           </span>
-        )}
+        ) : entry.variacaoDesde ? (
+          <span className="text-[9px] font-bold text-theme-secondary shrink-0">estável</span>
+        ) : null}
       </div>
       {/* Só mostra o par Compra/Venda quando a FONTE publica os dois
           (PTAX, Binance, Mercado Bitcoin). Nos demais casos é um preço
@@ -324,6 +329,7 @@ function CambioCard({ label, entry, flag, paisCodigo, decimals = 4 }: { label: s
         </div>
       )}
       {entry.fonte && <p className="text-[9px] text-theme-secondary mt-1 truncate" title={entry.fonte}>{entry.fonte}</p>}
+      {entry.variacaoDesde && <p className="text-[9px] text-theme-secondary truncate">variação vs {formatarDataBR(entry.variacaoDesde)}</p>}
       {/* Data da taxa informada pela fonte (a PTAX de reserva pode ser de
           dias atrás). Antes nenhum card de moeda mostrava data. */}
       {entry.dataDaFonte && (
