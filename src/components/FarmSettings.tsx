@@ -118,7 +118,7 @@ function getWeatherData(city: string) {
 
 export default function FarmSettingsComp({ settings, setSettings, uid }: Props) {
   const { 
-    seedDatabase, 
+    removerDadosDemonstracao,
     importBackupData,
     isDemoMode, 
     userRole,
@@ -217,20 +217,29 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
     }
   };
 
-  const handleSeed = async () => {
-    if (!window.confirm("Deseja realmente atualizar os dados do app com registros de demonstração? Isso irá sobrepor ou complementar os dados atuais.")) {
-      return;
-    }
+  // Registros de demonstração gravados pelo antigo botão "Carregar Dados
+  // Iniciais" (IDs fixos, nunca usados por dado real).
+  const IDS_DEMO = new Set(['pasto_1', 'pasto_2', 'animal_1', 'animal_2', 'fn_1', 'fn_2', 'fix_1', 'fix_2', 'task_1', 'task_2']);
+  const registrosDemo = [
+    ...animals.filter(a => IDS_DEMO.has(a.id)).map(a => `Lote "${a.lotName}"`),
+    ...pastures.filter(p => IDS_DEMO.has(p.id)).map(p => `Pasto "${p.name}"`),
+    ...employees.filter(e => IDS_DEMO.has(e.id)).map(e => `Funcionário "${e.name}"`),
+    ...fixedExpenses.filter(f => IDS_DEMO.has(f.id)).map(f => `Despesa fixa "${f.description}"`),
+    ...tasks.filter(t => IDS_DEMO.has(t.id)).map(t => `Tarefa "${t.title}"`),
+  ];
+
+  const handleRemoverDemo = async () => {
+    if (!window.confirm(`Apagar estes registros de demonstração?\n\n${registrosDemo.join('\n')}\n\nEles foram criados pelo antigo botão "Carregar Dados Iniciais" e não são dados da sua fazenda.`)) return;
     setIsSeeding(true);
     try {
-      await seedDatabase();
-      setSaveSuccess(true);
-      setTimeout(() => {
-        setSaveSuccess(false);
-      }, 4000);
+      await removerDadosDemonstracao();
+      const pastosComLoteReal = pastures.filter(p => IDS_DEMO.has(p.id) && animals.some(a => a.currentPastureId === p.id && !IDS_DEMO.has(a.id)));
+      alert('Registros de demonstração apagados.' +
+        (pastosComLoteReal.length ? ` Mantidos (têm lotes seus dentro): ${pastosComLoteReal.map(p => p.name).join(', ')} — mude os lotes de pasto e apague-os em Pastos.` : '') +
+        ' Confira também o nome e a cidade da fazenda acima — o botão antigo os trocava por "Agro Gestão / Uberaba - MG".');
     } catch (error) {
-      console.error("Failed to seed database", error);
-      alert("Erro ao atualizar os dados do app no servidor.");
+      console.error('Falha ao apagar dados de demonstração', error);
+      alert('Não foi possível apagar todos os registros de demonstração. Tente de novo.');
     } finally {
       setIsSeeding(false);
     }
@@ -372,19 +381,22 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
           {isSaving ? 'Salvando...' : 'Salvar Dados da Fazenda'}
         </button>
 
-        {!isDemoMode && userRole === 'admin' && (
+        {/* O botão "Carregar / Atualizar Dados Iniciais" foi removido: ele
+            gravava animais, funcionários e despesas de demonstração na
+            conta real. Só aparece a limpeza, para quem já o usou. */}
+        {!isDemoMode && registrosDemo.length > 0 && (
           <div className="pt-6 border-t border-theme space-y-3 bg-theme-card text-theme-primary">
-            <h4 className="text-xs font-bold text-theme-primary uppercase tracking-wider">Carga de Dados</h4>
+            <h4 className="text-xs font-bold text-theme-primary uppercase tracking-wider">Dados de demonstração na sua conta</h4>
             <p className="text-xs text-theme-secondary leading-relaxed">
-              Povoar o banco de dados com os registros de rebanhos, pastos, tarefas e funcionários iniciais de demonstração (ideal para novos usuários).
+              Há {registrosDemo.length} registro(s) de exemplo, criados pelo antigo botão "Carregar Dados Iniciais": {registrosDemo.join(', ')}. Eles não são dados da sua fazenda e entram nos relatórios.
             </p>
             <button
-              onClick={handleSeed}
+              onClick={handleRemoverDemo}
               disabled={isSeeding}
               className="btn-outline w-full py-3 border-dashed disabled:opacity-80 disabled:cursor-not-allowed"
             >
               <RefreshCcw size={16} className={`${isSeeding ? 'animate-spin' : ''}`} />
-              {isSeeding ? 'Povoando banco de dados...' : 'Carregar / Atualizar Dados Iniciais'}
+              {isSeeding ? 'Apagando...' : 'Apagar registros de demonstração'}
             </button>
           </div>
         )}

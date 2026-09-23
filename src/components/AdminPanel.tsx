@@ -277,7 +277,11 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
       if (!res.ok) {
         setSyncMessage(data.error || 'Falha ao sincronizar.');
       } else {
-        setSyncMessage(`${data.totalSynced} de ${data.totalSeen} conta(s) sincronizada(s) com sucesso.`);
+        const falhas: string[] = Array.isArray(data.falhas) ? data.falhas : [];
+        setSyncMessage(
+          `${data.totalSynced} de ${data.totalSeen} conta(s) sincronizada(s).` +
+          (falhas.length ? ` ${falhas.length} não foram mexidas por erro de leitura (tente de novo): ${falhas.slice(0, 5).join(' | ')}` : ''),
+        );
       }
     } catch {
       setSyncMessage('Falha de conexão ao sincronizar.');
@@ -370,12 +374,36 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
     }), { merge: true });
   }
 
+  // Antes só gravava deleted=true, que nada lia: a pessoa continuava
+  // entrando. Agora o servidor desativa o login, para a cobrança e marca
+  // a conta; reativar libera o login. Nenhum dado é apagado.
+  const [desativandoUid, setDesativandoUid] = useState<string | null>(null);
   async function toggleDeleted(u: UserDirectoryEntry) {
-    await setDoc(doc(db, 'userDirectory', u.userId), stripUndefined({
-      ...u,
-      deleted: !u.deleted,
-      deletedAt: !u.deleted ? new Date().toISOString() : undefined,
-    }), { merge: true });
+    const acao = u.deleted ? 'reativar' : 'desativar';
+    const aviso = acao === 'desativar'
+      ? `Desativar a conta de ${u.email || u.userId}?\n\n• a cobrança recorrente é cancelada no meio de pagamento;\n• a pessoa não consegue mais entrar no app;\n• os dados ficam guardados (dá para reativar depois).`
+      : `Reativar a conta de ${u.email || u.userId}? O login volta a funcionar. A assinatura continua "Cancelada" — use "Ativar" se for o caso.`;
+    if (!window.confirm(aviso)) return;
+    setDesativandoUid(u.userId);
+    try {
+      const res = await authFetch('/api/admin-desativar-conta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid: u.userId, acao }),
+      });
+      const corpo = await res.json().catch(() => ({} as any));
+      if (!res.ok) {
+        const feitas = Array.isArray(corpo.etapasConcluidas) && corpo.etapasConcluidas.length ? `\nJá feito: ${corpo.etapasConcluidas.join(', ')}.` : '';
+        alert(`${corpo.error || 'Não foi possível concluir.'}${feitas}\nPode tentar de novo — repetir é seguro.`);
+        return;
+      }
+      const outros = Array.isArray(corpo.deOutroDono) && corpo.deOutroDono.length ? `\n\nAtenção: assinatura(s) ligada(s) a outra conta não foram mexidas: ${corpo.deOutroDono.join(', ')}.` : '';
+      alert(`Pronto: ${(corpo.etapas || []).join('; ')}.${outros}`);
+    } catch {
+      alert('A conexão caiu antes da resposta. Confira o status da conta e, se preciso, tente de novo — repetir é seguro.');
+    } finally {
+      setDesativandoUid(null);
+    }
   }
 
   const statusColor: Record<string, string> = {
@@ -463,7 +491,7 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
                       <button title="Suspender" onClick={() => updateStatus(u.userId, SubscriptionStatus.SUSPENSA, 'Suspenso pelo admin')} className="p-1.5 rounded-lg bg-orange-50 text-orange-600 hover:bg-orange-100"><ShieldOff size={14} /></button>
                       <button title="Bloquear" onClick={() => updateStatus(u.userId, SubscriptionStatus.BLOQUEADA, 'Bloqueado pelo admin')} className="p-1.5 rounded-lg bg-red-50 text-red-700 hover:bg-red-100"><Ban size={14} /></button>
                       <button title="Cancelar (também no meio de pagamento)" disabled={cancelandoUid === u.userId} onClick={() => updateStatus(u.userId, SubscriptionStatus.CANCELADA)} className="p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 disabled:opacity-50"><X size={14} /></button>
-                      <button title={u.deleted ? 'Restaurar' : 'Excluir'} onClick={() => toggleDeleted(u)} className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100"><Trash2 size={14} /></button>
+                      <button title={u.deleted ? (u.desativadoPor ? 'Reativar conta' : 'Marcada pelo botão antigo "Excluir" (que não desativava nada). Toque para limpar a marca; depois, se quiser, desative de verdade.') : 'Desativar conta (para a cobrança e o login; não apaga dados)'} disabled={desativandoUid === u.userId} onClick={() => toggleDeleted(u)} className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 disabled:opacity-50"><Trash2 size={14} /></button>
                     </div>
                   </td>
                 </tr>

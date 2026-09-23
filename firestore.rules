@@ -681,9 +681,13 @@ service cloud.firestore {
     match /userDirectory/{uid} {
       allow get: if isSignedIn() && (request.auth.uid == uid || isBootstrapAdminEmail());
       allow list: if isBootstrapAdminEmail();
-      allow create: if isSignedIn() && request.auth.uid == uid && emailDoDiretorioValido();
+      // A marca de conta desativada (deleted/deletedAt/desativadoPor) é
+      // só do admin/servidor: antes o próprio usuário podia apagá-la.
+      allow create: if isSignedIn() && request.auth.uid == uid && emailDoDiretorioValido()
+        && !request.resource.data.keys().hasAny(['deleted', 'deletedAt', 'desativadoPor']);
       allow update: if isBootstrapAdminEmail()
-        || (isSignedIn() && request.auth.uid == uid && emailDoDiretorioValido());
+        || (isSignedIn() && request.auth.uid == uid && emailDoDiretorioValido()
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deleted', 'deletedAt', 'desativadoPor']));
       allow delete: if isBootstrapAdminEmail();
     }
 

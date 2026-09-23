@@ -70,6 +70,9 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
     }
 
     const newPasture: Pasture = {
+      // Mantém o que o formulário não mostra (análise de IA salva,
+      // propriedade...). Antes editar apagava a análise.
+      ...(editingPasture || {}),
       id: editingPasture?.id || Date.now().toString(),
       number: formData.number || '',
       name: formData.name || '',
@@ -166,6 +169,8 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
       };
       onAdd(updatedPasture);
     } else {
+      // Escanear pasto cria um pasto NOVO — nunca sobrescreve o que estava em edição.
+      setEditingPasture(null);
       setFormData({
         ...formData,
         grassTypes: [result.grassType],
@@ -603,7 +608,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
               <div className="pt-4 flex gap-3">
                 <button 
                   type="button" 
-                  onClick={() => setIsFormOpen(false)}
+                  onClick={() => { setIsFormOpen(false); setEditingPasture(null); }}
                   className="btn-outline flex-1"
                 >
                   Cancelar

@@ -5,60 +5,32 @@
 
 import { ObligationAlert } from './obligations';
 
+// Só a permissão do navegador. O registro de push de verdade (token FCM
+// salvo no servidor) é feito por lib/pushNotifications.ts. Antes este
+// arquivo INVENTAVA um "FCM Token" com Math.random e a tela o exibia com
+// o selo "ATIVADO", sem nada ter sido registrado.
 export interface NotificationState {
   permission: NotificationPermission;
-  fcmToken: string | null;
-  subscribed: boolean;
 }
 
 class NotificationServiceManager {
-  private state: NotificationState = {
-    permission: 'default',
-    fcmToken: null,
-    subscribed: false,
-  };
+  private state: NotificationState = { permission: 'default' };
 
   constructor() {
     if (typeof window !== 'undefined' && 'Notification' in window) {
       this.state.permission = Notification.permission;
-      const cachedToken = localStorage.getItem('fcm_token_cached');
-      const cachedSub = localStorage.getItem('fcm_subscribed_active') === 'true';
-      if (cachedToken) {
-        this.state.fcmToken = cachedToken;
-        this.state.subscribed = cachedSub;
-      }
+      // Limpa o token falso que versões antigas gravaram no aparelho.
+      try { localStorage.removeItem('fcm_token_cached'); localStorage.removeItem('fcm_subscribed_active'); } catch { /* sem armazenamento */ }
     }
+  }
+
+  atualizarPermissao(): NotificationState {
+    if (typeof window !== 'undefined' && 'Notification' in window) this.state.permission = Notification.permission;
+    return this.getState();
   }
 
   getState(): NotificationState {
     return { ...this.state };
-  }
-
-  async requestPermission(): Promise<NotificationState> {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      return this.state;
-    }
-
-    const permission = await Notification.requestPermission();
-    this.state.permission = permission;
-
-    if (permission === 'granted') {
-      // Generate a simulated registration token (matching standard FCM token specifications)
-      const mockToken = 'fcm_token_live_' + Math.random().toString(36).substring(2, 10).toUpperCase() + 
-                        '_node_' + Math.random().toString(36).substring(2, 10).toUpperCase();
-      
-      this.state.fcmToken = mockToken;
-      this.state.subscribed = true;
-      localStorage.setItem('fcm_token_cached', mockToken);
-      localStorage.setItem('fcm_subscribed_active', 'true');
-    } else {
-      this.state.fcmToken = null;
-      this.state.subscribed = false;
-      localStorage.removeItem('fcm_token_cached');
-      localStorage.setItem('fcm_subscribed_active', 'false');
-    }
-
-    return this.getState();
   }
 
   // Trigger a push notification on screen
@@ -68,19 +40,24 @@ class NotificationServiceManager {
       return;
     }
 
+    this.state.permission = Notification.permission;
     if (this.state.permission === 'granted') {
-      try {
-        const option = {
-          body: body,
-          icon: '/favicon.ico',
-          badge: '/favicon.ico',
-          tag: 'farm-alert-system',
-          requireInteraction: true // keeps it on screen until user clicks
-        };
-        new Notification(title, option);
-      } catch (err) {
-        console.error("Failed to construct system notification", err);
-      }
+      const option = {
+        body: body,
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+        tag: 'farm-alert-system',
+        requireInteraction: true // keeps it on screen until user clicks
+      };
+      // No Android, "new Notification()" dá erro: lá só funciona pelo
+      // service worker. Usa o service worker quando houver.
+      const viaSw = 'serviceWorker' in navigator
+        ? navigator.serviceWorker.getRegistration().then(reg => (reg ? reg.showNotification(title, option).then(() => true) : false))
+        : Promise.resolve(false);
+      viaSw.catch(() => false).then(ok => {
+        if (ok) return;
+        try { new Notification(title, option); } catch (err) { console.error('Failed to construct system notification', err); }
+      });
     } else {
       console.log(`Notification log (permission ${this.state.permission}): [${title}] ${body}`);
     }

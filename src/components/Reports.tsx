@@ -9,7 +9,7 @@ import {
   Hash, Users, Briefcase, TrendingUp, Coins, ShoppingCart, Landmark, ArrowRightLeft, 
   Warehouse, PieChart, ShieldAlert, BadgeInfo, HelpCircle, FileCheck
 } from 'lucide-react';
-import { EmployeePayment, Expense, Animal, TransactionHistory, Employee, Pasture, AnimalType } from '../types';
+import { EmployeePayment, Expense, Animal, TransactionHistory, Employee, Pasture, AnimalType, FixedExpense } from '../types';
 import { EXPENSE_TYPES, EMPLOYEE_ROLES, ANIMAL_CATEGORIES, ANIMAL_TYPES, PASTURE_TYPES } from '../constants';
 import { format, differenceInDays, parseISO, startOfMonth, endOfMonth, isWithinInterval } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -60,31 +60,60 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     return { start, end };
   }, [reportType, selectedMonth, selectedDate, startDate, endDate]);
 
+  // Custos fixos PAGOS (marcados na Central de Obrigações). Usa o valor
+  // guardado no pagamento; para marcas antigas, sem valor guardado, usa o
+  // custo fixo cadastrado (se ainda existir).
+  const fixosPagos = useMemo(() => {
+    const lista: { chave: string; descricao: string; valor: number; data: Date; mes: string }[] = [];
+    const guardados = settings?.pagamentosFixos || {};
+    const porId = new Map<string, FixedExpense>((fixedExpenses || []).map(f => [f.id, f] as [string, FixedExpense]));
+    for (const chave of settings?.concludedObligations || []) {
+      const m = /^(.+)-(\d{4})-(\d{2})$/.exec(chave);
+      if (!m) continue;
+      const f = porId.get(m[1]);
+      const info = guardados[chave] || (f ? { valor: f.value || 0, dia: Number(f.dueDate) || 1, descricao: f.description } : null);
+      if (!info) continue; // não é custo fixo (ex.: aluguel) ou foi excluído antes de guardarmos o valor
+      const ano = Number(m[2]), mes = Number(m[3]) - 1;
+      const ultimo = new Date(ano, mes + 1, 0).getDate();
+      lista.push({ chave, descricao: info.descricao, valor: info.valor, data: new Date(ano, mes, Math.min(info.dia || 1, ultimo)), mes: `${m[2]}-${m[3]}` });
+    }
+    return lista;
+  }, [settings, fixedExpenses]);
+
   // General Financial results computing
   const reportData = useMemo(() => {
     const { start, end } = dateInterval;
 
+    // parseISO lê "AAAA-MM-DD" no fuso local. new Date() lia em UTC e
+    // jogava o lançamento do dia 1º para o mês anterior.
     const filteredExpenses = expenses.filter(e => {
-      const d = new Date(e.date);
-      return d >= start && d <= end;
+      const d = e.date ? parseISO(e.date) : null;
+      return !!d && d >= start && d <= end;
     });
 
     const filteredPayments = payments.filter(p => {
-      const d = new Date(p.date);
-      return d >= start && d <= end;
+      const d = p.date ? parseISO(p.date) : null;
+      return !!d && d >= start && d <= end;
     });
 
     const totalExp = filteredExpenses.reduce((acc, e) => acc + e.value, 0);
     const totalPay = filteredPayments.reduce((acc, p) => acc + p.totalValue, 0);
 
+    // Custos fixos pagos cujo vencimento cai no período. Antes os custos
+    // fixos não entravam no lucro.
+    const filteredFixos = fixosPagos.filter(x => x.data >= start && x.data <= end);
+    const totalFixosPagos = filteredFixos.reduce((acc, x) => acc + x.valor, 0);
+
     return {
       expenses: filteredExpenses,
       payments: filteredPayments,
-      total: totalExp + totalPay,
-      countExp: filteredExpenses.length,
+      fixos: filteredFixos,
+      fixosPagos: totalFixosPagos,
+      total: totalExp + totalPay + totalFixosPagos,
+      countExp: filteredExpenses.length + filteredFixos.length,
       countPay: filteredPayments.length
     };
-  }, [dateInterval, expenses, payments]);
+  }, [dateInterval, expenses, payments, fixosPagos]);
 
   // Active cattle list inside filters
   const activeAndSoldAnimals = useMemo(() => {
@@ -187,17 +216,14 @@ export default function Reports({ payments, expenses, animals, transactions, pas
         ownPurchaseInvested += (a.purchasePrice || 0) * (a.quantity || 0);
       }
 
-      // ACCRUED ACTIVE RENT CALCULATION
-      if (a.type === AnimalType.RENT && !a.isSold) {
-        const days = Math.max(1, differenceInDays(new Date(), new Date(a.entryDate)));
-        const months = days / 30;
-        const accrued = (a.rentValue || 0) * a.quantity * months;
-        rentRevenue += accrued;
-        rentNetProfits += accrued; // no sales cost for active animal groups
-      }
+      // O aluguel "acumulado" de lotes ainda ativos era somado como receita
+      // realizada. É uma estimativa (ninguém recebeu ainda) — saiu do lucro.
 
-      // 2. Closed sales calculations
-      if (a.isSold && a.saleDetails) {
+      // 2. Vendas fechadas DENTRO do período do relatório. Antes somava as
+      // vendas de todas as épocas contra os custos só do período.
+      const dataVenda = a.saleDetails?.saleDate ? parseISO(a.saleDetails.saleDate) : null;
+      const vendaNoPeriodo = !!dataVenda && dataVenda >= dateInterval.start && dataVenda <= dateInterval.end;
+      if (a.isSold && a.saleDetails && vendaNoPeriodo) {
         soldHeadCounts += a.quantity || 0;
         totalFreight += a.saleDetails.shippingCost || 0;
         totalFunrural += a.saleDetails.funruralCost || 0;
@@ -224,7 +250,8 @@ export default function Reports({ payments, expenses, animals, transactions, pas
       }
     });
 
-    const ownSoldGrossProfit = Math.max(0, ownSoldGrossRevenue - ownSoldPurchaseCost);
+    // Sem Math.max(0, …): prejuízo aparece como prejuízo.
+    const ownSoldGrossProfit = ownSoldGrossRevenue - ownSoldPurchaseCost;
     const totalSalesOverheads = totalFreight + totalFunrural + totalTaxes + totalOtherExpenses;
 
     // "lucro bruto total referente ao ciclo"
@@ -270,7 +297,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
       lucroLiquidoTotal,
       farmGeneralCosts
     };
-  }, [animals, reportData]);
+  }, [animals, reportData, dateInterval]);
 
   // Inventory/Store stock report computing
   const stockInventoryReport = useMemo(() => {
@@ -419,7 +446,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
 
     doc.setFont("helvetica", "bold");
     doc.setTextColor(40, 40, 40);
-    doc.text("Custos Gerais Fechados do Intervalo (Contas + Salários):", 15, y);
+    doc.text("Custos do Intervalo (Contas + Salários + Custos fixos pagos):", 15, y);
     doc.setTextColor(180, 40, 40);
     doc.text(`R$ ${reportData.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, 145, y);
     
@@ -530,7 +557,10 @@ export default function Reports({ payments, expenses, animals, transactions, pas
   // Month-over-month expenses comparison (fixed vs variable)
   const monthlyComparisonData = useMemo(() => {
     const data: Record<string, { monthLabel: string; monthKey: string; variable: number; fixed: number }> = {};
-    const totalFixed = fixedExpenses?.reduce((sum, f) => sum + (f.value || 0), 0) || 0;
+    // Custo fixo de cada mês = o que foi marcado como pago naquele mês.
+    // Antes repetia o total fixo de HOJE nos 6 meses anteriores.
+    const fixoPagoNoMes = (monthKey: string) =>
+      fixosPagos.filter(x => x.mes === monthKey).reduce((sum, x) => sum + x.valor, 0);
     const today = new Date();
     
     // Generate the last 6 months dynamically to ensure the chart is populated
@@ -542,7 +572,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
         monthLabel: monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1),
         monthKey,
         variable: 0,
-        fixed: totalFixed
+        fixed: fixoPagoNoMes(monthKey)
       };
     }
     
@@ -550,7 +580,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     expenses?.forEach(e => {
       if (!e.date) return;
       try {
-        const d = new Date(e.date);
+        const d = parseISO(e.date);
         const monthKey = format(d, 'yyyy-MM');
         if (data[monthKey]) {
           data[monthKey].variable += e.value || 0;
@@ -563,7 +593,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
               monthLabel: monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1),
               monthKey,
               variable: e.value || 0,
-              fixed: totalFixed
+              fixed: fixoPagoNoMes(monthKey)
             };
           }
         }
@@ -575,7 +605,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     return Object.keys(data)
       .sort((a, b) => a.localeCompare(b))
       .map(key => data[key]);
-  }, [expenses, fixedExpenses]);
+  }, [expenses, fixosPagos]);
 
   return (
     <div className="space-y-8 legacy-light">
@@ -730,26 +760,27 @@ export default function Reports({ payments, expenses, animals, transactions, pas
 
                 <div className="space-y-3.5">
                   <h4 className="text-xs font-black uppercase text-theme-primary pb-1.5 border-b">Detalhamento dos Custos no Período</h4>
-                  {[...reportData.expenses, ...reportData.payments]
-                    .sort((a,b) => ('value' in b ? b.value : b.totalValue) - ('value' in a ? a.value : a.totalValue))
+                  {[
+                    ...reportData.expenses.map(e => ({ title: e.description, tag: String(e.type), value: e.value, data: e.date ? parseISO(e.date) : null })),
+                    ...reportData.payments.map(p => ({ title: `Salário p/ ${p.employeeName}`, tag: String(p.paymentType), value: p.totalValue, data: p.date ? parseISO(p.date) : null })),
+                    ...reportData.fixos.map(x => ({ title: x.descricao, tag: 'Custo fixo pago', value: x.valor, data: x.data })),
+                  ]
+                    .sort((a, b) => b.value - a.value)
                     .map((item, idx) => {
-                      const isExpense = 'value' in item;
-                      const value = isExpense ? item.value : item.totalValue;
-                      const title = isExpense ? item.description : `Salário p/ ${item.employeeName}`;
-                      const tag = isExpense ? item.type : item.paymentType;
+                      const { value, title, tag } = item;
                       
                       return (
                         <div key={idx} className="flex justify-between items-center text-xs py-2 px-1 border-b border-neutral-50 hover:bg-neutral-50 transition-colors">
                           <div>
                             <span className="font-extrabold text-theme-primary block">{title}</span>
-                            <span className="text-[9px] text-theme-secondary uppercase font-bold">{tag} • {format(new Date(item.date), 'dd/MM/yyyy')}</span>
+                            <span className="text-[9px] text-theme-secondary uppercase font-bold">{tag}{item.data ? ` • ${format(item.data, 'dd/MM/yyyy')}` : ''}</span>
                           </div>
                           <span className="font-black text-red-600 dark:text-red-400">- R$ {value.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
                         </div>
                       );
                     })}
                   
-                  {[...reportData.expenses, ...reportData.payments].length === 0 && (
+                  {reportData.expenses.length + reportData.payments.length + reportData.fixos.length === 0 && (
                     <div className="text-center py-10 text-xs italic text-theme-secondary bg-theme-card border rounded-2xl">
                       Nenhuma saída documentada no período filtrado.
                     </div>
@@ -838,7 +869,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                       </span>
                     </div>
                     <span className="text-[9px] text-theme-secondary block leading-none">
-                      (Vendas Próprias menos custos operacionais da fazenda: -R$ {tradingAnalysis.farmGeneralCosts.toLocaleString()})
+                      (Vendas próprias no período menos despesas, salários e custos fixos pagos no período: -R$ {tradingAnalysis.farmGeneralCosts.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                     </span>
                   </div>
 

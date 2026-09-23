@@ -104,6 +104,10 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
     }
 
     const newAnimal: Animal = {
+      // Parte do registro atual: campos que o formulário não mostra
+      // (histórico de pesagens, propriedade, etc.) não podem sumir ao
+      // editar. Antes o lote era remontado do zero e perdia o histórico.
+      ...(editingAnimal || {}),
       id: editingAnimal?.id || Date.now().toString(),
       type: formData.type || AnimalType.OWN,
       category: formData.category || AnimalCategory.BULL,
@@ -216,18 +220,29 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
       }
     };
 
-    // Save update in database
-    await onAdd(updatedAnimal);
-
-    // Also register a sales transaction log in our history
-    await onAddTransaction({
-      id: Date.now().toString(),
-      animalId: sellingAnimal.id,
-      date: saleFormData.saleDate,
-      type: 'Sell',
-      quantity,
-      price: totalSaleValue
-    });
+    try {
+      await onAdd(updatedAnimal);
+    } catch (err) {
+      console.error('Falha ao registrar a venda:', err);
+      alert('Não foi possível registrar a venda. Nada foi alterado — confira a conexão e tente de novo.');
+      return;
+    }
+    try {
+      await onAddTransaction({
+        id: Date.now().toString(),
+        animalId: sellingAnimal.id,
+        date: saleFormData.saleDate,
+        type: 'Sell',
+        quantity,
+        price: totalSaleValue
+      });
+    } catch (err) {
+      // O lote JÁ foi marcado como vendido (com todos os valores da venda,
+      // que é o que os relatórios usam); só o lançamento extra no
+      // histórico de transações falhou.
+      console.error('Falha ao lançar a transação de venda:', err);
+      alert('A venda foi registrada no lote (ele está no Histórico), mas o lançamento no histórico de transações falhou. Os relatórios usam os dados da venda do próprio lote.');
+    }
 
     setIsSellModalOpen(false);
     setSellingAnimal(null);
@@ -257,6 +272,9 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
   };
 
   const handleAIResult = (result: any) => {
+    // A leitura por foto cria um lote NOVO — nunca reaproveita um lote
+    // que estava em edição.
+    setEditingAnimal(null);
     setFormData({
       ...formData,
       quantity: result.quantity,
@@ -351,6 +369,7 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
               </button>
               <button 
                 onClick={() => { 
+                  setEditingAnimal(null);
                   setFormData({
                     type: activeTab as AnimalType,
                     category: AnimalCategory.BULL,
@@ -653,10 +672,12 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                         setSellingAnimal(animal);
                         setSaleFormData({
                           saleDate: new Date().toISOString().split('T')[0],
-                          arrobaPrice: 320,
-                          averageWeight: animal.averageWeight || 450,
+                          // Sem valores de exemplo: preço e frete o
+                          // produtor informa; o peso vem do lote, se houver.
+                          arrobaPrice: 0,
+                          averageWeight: animal.averageWeight || 0,
                           buyerName: '',
-                          shippingCost: 200,
+                          shippingCost: 0,
                           funruralCost: 0,
                           taxesCost: 0,
                           otherSaleCosts: 0,
@@ -1294,7 +1315,7 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
               <div className="pt-4 flex gap-3">
                 <button 
                   type="button" 
-                  onClick={() => setIsFormOpen(false)}
+                  onClick={() => { setIsFormOpen(false); setEditingAnimal(null); }}
                   className="btn-outline flex-1"
                 >
                   Cancelar

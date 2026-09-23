@@ -291,6 +291,12 @@ export interface FarmSettings {
   };
   customExpenseTypes?: string[];
   concludedObligations?: string[];
+  /** Custo fixo marcado como pago: valor, dia de vencimento e descrição
+   *  NO MOMENTO do pagamento (chave "<idDoCustoFixo>-AAAA-MM"). Os
+   *  relatórios usam isto — e não o valor de hoje — para meses passados,
+   *  e o pagamento continua no histórico mesmo se o custo fixo for
+   *  excluído depois. */
+  pagamentosFixos?: Record<string, { valor: number; dia: number; descricao: string }>;
   farmMapUrl?: string;
   farmMapFileName?: string;
   occurrences?: OccurrencePin[];
@@ -790,6 +796,7 @@ export interface UserDirectoryEntry {
   lastLoginAt?: string;
   deleted?: boolean;
   deletedAt?: string;
+  desativadoPor?: string; // gravado só pelo servidor (admin-desativar-conta)
   fcmTokens?: string[]; // tokens de notificação push dos dispositivos deste usuário
 }
 

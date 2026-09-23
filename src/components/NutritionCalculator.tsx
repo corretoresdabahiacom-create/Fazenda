@@ -24,10 +24,18 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
   const [selectedLotId, setSelectedLotId] = useState<string>('');
   
   // Manual overrides or entry fields
-  const [manualWeight, setManualWeight] = useState<number>(380);
+  // Sem números de exemplo: antes a simulação abria com 380 kg e 40
+  // cabeças inventados (e eram usados até sem nenhum lote cadastrado).
+  const [manualWeight, setManualWeight] = useState<number>(0);
   const [manualCategory, setManualCategory] = useState<AnimalCategory>(AnimalCategory.BULL);
-  const [manualQuantity, setManualQuantity] = useState<number>(40);
+  const [manualQuantity, setManualQuantity] = useState<number>(0);
   const [season, setSeason] = useState<Seasons>('dry');
+  // Consumo por animal e peso da saca vêm do produtor (rótulo do produto
+  // ou orientação do técnico). Antes o app usava coeficientes próprios,
+  // sem fonte, e apresentava como "previsão científica exata".
+  const [consumoMineralG, setConsumoMineralG] = useState<number>(0);
+  const [consumoProteinadoG, setConsumoProteinadoG] = useState<number>(0);
+  const [pesoSacaKg, setPesoSacaKg] = useState<number>(0);
 
   // Load selected lot parameters
   const activeLot = useMemo(() => {
@@ -45,9 +53,7 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
 
   // Derived calculations parameters
   const currentWeight = useMemo(() => {
-    if (usePresetLot && activeLot) {
-      return activeLot.averageWeight;
-    }
+    if (usePresetLot) return activeLot?.averageWeight || 0;
     return manualWeight;
   }, [usePresetLot, activeLot, manualWeight]);
 
@@ -59,67 +65,32 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
   }, [usePresetLot, activeLot, manualCategory]);
 
   const currentQuantity = useMemo(() => {
-    if (usePresetLot && activeLot) {
-      return activeLot.quantity;
-    }
+    if (usePresetLot) return activeLot?.quantity || 0;
     return manualQuantity;
   }, [usePresetLot, activeLot, manualQuantity]);
 
-  // Zootecnic coefficients based on Category and Season
+  // Contas feitas só com o que o produtor informou (consumo por animal,
+  // cabeças, peso da saca). Nenhum coeficiente próprio.
   const nutritionParameters = useMemo(() => {
-    let mineralRate = 0.0002;
-    let proteinRate = 0.001;
+    const dailyMineralLotKg = (consumoMineralG * currentQuantity) / 1000;
+    const dailyProteinLotKg = (consumoProteinadoG * currentQuantity) / 1000;
+    const sacks = (kgDia: number) => (pesoSacaKg > 0 && kgDia > 0 ? Math.ceil((kgDia * 30) / pesoSacaKg) : null);
+    const pctPV = (g: number) => (currentWeight > 0 && g > 0 ? (g / 1000 / currentWeight) * 100 : null);
 
-    switch (currentCategory) {
-      case AnimalCategory.COW:
-        mineralRate = 0.00022;
-        proteinRate = season === 'dry' ? 0.0015 : 0.0008;
-        break;
-      case AnimalCategory.BULL:
-        mineralRate = 0.00025;
-        proteinRate = season === 'dry' ? 0.0025 : 0.0012;
-        break;
-      case AnimalCategory.CALF:
-        mineralRate = 0.00015;
-        proteinRate = season === 'dry' ? 0.0012 : 0.0006;
-        break;
-      case AnimalCategory.HEIFER:
-        mineralRate = 0.0002;
-        proteinRate = season === 'dry' ? 0.0018 : 0.0008;
-        break;
-      default:
-        mineralRate = 0.0002;
-        proteinRate = season === 'dry' ? 0.0015 : 0.001;
-        break;
-    }
-
-    const rawMineralGrams = Math.round(currentWeight * mineralRate * 1000);
-    const rawProteinGrams = Math.round(currentWeight * proteinRate * 1000);
-    const finalMineralGrams = Math.max(30, Math.min(200, rawMineralGrams));
-    const finalProteinGrams = Math.max(50, Math.min(1500, rawProteinGrams));
-    const dailyMineralLotKg = (finalMineralGrams * currentQuantity) / 1000;
-    const dailyProteinLotKg = (finalProteinGrams * currentQuantity) / 1000;
-    const sacksPerMonthMineral = Math.ceil((dailyMineralLotKg * 30.5) / 30);
-    const sacksPerMonthProtein = Math.ceil((dailyProteinLotKg * 30.5) / 30);
-
-    let recommendationGuide = '';
-    if (season === 'dry') {
-      recommendationGuide = 'Período de SECA: Pastagem de fibra grossa e baixo teor proteico. Suplementação proteica é CRÍTICA para alimentar a flora ruminal e manter o ganho de peso diário.';
-    } else {
-      recommendationGuide = 'Período de ÁGUAS: Pasto verde e farto, porém faltoso em nitrogênio e minerais essenciais. Suplementação mineral ou mineral aditivada é o foco para otimizar ganho de peso.';
-    }
+    const recommendationGuide = season === 'dry'
+      ? 'Período de SECA: pasto mais fibroso e com menos proteína. Suplementação proteica costuma ser o foco — confirme produto e consumo com seu técnico.'
+      : 'Período de ÁGUAS: pasto verde e farto; o foco costuma ser o sal mineral. Confirme produto e consumo com seu técnico.';
 
     return {
-      mineralPerDayHeadG: finalMineralGrams,
-      proteinPerDayHeadG: finalProteinGrams,
       dailyMineralLotKg,
       dailyProteinLotKg,
-      sacksPerMonthMineral,
-      sacksPerMonthProtein,
+      sacksPerMonthMineral: sacks(dailyMineralLotKg),
+      sacksPerMonthProtein: sacks(dailyProteinLotKg),
+      pctPVMineral: pctPV(consumoMineralG),
+      pctPVProtein: pctPV(consumoProteinadoG),
       recommendationGuide,
-      estimatedGmdGrams: season === 'dry' ? '150 - 300g/dia' : '500 - 800g/dia'
     };
-  }, [currentWeight, currentCategory, currentQuantity, season]);
+  }, [currentWeight, currentQuantity, season, consumoMineralG, consumoProteinadoG, pesoSacaKg]);
 
   const matchedInventoryStocks = useMemo(() => {
     return inventory.filter(item => 
@@ -142,17 +113,10 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
           </div>
           <h2 className="font-serif italic text-2xl font-black text-green-700 dark:text-green-400">Calculadora de Nutrição Animal</h2>
           <p className="text-xs text-theme-secondary max-w-xl leading-relaxed">
-            Efetue previsões científicas exatas de suprimento mineral e proteico. Monitore as pesagens dos lotes para sugerir de forma eficiente a nutrição ruminal preventiva.
+            Calcule quanto sal mineral e proteinado o lote consome por dia e por mês, e por quantos dias dura o estoque — a partir do consumo por animal indicado no rótulo do produto ou pelo seu técnico.
           </p>
         </div>
         
-        <div className="bg-theme-secondary px-4 py-3 border border-theme rounded-2xl flex items-center gap-3 w-full md:w-auto text-theme-primary">
-          <Dumbbell className="text-green-700 dark:text-green-400" size={20} />
-          <div>
-            <span className="text-[9px] font-black uppercase text-theme-secondary block">Estimativa GMD Gado</span>
-            <span className="text-xs font-black text-theme-primary">{nutritionParameters.estimatedGmdGrams}</span>
-          </div>
-        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -180,7 +144,7 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
                     : 'text-theme-secondary hover:bg-theme-secondary dark:hover:bg-zinc-700'
                 }`}
               >
-                Simulação Livre
+                Informar à Mão
               </button>
             </div>
 
@@ -204,6 +168,9 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
                   </select>
                 </div>
 
+                {animals.filter(a => !a.isSold).length === 0 && (
+                  <p className="text-xs text-theme-secondary">Nenhum lote ativo cadastrado. Cadastre em Animais ou use "Informar à Mão".</p>
+                )}
                 {activeLot && (
                   <div className="p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-2xl space-y-2">
                     <span className="text-[9px] font-black uppercase text-green-700 dark:text-green-400 tracking-wider block">Metadados Recuperados do Lote</span>
@@ -256,8 +223,9 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
                       <input
                         type="number"
                         className="w-full pl-8 pr-2 py-1.5 bg-theme-card border border-theme rounded-xl font-bold text-xs focus:ring-2 focus:ring-green-700/20 focus:outline-none text-theme-primary"
-                        value={manualWeight}
-                        onChange={(e) => setManualWeight(Math.max(10, parseInt(e.target.value) || 0))}
+                        value={manualWeight || ''}
+                        placeholder="kg"
+                        onChange={(e) => setManualWeight(Math.max(0, parseFloat(e.target.value) || 0))}
                       />
                     </div>
                   </div>
@@ -268,8 +236,9 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
                     <input
                       type="number"
                       className="w-full px-3 py-1.5 bg-theme-card border border-theme rounded-xl font-bold text-xs focus:ring-2 focus:ring-green-700/20 focus:outline-none text-theme-primary"
-                      value={manualQuantity}
-                      onChange={(e) => setManualQuantity(Math.max(1, parseInt(e.target.value) || 0))}
+                      value={manualQuantity || ''}
+                      placeholder="cabeças"
+                      onChange={(e) => setManualQuantity(Math.max(0, parseInt(e.target.value) || 0))}
                     />
                   </div>
                 </div>
@@ -325,35 +294,52 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
           <div className="bg-theme-card border border-theme p-6 md:p-8 rounded-3xl shadow-sm space-y-6 text-theme-primary">
             <h3 className="font-serif italic font-bold text-green-700 dark:text-green-400 text-base border-b pb-2">2. Consumo Sugerido e Planejamento</h3>
 
+            <p className="text-[11px] text-theme-secondary">Informe o consumo por animal que está no rótulo do produto ou que o seu técnico indicou. O app só faz as contas.</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              
-              {/* Mineral result */}
               <div className="p-5 bg-theme-card border border-theme rounded-2xl shadow-sm space-y-2 text-theme-primary">
-                <span className="text-[9px] font-black uppercase text-green-700 dark:text-green-400 block">Sal / Suplemento Mineral</span>
+                <label className="text-[9px] font-black uppercase text-green-700 dark:text-green-400 block">Sal / Suplemento Mineral</label>
                 <div className="flex items-baseline gap-1.5">
-                  <span className="text-3xl font-black text-green-700 dark:text-green-400">
-                    {nutritionParameters.mineralPerDayHeadG}g
-                  </span>
-                  <span className="text-xs text-theme-secondary font-extrabold">/ animal / dia</span>
+                  <input
+                    type="number" min={0} inputMode="decimal"
+                    className="w-28 px-2 py-1 bg-theme-card border border-theme rounded-lg text-xl font-black text-green-700 dark:text-green-400"
+                    value={consumoMineralG || ''}
+                    placeholder="0"
+                    onChange={(e) => setConsumoMineralG(Math.max(0, parseFloat(e.target.value) || 0))}
+                  />
+                  <span className="text-xs text-theme-secondary font-extrabold">g / animal / dia</span>
                 </div>
-                <p className="text-[11px] text-theme-secondary leading-normal font-medium pt-1">
-                  Previne carências macro e microminerais (Fósforo, Cálcio, Zinco, Cobalto). Fornecer limpo à vontade no cocho.
-                </p>
+                {nutritionParameters.pctPVMineral != null && (
+                  <p className="text-[10px] text-theme-secondary">= {nutritionParameters.pctPVMineral.toLocaleString('pt-BR', { maximumFractionDigits: 3 })}% do peso vivo médio</p>
+                )}
+                <p className="text-[11px] text-theme-secondary leading-normal font-medium pt-1">Fornecer limpo e à vontade no cocho.</p>
               </div>
-
-              {/* Protein result */}
               <div className="p-5 bg-theme-card border border-theme rounded-2xl shadow-sm space-y-2 text-theme-primary">
-                <span className="text-[9px] font-black uppercase text-green-700 dark:text-green-400 block">Suplementação Proteica</span>
+                <label className="text-[9px] font-black uppercase text-green-700 dark:text-green-400 block">Proteinado</label>
                 <div className="flex items-baseline gap-1.5">
-                  <span className="text-3xl font-black text-green-700 dark:text-green-400">
-                    {nutritionParameters.proteinPerDayHeadG}g
-                  </span>
-                  <span className="text-xs text-theme-secondary font-extrabold">/ animal / dia</span>
+                  <input
+                    type="number" min={0} inputMode="decimal"
+                    className="w-28 px-2 py-1 bg-theme-card border border-theme rounded-lg text-xl font-black text-green-700 dark:text-green-400"
+                    value={consumoProteinadoG || ''}
+                    placeholder="0"
+                    onChange={(e) => setConsumoProteinadoG(Math.max(0, parseFloat(e.target.value) || 0))}
+                  />
+                  <span className="text-xs text-theme-secondary font-extrabold">g / animal / dia</span>
                 </div>
-                <p className="text-[11px] text-theme-secondary leading-normal font-medium pt-1">
-                  Sal proteico enriquecido com farelo de soja/milho e ureia. Essencial para elevar o ganho médio diário e a digestão.
-                </p>
+                {nutritionParameters.pctPVProtein != null && (
+                  <p className="text-[10px] text-theme-secondary">= {nutritionParameters.pctPVProtein.toLocaleString('pt-BR', { maximumFractionDigits: 3 })}% do peso vivo médio</p>
+                )}
+                <p className="text-[11px] text-theme-secondary leading-normal font-medium pt-1">Consumo conforme o rótulo do produto.</p>
               </div>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <label className="text-[10px] font-black uppercase text-theme-secondary">Peso da saca (kg):</label>
+              <input
+                type="number" min={0} inputMode="decimal"
+                className="w-20 px-2 py-1 bg-theme-card border border-theme rounded-lg font-bold text-theme-primary"
+                value={pesoSacaKg || ''}
+                placeholder="ex.: 25"
+                onChange={(e) => setPesoSacaKg(Math.max(0, parseFloat(e.target.value) || 0))}
+              />
             </div>
 
             {/* Total Herd Demands */}
@@ -365,7 +351,7 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
                   <span className="text-[10px] text-theme-secondary font-bold block">Demanda Mineral Diária:</span>
                   <span className="text-base font-black text-theme-primary">{nutritionParameters.dailyMineralLotKg.toFixed(1)} kg/dia</span>
                   <div className="flex items-center gap-1 bg-theme-card px-2 py-0.5 rounded-lg border border-theme w-fit text-[9px] font-black text-green-700 dark:text-green-400 text-theme-primary">
-                    <ShoppingBag size={10} /> {nutritionParameters.sacksPerMonthMineral} sacas de 30kg / mês
+                    <ShoppingBag size={10} /> {nutritionParameters.sacksPerMonthMineral != null ? `${nutritionParameters.sacksPerMonthMineral} sacas de ${pesoSacaKg} kg / mês` : 'informe o consumo e o peso da saca'}
                   </div>
                 </div>
 
@@ -373,7 +359,7 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
                   <span className="text-[10px] text-theme-secondary font-bold block">Demanda Proteica Diária:</span>
                   <span className="text-base font-black text-theme-primary">{nutritionParameters.dailyProteinLotKg.toFixed(1)} kg/dia</span>
                   <div className="flex items-center gap-1 bg-theme-card px-2 py-0.5 rounded-lg border border-theme w-fit text-[9px] font-black text-green-700 dark:text-green-400 text-theme-primary">
-                    <ShoppingBag size={10} /> {nutritionParameters.sacksPerMonthProtein} sacas de 30kg / mês
+                    <ShoppingBag size={10} /> {nutritionParameters.sacksPerMonthProtein != null ? `${nutritionParameters.sacksPerMonthProtein} sacas de ${pesoSacaKg} kg / mês` : 'informe o consumo e o peso da saca'}
                   </div>
                 </div>
               </div>
@@ -391,19 +377,20 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
 
             <div className="space-y-2">
               {matchedInventoryStocks.map(item => {
-                const isProtein = item.name.toLowerCase().includes('prote') || item.name.toLowerCase().includes('ra');
+                // "includes('ra')" casava com "mineral" e tratava sal mineral
+                // como proteinado. Agora: proteinado/ração pelo nome; o resto é mineral.
+                const isProtein = /prote|ra[çc][ãa]o/i.test(item.name);
                 const dailyRate = isProtein ? nutritionParameters.dailyProteinLotKg : nutritionParameters.dailyMineralLotKg;
-                let balanceKg = item.quantity;
-                if (item.unit.toLowerCase().includes('sac') || item.unit.toLowerCase().includes('pct')) {
-                  balanceKg = item.quantity * 30;
-                }
+                const emSaca = /sac|pct/i.test(item.unit);
+                // Saca: só converte com o peso da saca informado (antes presumia 30 kg).
+                const balanceKg = emSaca ? (pesoSacaKg > 0 ? item.quantity * pesoSacaKg : 0) : item.quantity;
                 const daysLeft = dailyRate > 0 ? Math.floor(balanceKg / dailyRate) : 0;
 
                 return (
                   <div key={item.id} className="flex justify-between items-center bg-theme-secondary p-3 rounded-xl border border-theme text-xs text-theme-primary">
                     <div>
                       <span className="font-black text-theme-primary block">{item.name}</span>
-                      <span className="text-[9px] text-theme-secondary uppercase font-bold">Saldo: {item.quantity} {item.unit} ({balanceKg} kg)</span>
+                      <span className="text-[9px] text-theme-secondary uppercase font-bold">Saldo: {item.quantity} {item.unit}{balanceKg > 0 && emSaca ? ` (${balanceKg} kg)` : ''}{emSaca && !(pesoSacaKg > 0) ? ' — informe o peso da saca' : ''}</span>
                     </div>
                     <div className="text-right">
                       {daysLeft > 0 ? (
@@ -414,7 +401,7 @@ export default function NutritionCalculator({ animals, inventory }: Props) {
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 bg-theme-secondary dark:bg-theme-secondary text-theme-secondary rounded-full font-black text-[9px] uppercase">
-                          Trato Indefinido
+                          Informe o consumo
                         </span>
                       )}
                     </div>

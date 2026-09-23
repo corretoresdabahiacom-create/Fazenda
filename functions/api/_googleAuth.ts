@@ -235,6 +235,7 @@ export async function firestoreMergeDoc(
   collection: string,
   docId: string,
   fields: Record<string, any>,
+  opcoes: { somenteSeNaoExistir?: boolean } = {},
 ): Promise<void> {
   const accessToken = await getGoogleAccessToken(env, 'https://www.googleapis.com/auth/datastore');
   const projectId = env.FIREBASE_PROJECT_ID;
@@ -248,7 +249,10 @@ export async function firestoreMergeDoc(
   }
 
   const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${DATABASE_ID}/documents/${caminhoSeguro(collection, docId)}?` +
-    fieldPaths.map(p => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join('&');
+    fieldPaths.map(p => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join('&') +
+    // Pré-condição do próprio Firestore: a gravação falha se o documento
+    // já existir. Garante "só cria" mesmo com duas gravações simultâneas.
+    (opcoes.somenteSeNaoExistir ? '&currentDocument.exists=false' : '');
 
   const res = await fetch(url, {
     method: 'PATCH',

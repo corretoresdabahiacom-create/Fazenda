@@ -90,20 +90,30 @@ export default function WeighingWorksheet() {
 
   // Auto-populate from animal lots
   const handlePopulateFromLots = (pastureId: string) => {
-    const lotAnimals = animals.filter(a => a.currentPastureId === pastureId);
+    // Só lotes ainda na fazenda (vendidos não entram na pesagem).
+    const lotAnimals = animals.filter(a => a.currentPastureId === pastureId && !a.isSold);
     if (lotAnimals.length === 0) {
-      alert("Nenhum animal cadastrado atualmente neste pasto!");
+      alert("Nenhum lote ativo cadastrado atualmente neste pasto!");
       return;
     }
 
+    // A coluna "Peso (kg)" da planilha é o peso TOTAL da linha (a tela
+    // divide pela quantidade para mostrar o peso por animal). Antes ia o
+    // peso médio por cabeça ali, e as arrobas saíam N vezes menores.
+    // Sem peso ou preço cadastrado, a célula fica 0 para o produtor
+    // preencher — antes o app inventava 400 kg e R$ 310/@.
     const newRows: WeighingRow[] = lotAnimals.map((animal, idx) => ({
       id: `anim_${idx}_${Date.now()}`,
-      quantity: animal.quantity || 1,
-      weight: animal.averageWeight || 400,
-      arrobaValue: animal.arrobaValue || 310
+      quantity: animal.quantity || 0,
+      weight: (animal.averageWeight || 0) * (animal.quantity || 0),
+      arrobaValue: animal.arrobaValue || 0
     }));
 
     setSheetRows(newRows);
+    const semPeso = lotAnimals.filter(a => !a.averageWeight).map(a => a.lotName || 'sem nome');
+    if (semPeso.length > 0) {
+      alert(`Lotes sem peso cadastrado (preencha na planilha): ${semPeso.join(', ')}.`);
+    }
   };
 
   const handleAddRow = () => {

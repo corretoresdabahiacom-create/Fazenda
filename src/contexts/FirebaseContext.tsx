@@ -1,3 +1,4 @@
+import { limparUndefined } from '../lib/limparUndefined';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { User, onAuthStateChanged, signInWithEmailAndPassword, signOut, signInWithPopup, sendPasswordResetEmail, createUserWithEmailAndPassword } from 'firebase/auth';
 import { 
@@ -129,7 +130,7 @@ interface FirebaseContextType {
   deleteFixedExpense: (id: string) => Promise<void>;
   saveWeighingSheet: (sheet: WeighingSheet) => Promise<void>;
   deleteWeighingSheet: (id: string) => Promise<void>;
-  seedDatabase: () => Promise<void>;
+  removerDadosDemonstracao: () => Promise<number>;
   importBackupData: (backup: any) => Promise<void>;
 }
 
@@ -1049,12 +1050,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // formulários de Propriedade e Pecuária Profissional têm vários campos
   // opcionais que ficam `undefined` quando o usuário deixa em branco, essa
   // função remove esses campos antes de gravar, em vez de mandar undefined.
+  // Limpa também os objetos e listas DENTRO do registro (ver lib/limparUndefined).
   function stripUndefined<T extends Record<string, any>>(obj: T): T {
-    const clean: Record<string, any> = {};
-    for (const key in obj) {
-      if (obj[key] !== undefined) clean[key] = obj[key];
-    }
-    return clean as T;
+    return limparUndefined(obj);
   }
 
   const saveProperty = async (property: Property) => {
@@ -1561,8 +1559,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const clean = stripUndefined({ ...toSave, propertyId: toSave.propertyId || activePropertyId || undefined });
       await setDoc(doc(db, 'users', currentUid, 'documents', d.id), clean);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/documents/${d.id}`);
-      throw err; // deixa a tela mostrar a mensagem específica (ex: arquivo grande demais)
+      // handleFirestoreError registra e LANÇA um texto técnico (com o id e
+      // o e-mail da conta); antes era isso que aparecia na tela. Registra e
+      // devolve o erro original, com a mensagem legível (ex.: arquivo grande).
+      try { handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/documents/${d.id}`); } catch { /* já registrado */ }
+      throw err;
     }
   };
 
@@ -1921,46 +1922,39 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
-  const seedDatabase = async () => {
-    if (!user) return;
-    if (!checkWritePermission()) return;
+  // IDs fixos que o antigo botão "Carregar Dados Iniciais" gravava na conta
+  // REAL (animais, pastos, funcionários, despesas fixas e tarefas de
+  // demonstração). Registros de verdade usam IDs gerados na hora, então
+  // estes nunca colidem com dado real. O botão foi removido; esta função
+  // só apaga o que ele deixou.
+  const IDS_DEMONSTRACAO: Record<string, string[]> = {
+    pastures: defaultDemoPastures.map(x => x.id),
+    animals: defaultDemoAnimals.map(x => x.id),
+    employees: defaultDemoEmployees.map(x => x.id),
+    fixedExpenses: defaultDemoFixedExpenses.map(x => x.id),
+    tasks: defaultDemoTasks.map(x => x.id),
+  };
+
+  const removerDadosDemonstracao = async (): Promise<number> => {
+    if (!user || isDemoMode) return 0;
+    if (!checkWritePermission()) return 0;
     const currentUid = user.uid;
-    if (!currentUid) return;
-
-    try {
-      setLoading(true);
-
-      const s: FarmSettings = { 
-        farmName: 'Agro Gestão', 
-        city: 'Uberaba - MG' 
-      };
-      await setDoc(doc(db, 'users', currentUid), s, { merge: true });
-
-      for (const p of defaultDemoPastures) {
-        await setDoc(doc(db, 'users', currentUid, 'pastures', p.id), p);
+    let apagados = 0;
+    const idsDemoAnimais = new Set(IDS_DEMONSTRACAO.animals);
+    for (const [colecao, ids] of Object.entries(IDS_DEMONSTRACAO)) {
+      for (const id of ids) {
+        // Pasto de demonstração onde o produtor colocou lote de verdade
+        // fica: apagar deixaria o lote apontando para um pasto inexistente.
+        if (colecao === 'pastures' && animals.some(a => a.currentPastureId === id && !idsDemoAnimais.has(a.id))) continue;
+        try {
+          await deleteDoc(doc(db, 'users', currentUid, colecao, id));
+          apagados++;
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/${colecao}/${id}`);
+        }
       }
-
-      for (const a of defaultDemoAnimals) {
-        await setDoc(doc(db, 'users', currentUid, 'animals', a.id), a);
-      }
-
-      for (const e of defaultDemoEmployees) {
-        await setDoc(doc(db, 'users', currentUid, 'employees', e.id), e);
-      }
-
-      for (const fe of defaultDemoFixedExpenses) {
-        await setDoc(doc(db, 'users', currentUid, 'fixedExpenses', fe.id), fe);
-      }
-
-      for (const t of defaultDemoTasks) {
-        await setDoc(doc(db, 'users', currentUid, 'tasks', t.id), t);
-      }
-
-      setLoading(false);
-    } catch (err) {
-      setLoading(false);
-      handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/seed`);
     }
+    return apagados;
   };
 
   const importBackupData = async (backup: any) => {
@@ -2106,7 +2100,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       saveExpense, deleteExpense, savePayment, deletePayment, saveTask,
       deleteTask, saveTransaction, saveInventory, deleteInventory,
       saveEmployee, deleteEmployee, saveFixedExpense, deleteFixedExpense,
-      saveWeighingSheet, deleteWeighingSheet, seedDatabase, importBackupData
+      saveWeighingSheet, deleteWeighingSheet, removerDadosDemonstracao, importBackupData
     }}>
       {children}
     </FirebaseContext.Provider>

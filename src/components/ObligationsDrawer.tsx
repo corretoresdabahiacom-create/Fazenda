@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { ObligationAlert } from '../utils/obligations';
 import { NotificationService } from '../utils/notificationService';
+import { enablePushNotifications } from '../lib/pushNotifications';
+import { auth } from '../lib/firebase';
 
 interface Props {
   isOpen: boolean;
@@ -30,16 +32,28 @@ export default function ObligationsDrawer({ isOpen, onClose, alerts, onMarkConcl
   const [isProcessing, setIsProcessing] = useState<string | null>(null);
 
   const [notificationState, setNotificationState] = useState(() => NotificationService.getState());
+  const [pushStatus, setPushStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [ativandoPush, setAtivandoPush] = useState(false);
 
+  // Registro REAL: gera o token do aparelho no Firebase Cloud Messaging e
+  // o guarda na conta (lib/pushNotifications.ts). Só diz "ativado" se
+  // isso deu certo.
   const handleSubscribeNotifications = async () => {
-    const newState = await NotificationService.requestPermission();
-    setNotificationState(newState);
+    const uid = auth.currentUser?.uid;
+    if (!uid) { setPushStatus({ ok: false, msg: 'Entre na sua conta para ativar as notificações.' }); return; }
+    setAtivandoPush(true);
+    const r = await enablePushNotifications(uid);
+    setAtivandoPush(false);
+    setNotificationState(NotificationService.atualizarPermissao());
+    setPushStatus(r.ok
+      ? { ok: true, msg: 'Notificações ativadas neste aparelho.' }
+      : { ok: false, msg: r.reason || 'Não foi possível ativar as notificações.' });
   };
 
   const handleTestNotification = () => {
     NotificationService.sendLocalNotification(
-      '🔔 Teste de Notificação FCM',
-      'Sucesso! As notificações do FCM estão funcionando e alertarão sobre tarefas expirando.'
+      '🔔 Teste de aviso',
+      'Se você está vendo isto, este aparelho mostra os avisos de prazo do app.'
     );
   };
 
@@ -104,44 +118,34 @@ export default function ObligationsDrawer({ isOpen, onClose, alerts, onMarkConcl
 
             {/* Content List */}
             <div className="flex-1 overflow-y-auto p-6 space-y-4">
-              {/* FCM / Web Push Notification Manager Card */}
+              {/* Notificações: status real (permissão do navegador + resultado
+                  do registro no Firebase Cloud Messaging). */}
               <div className="p-4 bg-[#3d5a45]/5 border border-[#3d5a45]/10 rounded-2xl space-y-3">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-[#3d5a45] dark:text-[#5fa875] font-extrabold text-[10px] uppercase">
-                    <span className="w-2 h-2 rounded-full bg-[#3d5a45] animate-pulse" />
-                    Alertas Push (FCM / Browser)
-                  </div>
-                  <span className="text-[9px] font-mono font-bold text-[#3d5a45] bg-[#3d5a45]/10 dark:bg-[#5fa875]/20 px-1.5 py-0.5 rounded">
-                    {notificationState.permission === 'granted' ? 'ATIVADO' : 'PENDENTE'}
+                  <div className="text-[#3d5a45] dark:text-[#5fa875] font-extrabold text-[10px] uppercase">Avisos no celular / computador</div>
+                  <span className="text-[9px] font-bold text-[#3d5a45] bg-[#3d5a45]/10 dark:bg-[#5fa875]/20 px-1.5 py-0.5 rounded">
+                    {notificationState.permission === 'granted' ? 'PERMITIDO' : notificationState.permission === 'denied' ? 'BLOQUEADO' : 'NÃO ATIVADO'}
                   </span>
                 </div>
-                
                 <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 leading-normal font-medium">
-                  Ative o serviço para receber alertas automáticos na sua área de trabalho sobre tarefas expirando hoje ou obrigações com prazo vencido.
+                  Receba avisos sobre tarefas vencendo hoje e contas com prazo vencido.
+                  {notificationState.permission === 'denied' && ' O navegador está bloqueando os avisos deste site: libere nas configurações do navegador.'}
                 </p>
-                
                 <div className="flex flex-col gap-2 pt-1">
-                  {notificationState.permission !== 'granted' ? (
-                    <button
-                      onClick={handleSubscribeNotifications}
-                      className="btn-primary text-xs uppercase text-center py-2"
-                    >
-                      🔓 Permitir Notificações FCM
+                  <button
+                    onClick={handleSubscribeNotifications}
+                    disabled={ativandoPush || notificationState.permission === 'denied'}
+                    className="btn-primary text-xs uppercase text-center py-2 disabled:opacity-60"
+                  >
+                    {ativandoPush ? 'Ativando...' : notificationState.permission === 'granted' ? 'Registrar este aparelho de novo' : 'Ativar notificações neste aparelho'}
+                  </button>
+                  {notificationState.permission === 'granted' && (
+                    <button onClick={handleTestNotification} className="btn-outline text-xs uppercase text-center py-1.5">
+                      🔔 Mostrar aviso de teste
                     </button>
-                  ) : (
-                    <div className="flex flex-col gap-1.5">
-                      <button
-                        onClick={handleTestNotification}
-                        className="btn-outline text-xs uppercase text-center py-1.5"
-                      >
-                        🔔 Enviar Notificação de Teste
-                      </button>
-                      {notificationState.fcmToken && (
-                        <div className="bg-[#fcfaf7] dark:bg-zinc-800/50 px-2.5 py-1.5 rounded-lg border text-[8px] font-mono text-zinc-400 dark:text-zinc-550 break-all select-all">
-                          FCM Token: {notificationState.fcmToken}
-                        </div>
-                      )}
-                    </div>
+                  )}
+                  {pushStatus && (
+                    <p className={`text-[10.5px] font-semibold ${pushStatus.ok ? 'text-green-700 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>{pushStatus.msg}</p>
                   )}
                 </div>
               </div>

@@ -30,6 +30,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     let nextPageToken: string | undefined;
     let totalSynced = 0;
     let totalSeen = 0;
+    const falhas: string[] = [];
 
     do {
       const res = await fetch(
@@ -69,15 +70,25 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
         // subscriptions: só cria se ainda não existir — nunca sobrescreve
         // um status já definido (ativo, cancelado etc.) de alguém real.
-        const existingSub = await firestoreGetDoc(env, 'subscriptions', uid).catch(() => null);
-        if (!existingSub) {
-          await firestoreMergeDoc(env, 'subscriptions', uid, {
-            userId: uid,
-            email: acc.email || '',
-            plan: 'Agro Total',
-            status: 'Teste',
-            createdAt: new Date(createdMs).toISOString(),
-          });
+        // Antes, uma FALHA de leitura (.catch(() => null)) era tratada
+        // como "não existe" e gravava "Teste" por cima de uma assinatura
+        // Ativa, Bloqueada ou Cancelada. Agora: erro de leitura pula a
+        // conta (e é informado), e a gravação tem a pré-condição
+        // "documento não existe" do próprio Firestore.
+        try {
+          const existingSub = await firestoreGetDoc(env, 'subscriptions', uid);
+          if (!existingSub) {
+            await firestoreMergeDoc(env, 'subscriptions', uid, {
+              userId: uid,
+              email: acc.email || '',
+              plan: 'Agro Total',
+              status: 'Teste',
+              createdAt: new Date(createdMs).toISOString(),
+            }, { somenteSeNaoExistir: true });
+          }
+        } catch (e: any) {
+          falhas.push(`${acc.email || uid}: ${String(e?.message || e).slice(0, 120)}`);
+          continue;
         }
 
         totalSynced++;
@@ -86,7 +97,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       nextPageToken = data.nextPageToken;
     } while (nextPageToken);
 
-    return new Response(JSON.stringify({ totalSeen, totalSynced }), {
+    return new Response(JSON.stringify({ totalSeen, totalSynced, falhas }), {
       headers: { 'Content-Type': 'application/json' },
     });
   } catch (error: any) {

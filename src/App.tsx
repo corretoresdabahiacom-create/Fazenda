@@ -296,9 +296,21 @@ export default function App() {
     }
     const unsub = onSnapshot(
       doc(db, 'userDirectory', user.uid),
+      { includeMetadataChanges: true },
       snap => {
         const v = snap.exists() ? snap.data()?.termosVersao : undefined;
         setVersaoTermosAceita(typeof v === 'string' && v ? v : null);
+        // Conta desativada pelo admin: sai do app na hora (o login já foi
+        // desativado no servidor; isto encerra a sessão que estava aberta).
+        // - Só confia na resposta do SERVIDOR: o cache do aparelho pode
+        //   ter um "deleted" antigo e expulsar quem já foi reativado.
+        // - Só vale a desativação nova (tem desativadoPor). A marca do
+        //   botão antigo não desativava nada nem parava a cobrança; não
+        //   pode expulsar quem continua pagando.
+        if (snap.exists() && !snap.metadata.fromCache && snap.data()?.deleted === true && snap.data()?.desativadoPor) {
+          alert('Esta conta foi desativada pelo administrador. Em caso de dúvida, escreva para admmeuarmazem@gmail.com.');
+          logout();
+        }
       },
       () => setVersaoTermosAceita('erro'),
     );
@@ -369,7 +381,18 @@ export default function App() {
       if (!currentConcluded.includes(key)) {
         await updateSettings({
           ...settings,
-          concludedObligations: [...currentConcluded, key]
+          concludedObligations: [...currentConcluded, key],
+          // Guarda o valor pago de verdade para os relatórios.
+          ...(alert.type === 'fixed_expense' ? {
+            pagamentosFixos: {
+              ...(settings.pagamentosFixos || {}),
+              [key]: {
+                valor: Number(alert.originalItem.value) || 0,
+                dia: Number(alert.originalItem.dueDate) || 1,
+                descricao: String(alert.originalItem.description || 'Custo fixo'),
+              },
+            },
+          } : {}),
         });
       }
     } else if (alert.type === 'account_payable') {

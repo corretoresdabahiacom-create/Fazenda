@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { hojeLocalISO } from '../lib/dataCotacao';
 import React, { useState } from 'react';
 import { 
   Plus, Search, Edit3, Trash2, Calendar, FileText, Banknote, Tag, X, 
@@ -79,9 +80,19 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
   const fixedCostPerHead = totalActiveHeads > 0 ? (totalFixedExpensesCurrentMonth / totalActiveHeads) : 0;
 
   // Handlers
+  const VAZIO_DESPESA: Partial<Expense> = {
+    date: hojeLocalISO(), dueDate: '', type: ExpenseType.OTHER,
+    description: '', provider: '', value: 0, observation: '',
+  };
+  const VAZIO_FIXA: Partial<FixedExpense> = { description: '', dueDate: '5', value: 0, expenseType: 'Energia' };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const newExpense: Expense = {
+      // Mantém os campos que o formulário não mostra — sobretudo o status
+      // de pagamento. Antes, editar uma despesa já paga a fazia voltar
+      // como "vencida" na Central de Obrigações.
+      ...(editingExpense || {}),
       id: editingExpense?.id || Date.now().toString(),
       date: formData.date || new Date().toISOString().split('T')[0],
       dueDate: formData.dueDate,
@@ -109,6 +120,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
   const handleFixedSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const newFixed: FixedExpense = {
+      ...(editingFixed || {}),
       id: editingFixed?.id || Date.now().toString(),
       description: fixedFormData.description || '',
       dueDate: fixedFormData.dueDate || '5',
@@ -200,7 +212,11 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
         {activeTab === 'variaveis' ? (
           <button 
             onClick={() => {
+              // Formulário sempre limpo: antes, depois de cancelar uma
+              // edição, "Lançar Despesa" abria com a despesa antiga e o
+              // salvar criava uma cópia dela.
               setEditingExpense(null);
+              setFormData(VAZIO_DESPESA);
               setIsFormOpen(true);
             }}
             className="btn-primary w-full md:w-auto flex items-center justify-center gap-2"
@@ -212,6 +228,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
           <button 
             onClick={() => {
               setEditingFixed(null);
+              setFixedFormData(VAZIO_FIXA);
               setIsFixedFormOpen(true);
             }}
             className="btn-primary w-full md:w-auto flex items-center justify-center gap-2"
@@ -524,7 +541,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
               <div className="pt-4 flex gap-3">
                 <button 
                   type="button" 
-                  onClick={() => setIsFormOpen(false)}
+                  onClick={() => { setIsFormOpen(false); setEditingExpense(null); }}
                   className="btn-outline flex-1"
                 >
                   Cancelar
@@ -552,7 +569,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
             <div className="p-6 border-b border-theme flex items-center justify-between bg-theme-card text-theme-primary">
               <div className="flex items-center gap-3">
                 <button 
-                  onClick={() => setIsFixedFormOpen(false)}
+                  onClick={() => { setIsFixedFormOpen(false); setEditingFixed(null); }}
                   className="p-2 -ml-2 text-theme-secondary hover:text-theme-primary hover:bg-theme-secondary rounded-full transition-colors"
                   title="Voltar"
                 >
@@ -564,7 +581,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
                 </h3>
               </div>
               <button 
-                onClick={() => setIsFixedFormOpen(false)}
+                onClick={() => { setIsFixedFormOpen(false); setEditingFixed(null); }}
                 className="p-1.5 hover:bg-theme-secondary rounded-full transition-colors"
               >
                 <X size={18} />
@@ -633,7 +650,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
               <div className="pt-4 flex gap-3">
                 <button 
                   type="button" 
-                  onClick={() => setIsFixedFormOpen(false)}
+                  onClick={() => { setIsFixedFormOpen(false); setEditingFixed(null); }}
                   className="btn-outline flex-1"
                 >
                   Cancelar

@@ -8,7 +8,7 @@ import { Plus, Trash2, X, FileText, Download, AlertTriangle, Upload } from 'luci
 import { FarmDocument, DocumentCategory } from '../types';
 import { format, differenceInCalendarDays } from 'date-fns';
 import { compressImageIfNeeded } from '../lib/imageCompression';
-import { safeUrl } from '../lib/safeUrl';
+import { abrirArquivo } from '../lib/abrirArquivo';
 
 interface Props {
   documents: FarmDocument[];
@@ -108,9 +108,13 @@ export default function Documentos({ documents, saveDocument, deleteDocument }: 
             {d.fileName && <p className="text-xs text-theme-secondary truncate">{d.fileName}</p>}
             <div className="flex gap-3 pt-2">
               {d.fileUrl && (
-                <a href={safeUrl(d.fileUrl)} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold text-[var(--primary)] flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => { if (!abrirArquivo(d.fileUrl, d.fileName)) alert('Não foi possível abrir este arquivo. Ele pode estar corrompido — tente anexá-lo de novo.'); }}
+                  className="text-xs font-semibold text-[var(--primary)] flex items-center gap-1"
+                >
                   <Download size={12} /> Abrir arquivo
-                </a>
+                </button>
               )}
               <button onClick={() => confirm('Excluir este documento (e o arquivo, se houver)?') && deleteDocument(d.id)} className="text-xs font-semibold text-red-400 ml-auto flex items-center gap-1">
                 <Trash2 size={12} /> Excluir
