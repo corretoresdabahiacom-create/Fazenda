@@ -10,8 +10,9 @@
 
 import { firestoreGetDoc, firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
 import { lerReferencia, respostaOk, respostaParaRetentar, canceladoPorNoGateway } from './_webhookUtil';
+import { EnvGateways, anterioresAposTroca } from './_cancelamentoGateway';
 
-interface Env extends GoogleServiceAccountEnv {
+interface Env extends GoogleServiceAccountEnv, EnvGateways {
   PAYPAL_CLIENT_ID?: string;
   PAYPAL_CLIENT_SECRET?: string;
   PAYPAL_API_BASE?: string;
@@ -92,10 +93,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       if (event.event_type === 'BILLING.SUBSCRIPTION.ACTIVATED') {
         const { uid, plan } = lerReferencia(resource.custom_id);
         if (uid && (await assinaturaAtiva(resource.id))) {
+          // Assinatura nova no lugar de outra: a antiga fica registrada em
+          // assinaturasAnteriores, para o cancelamento alcançá-la também.
+          const atual = await firestoreGetDoc(env, 'subscriptions', uid);
+          const anteriores = anterioresAposTroca(atual, String(resource.id));
           await firestoreMergeDoc(env, 'subscriptions', uid, {
             status: 'Ativa',
             gateway: 'paypal',
             externalSubscriptionId: resource.id,
+            ...(anteriores ? { assinaturasAnteriores: anteriores } : {}),
             ...(plan ? { plan } : {}),
           });
         }
@@ -104,9 +110,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       if (event.event_type === 'PAYMENT.SALE.COMPLETED') {
         const { uid, plan } = lerReferencia(resource.custom || resource.custom_id);
         if (uid && (await assinaturaAtiva(resource.billing_agreement_id))) {
+          const atual = await firestoreGetDoc(env, 'subscriptions', uid);
+          const anteriores = typeof resource.billing_agreement_id === 'string'
+            ? anterioresAposTroca(atual, resource.billing_agreement_id)
+            : undefined;
           await firestoreMergeDoc(env, 'subscriptions', uid, {
+            ...(anteriores ? { assinaturasAnteriores: anteriores } : {}),
             status: 'Ativa',
             gateway: 'paypal',
+            // Reaponta a conta para a assinatura que está cobrando (ver o
+            // mesmo comentário no webhook do Stripe).
+            ...(typeof resource.billing_agreement_id === 'string'
+              ? { externalSubscriptionId: resource.billing_agreement_id }
+              : {}),
             lastPaymentDate: resource.create_time,
             lastPaymentValue: resource.amount?.total ? Number(resource.amount.total) : undefined,
             ...(plan ? { plan } : {}),

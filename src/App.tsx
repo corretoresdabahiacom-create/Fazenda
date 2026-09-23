@@ -980,13 +980,16 @@ export default function App() {
 
   // Novo fluxo de teste: 3 dias grátis sem precisar de cartão, depois um
   // convite pra cadastrar pagamento e testar por mais 7 dias (10 no
-  // total). Se um meio de pagamento já foi cadastrado (externalSubscriptionId
-  // existe), o próprio gateway cuida do período de teste dele e cobra
-  // sozinho depois — o app só respeita o status que o webhook define.
+  // total). Pagamento confirmado muda o status para "Ativa"; enquanto
+  // estiver em "Teste", o prazo de 10 dias vale — mesmo com um checkout
+  // aberto no gateway (ver testeVencido em shared/acessoAssinatura.ts).
   const trialDaysUsed = mySubscription?.status === SubscriptionStatus.TRIAL
     ? Math.floor((Date.now() - new Date(mySubscription.createdAt).getTime()) / (1000 * 60 * 60 * 24))
     : 0;
-  const hasPaymentMethodOnFile = !!mySubscription?.externalSubscriptionId;
+  // Em teste, só pagamento CONFIRMADO conta — e ele muda o status para
+  // Ativa. Um id de checkout aberto e abandonado (Mercado Pago "pending")
+  // não é forma de pagamento; antes ele escondia o aviso de fim do teste.
+  const hasPaymentMethodOnFile = false;
 
   // Pedido de novo aceite dos Termos (ver versaoTermosAceita acima).
   const precisaReaceitarTermos =

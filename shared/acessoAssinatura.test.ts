@@ -26,11 +26,27 @@ describe('Teste grátis', () => {
     expect(modoDeAcesso({ status: 'Teste', createdAt: haDias(10) }, AGORA)).toBe('somente_leitura');
   });
 
-  it('com meio de pagamento cadastrado, quem manda é o gateway', () => {
-    // O webhook do gateway é que define o status; o app não vence o teste
-    // por conta própria de quem já pôs cartão.
+  it('checkout aberto e abandonado (id no gateway, pagamento não confirmado) NÃO segura o teste', () => {
+    // O Mercado Pago cria a assinatura "pending" ao abrir o checkout. Antes
+    // isso bastava para o teste nunca vencer.
     expect(modoDeAcesso(
-      { status: 'Teste', createdAt: haDias(60), externalSubscriptionId: 'I-ABC123' },
+      { status: 'Teste', createdAt: haDias(60), externalSubscriptionId: 'mp-pendente-123', gateway: 'mercadopago' },
+      AGORA,
+    )).toBe('somente_leitura');
+  });
+
+  it('cliente que PAGOU há pouco e ficou "Teste" por engano (webhook antigo) não é travado', () => {
+    expect(modoDeAcesso(
+      { status: 'Teste', createdAt: haDias(200), lastPaymentDate: haDias(10), externalSubscriptionId: 'mp-pend' },
+      AGORA,
+    )).toBe('completo');
+    // ...mas pagamento velho não segura o teste para sempre
+    expect(modoDeAcesso({ status: 'Teste', createdAt: haDias(200), lastPaymentDate: haDias(60) }, AGORA)).toBe('somente_leitura');
+  });
+
+  it('dentro dos 10 dias, checkout pendente não muda nada: acesso completo', () => {
+    expect(modoDeAcesso(
+      { status: 'Teste', createdAt: haDias(4), externalSubscriptionId: 'mp-pendente-123' },
       AGORA,
     )).toBe('completo');
   });

@@ -44,6 +44,9 @@ export interface AssinaturaParaAcesso {
 /** Dias de teste antes de exigir assinatura (3 grátis + 7 com cartão). */
 export const DIAS_DE_TESTE = 10;
 
+/** Pagamento aprovado há menos que isto impede o teste de "vencer". */
+export const DIAS_PAGAMENTO_RECENTE = 35;
+
 /**
  * Status em que o admin ou o gateway já disseram que a conta não deve
  * mais operar. "Atrasada" NÃO entra: uma falha pontual de pagamento vira
@@ -60,12 +63,26 @@ const STATUS_TESTE: readonly string[] = ['Teste', 'Trial'];
  */
 export const TELAS_SO_PARA_ASSINANTE: readonly string[] = ['cotacoes', 'consultor-ia'];
 
-/** true se o período de teste acabou sem meio de pagamento cadastrado. */
+/** true se o período de teste acabou sem pagamento confirmado. */
 export function testeVencido(sub: AssinaturaParaAcesso | null | undefined, agora?: string | number | Date): boolean {
   if (!sub || !STATUS_TESTE.includes(String(sub.status ?? ''))) return false;
-  // Com meio de pagamento na conta, quem controla o teste é o gateway —
-  // o app só respeita o status que o webhook gravar.
-  if (sub.externalSubscriptionId) return false;
+  // ANTES havia aqui "com externalSubscriptionId, o teste nunca vence".
+  // Defeito real (23/09/2026): o Mercado Pago cria a assinatura como
+  // "pending" assim que a pessoa ABRE o checkout, e o webhook gravava o id
+  // dela com status "Teste". Quem abria o pagamento e desistia ficava em
+  // teste para sempre, com acesso completo sem pagar.
+  // Pagamento confirmado sempre vira "Ativa" pelos webhooks (Mercado Pago
+  // "authorized", Stripe checkout concluído, PayPal "ACTIVATED"), então
+  // "Teste" significa pagamento NÃO confirmado — e o prazo vale.
+  //
+  // EXCEÇÃO — quem pagou nos últimos 35 dias. A versão antiga do webhook
+  // do Mercado Pago gravava "Teste" por cima de quem JÁ PAGAVA pelo Stripe
+  // ou PayPal e só abriu um checkout do Mercado Pago. Sem esta exceção,
+  // esses clientes pagantes cairiam em somente leitura no dia do deploy.
+  // O próximo pagamento deles devolve o status para "Ativa" sozinho.
+  const base0 = agora === undefined ? Date.now() : new Date(agora).getTime();
+  const pagou = Date.parse(String(sub.lastPaymentDate ?? ''));
+  if (isFinite(pagou) && isFinite(base0) && base0 - pagou < DIAS_PAGAMENTO_RECENTE * 86_400_000) return false;
   const inicio = Date.parse(String(sub.createdAt ?? ''));
   // Sem data de criação legível não dá pra afirmar que venceu. Na dúvida,
   // NÃO tira o acesso de ninguém: o prejuízo de travar um assinante em

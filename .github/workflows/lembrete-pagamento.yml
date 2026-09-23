@@ -1,0 +1,50 @@
+name: Lembrete de pagamento nao confirmado
+
+# Todo dia, avisa quem terminou o teste sem confirmar o pagamento: aviso
+# no app + notificacao push, no maximo 3 vezes por conta, com 7 dias de
+# intervalo. A regra fica em shared/lembretePagamento.ts.
+#
+# Roda aqui, e nao no Cloudflare, porque as Pages Functions nao tem
+# tarefa agendada e o plano gratuito limita cada execucao a 10 ms de CPU.
+#
+# PRECISA de tres segredos do repositorio (Settings > Secrets and
+# variables > Actions > New repository secret), os mesmos do Cloudflare:
+#   FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY
+
+on:
+  schedule:
+    # 12:00 UTC = 09:00 em Brasilia: hora comercial, nao acorda ninguem.
+    - cron: '0 12 * * *'
+  workflow_dispatch:
+    inputs:
+      simular:
+        description: 'So listar quem receberia, sem enviar nada'
+        type: boolean
+        default: true
+
+concurrency:
+  group: lembrete-pagamento
+  cancel-in-progress: false
+
+jobs:
+  lembrar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Enviar lembretes
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_CLIENT_EMAIL: ${{ secrets.FIREBASE_CLIENT_EMAIL }}
+          FIREBASE_PRIVATE_KEY: ${{ secrets.FIREBASE_PRIVATE_KEY }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.simular }}" = "true" ]; then
+            npx tsx scripts/lembrete-pagamento.ts --simular
+          else
+            npx tsx scripts/lembrete-pagamento.ts
+          fi

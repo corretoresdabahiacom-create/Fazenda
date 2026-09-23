@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { collection, onSnapshot, doc, updateDoc, arrayUnion } from 'firebase/firestore';
+import { collection, onSnapshot, doc, updateDoc, arrayUnion, query, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { AdminNotification, UserDirectoryEntry } from '../types';
 import { Megaphone, X } from 'lucide-react';
@@ -16,12 +16,36 @@ export default function AdminNotificationsBanner({ uid }: { uid: string }) {
   const [notifications, setNotifications] = useState<AdminNotification[]>([]);
   const [myEntry, setMyEntry] = useState<UserDirectoryEntry | null>(null);
 
+  // TRÊS consultas filtradas, e não a coleção inteira.
+  //
+  // Defeito real encontrado em 23/09/2026: a tela lia a coleção inteira,
+  // mas a regra do Firestore só deixa o usuário ler os avisos gerais e os
+  // endereçados a ELE. As regras não filtram resultados — uma consulta que
+  // PODERIA trazer aviso individual de outra pessoa é recusada por
+  // inteiro. Resultado: para qualquer usuário que não fosse admin, a
+  // consulta falhava e nenhum aviso do Painel Admin aparecia, nunca.
+  // Cada consulta abaixo só pode trazer documentos que a regra permite.
   useEffect(() => {
-    const unsub1 = onSnapshot(collection(db, 'adminNotifications'), (snap) => {
-      setNotifications(snap.docs.map(d => d.data() as AdminNotification));
-    }, () => setNotifications([]));
-    return unsub1;
-  }, []);
+    if (!uid) return;
+    const partes: Record<string, AdminNotification[]> = { all: [], filtered: [], minhas: [] };
+    const publicar = () => {
+      const porId = new Map<string, AdminNotification>();
+      for (const lista of Object.values(partes)) for (const n of lista) porId.set(n.id, n);
+      setNotifications([...porId.values()]);
+    };
+    const ouvir = (chave: string, q: ReturnType<typeof query>) =>
+      onSnapshot(q, (snap) => {
+        partes[chave] = snap.docs.map(d => ({ ...(d.data() as AdminNotification), id: d.id }));
+        publicar();
+      }, () => { partes[chave] = []; publicar(); });
+    const col = collection(db, 'adminNotifications');
+    const unsubs = [
+      ouvir('all', query(col, where('targetType', '==', 'all'))),
+      ouvir('filtered', query(col, where('targetType', '==', 'filtered'))),
+      ouvir('minhas', query(col, where('targetUserId', '==', uid))),
+    ];
+    return () => unsubs.forEach(u => u());
+  }, [uid]);
 
   useEffect(() => {
     if (!uid) return;
@@ -33,6 +57,12 @@ export default function AdminNotificationsBanner({ uid }: { uid: string }) {
 
   function appliesToMe(n: AdminNotification): boolean {
     if (n.readBy?.includes(uid)) return false;
+    // Só avisos dos últimos 30 dias. Como a consulta antiga nunca
+    // funcionou para usuários comuns, ninguém chegou a ver nem fechar os
+    // avisos já enviados — sem este corte, TODOS apareceriam de uma vez
+    // no primeiro acesso depois da correção, inclusive os velhos.
+    const criado = Date.parse(String(n.createdAt || ''));
+    if (!isFinite(criado) || Date.now() - criado > 30 * 86_400_000) return false;
     if (n.targetType === 'all') return true;
     if (n.targetType === 'individual') return n.targetUserId === uid;
     if (n.targetType === 'filtered' && n.filter) {

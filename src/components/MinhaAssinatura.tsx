@@ -122,7 +122,9 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
   const trialDaysUsed = isTrial
     ? Math.floor((Date.now() - new Date(sub.createdAt).getTime()) / (1000 * 60 * 60 * 24))
     : 0;
-  const hasPaymentMethodOnFile = !!sub.externalSubscriptionId;
+  // Em teste, só pagamento CONFIRMADO conta (e ele muda o status para
+  // Ativa). Um id de checkout aberto e abandonado não é forma de pagamento.
+  const hasPaymentMethodOnFile = false;
   const inFreePhase = isTrial && trialDaysUsed < 3 && !hasPaymentMethodOnFile;
   const inExtendedTrial = isTrial && trialDaysUsed >= 3 && !hasPaymentMethodOnFile;
   const daysLeftFree = Math.max(0, 3 - trialDaysUsed);

@@ -125,9 +125,11 @@ service cloud.firestore {
         && sub.get(campo, '').split('T')[0] >= dia;
     }
 
-    // Com meio de pagamento cadastrado (externalSubscriptionId), quem
-    // controla o teste é o gateway — o app só respeita o status que o
-    // webhook gravar.
+    // externalSubscriptionId NÃO segura mais o teste (23/09/2026): o
+    // Mercado Pago grava um id "pending" só de abrir o checkout, e quem
+    // desistia ficava em teste para sempre. Pagamento confirmado vira
+    // "Ativa"; "Teste" é pagamento não confirmado. (Espelho de testeVencido
+    // em shared/acessoAssinatura.ts.)
     //
     // A comparação é por DIA, em texto: createdAt é string ISO e as
     // regras não sabem converter texto em data. Comparar "AAAA-MM-DD" com
@@ -147,7 +149,9 @@ service cloud.firestore {
     //   3. só então a comparação de dia.
     function testeVencidoNasRegras(sub) {
       return (sub.get('status', '') == 'Teste' || sub.get('status', '') == 'Trial')
-          && sub.get('externalSubscriptionId', '') == ''
+          // Pagou nos últimos 35 dias: não vence (espelho de
+          // DIAS_PAGAMENTO_RECENTE; 36 aqui, pela comparação por dia).
+          && !diaDoCampoAPartirDe(sub, 'lastPaymentDate', diaIso(request.time - duration.value(36, 'd')))
           && sub.get('createdAt', '') is string
           && sub.get('createdAt', '').size() >= 10
           && sub.get('createdAt', '').split('T')[0] < diaIso(request.time - duration.value(10, 'd'));
@@ -628,12 +632,14 @@ service cloud.firestore {
         // nem como status bloqueado: quem criasse a própria assinatura
         // com eles tinha acesso completo para sempre.
         && incoming().status in ['Teste', 'Trial']
+        // LISTA FECHADA de campos (é o que FirebaseContext grava no 1º
+        // login). Uma lista de campos PROIBIDOS deixava passar campos
+        // novos — ex.: assinaturasAnteriores, que o cancelamento usa para
+        // saber o que cancelar no gateway. Com ela, alguém poderia pôr ali
+        // o id da assinatura de OUTRO cliente. (Os endpoints de
+        // cancelamento também conferem o dono no gateway.)
+        && incoming().keys().hasOnly(['userId', 'email', 'plan', 'status', 'createdAt', 'paid'])
         && (!('paid' in incoming()) || incoming().paid == false)
-        && !('customPrice' in incoming())
-        && !incoming().keys().hasAny(['lastPaymentDate', 'lastPaymentValue', 'currentPeriodEnd',
-                                      'currentPeriodStart', 'gateway', 'externalSubscriptionId',
-                                      'externalCustomerId', 'paymentHistory',
-                                      'canceledAt', 'cancelledAt', 'canceledBy'])
         // createdAt é o relógio do teste: obrigatório, em texto ISO, e
         // não pode estar no futuro. Sem ele, ou com 2099, o teste nunca
         // venceria.
@@ -693,7 +699,23 @@ service cloud.firestore {
           resource.data.targetUserId == request.auth.uid
         )
       );
-      allow create, update, delete: if isBootstrapAdminEmail();
+      allow create, delete: if isBootstrapAdminEmail();
+      // O usuário só pode marcar o aviso como LIDO: acrescentar o PRÓPRIO
+      // uid em readBy, e nada mais. Antes o update era só do admin, e o
+      // "X" que fecha o aviso falhava em silêncio — o aviso voltava a
+      // cada visita.
+      allow update: if isBootstrapAdminEmail() || (
+        isSignedIn()
+        && (resource.data.get('targetType', '') != 'individual'
+            || resource.data.get('targetUserId', '') == request.auth.uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
+        && request.resource.data.readBy is list
+        && request.resource.data.readBy.toSet()
+             .difference(resource.data.get('readBy', []).toSet()) == [request.auth.uid].toSet()
+        // ...e sem tirar ninguém que já estava lá.
+        && resource.data.get('readBy', []).toSet()
+             .difference(request.resource.data.readBy.toSet()).size() == 0
+      );
     }
 
     // Avisos de erro enviados pelo rodapé, em qualquer tela.

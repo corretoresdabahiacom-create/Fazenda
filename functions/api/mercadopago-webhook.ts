@@ -16,8 +16,9 @@ import {
   iguaisTempoConstante, planoValido, respostaOk, respostaParaRetentar,
   pagamentoAnteriorAoCancelamento, canceladoPorNoGateway,
 } from './_webhookUtil';
+import { EnvGateways, anterioresAposTroca } from './_cancelamentoGateway';
 
-interface Env extends GoogleServiceAccountEnv {
+interface Env extends GoogleServiceAccountEnv, EnvGateways {
   MERCADOPAGO_ACCESS_TOKEN?: string;
   MERCADOPAGO_WEBHOOK_SECRET?: string;
 }
@@ -102,36 +103,74 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         const preapproval = (await res.json()) as any;
         const uid = preapproval.external_reference;
         if (uid) {
-          const statusMap: Record<string, string> = {
-            authorized: 'Ativa',
-            paused: 'Suspensa',
-            cancelled: 'Cancelada',
-            pending: 'Teste',
-          };
           // O plano vem do título criado no checkout: "Agro Gestão — Plano X".
           const plan = planoValido(String(preapproval.reason || '').split('Plano ').pop());
           const atual = await firestoreGetDoc(env, 'subscriptions', uid);
-          const novoStatus = statusMap[preapproval.status] || 'Teste';
-          // Aviso de uma assinatura ANTIGA (cancelada) chegando depois de
-          // a pessoa assinar de novo: não pode derrubar a assinatura nova.
-          if (
-            novoStatus === 'Cancelada'
-            && typeof atual?.externalSubscriptionId === 'string'
-            && atual.externalSubscriptionId
-            && atual.externalSubscriptionId !== preapproval.id
-          ) {
-            return respostaOk();
+          const idNoApp = typeof atual?.externalSubscriptionId === 'string' ? atual.externalSubscriptionId : '';
+          const agora = new Date().toISOString();
+
+          if (preapproval.status === 'authorized') {
+            // Pagamento confirmado: esta passa a ser a assinatura da conta
+            // (inclusive quando é uma assinatura NOVA de quem tinha
+            // cancelado). Se havia outra (Stripe, PayPal ou outro checkout
+            // do Mercado Pago), ela fica registrada em assinaturasAnteriores
+            // para o cancelamento alcançá-la também.
+            const anteriores = anterioresAposTroca(atual, String(preapproval.id));
+            await firestoreMergeDoc(env, 'subscriptions', uid, {
+              ...(anteriores ? { assinaturasAnteriores: anteriores } : {}),
+              status: 'Ativa',
+              gateway: 'mercadopago',
+              externalSubscriptionId: preapproval.id,
+              currentPeriodStart: preapproval.auto_recurring?.start_date,
+              currentPeriodEnd: preapproval.auto_recurring?.end_date,
+              checkoutPendente: null,
+              ...(plan ? { plan } : {}),
+            });
+          } else if (preapproval.status === 'paused' || preapproval.status === 'cancelled') {
+            // Pausa/cancelamento só valem para a assinatura QUE ESTÁ NA
+            // CONTA. Um checkout antigo, ou um que a pessoa abriu e
+            // abandonou (o Mercado Pago o encerra como "cancelled"), não
+            // pode derrubar a assinatura nova nem transformar um teste em
+            // "Cancelada".
+            if (!idNoApp || idNoApp !== preapproval.id) {
+              if (atual?.checkoutPendente?.id === preapproval.id) {
+                await firestoreMergeDoc(env, 'subscriptions', uid, { checkoutPendente: null });
+              }
+              return respostaOk();
+            }
+            const novoStatus = preapproval.status === 'paused' ? 'Suspensa' : 'Cancelada';
+            const quemCancelou = novoStatus === 'Cancelada' ? canceladoPorNoGateway(atual) : undefined;
+            await firestoreMergeDoc(env, 'subscriptions', uid, {
+              status: novoStatus,
+              ...(quemCancelou ? { canceledBy: quemCancelou, canceledAt: agora } : {}),
+              gateway: 'mercadopago',
+            });
+          } else {
+            // "pending" (e qualquer status desconhecido): a pessoa ABRIU o
+            // checkout, mas o pagamento não foi confirmado.
+            //
+            // ANTES: isto gravava status "Teste" + externalSubscriptionId,
+            // e o id fazia o teste nunca vencer — quem abria o pagamento e
+            // desistia ficava com acesso completo para sempre. Também
+            // sobrescrevia o id da assinatura real de quem já pagava.
+            //
+            // Agora só fica registrado que há um checkout pendente (o
+            // lembrete de pagamento usa isso). Status, gateway e id da
+            // assinatura não mudam: sem confirmação, o prazo do teste vale.
+            // Sem registro de assinatura na conta, nada é gravado: um
+            // documento só com "checkoutPendente" (sem status) faria o app
+            // tratar a conta como acesso completo para sempre.
+            if (!atual) return respostaOk();
+            await firestoreMergeDoc(env, 'subscriptions', uid, {
+              checkoutPendente: {
+                gateway: 'mercadopago',
+                id: String(preapproval.id || ''),
+                desde: atual?.checkoutPendente?.id === preapproval.id && atual?.checkoutPendente?.desde
+                  ? atual.checkoutPendente.desde
+                  : agora,
+              },
+            });
           }
-          const quemCancelou = novoStatus === 'Cancelada' ? canceladoPorNoGateway(atual) : undefined;
-          await firestoreMergeDoc(env, 'subscriptions', uid, {
-            status: novoStatus,
-            ...(quemCancelou ? { canceledBy: quemCancelou, canceledAt: new Date().toISOString() } : {}),
-            gateway: 'mercadopago',
-            externalSubscriptionId: preapproval.id,
-            currentPeriodStart: preapproval.auto_recurring?.start_date,
-            currentPeriodEnd: preapproval.auto_recurring?.end_date,
-            ...(plan && preapproval.status === 'authorized' ? { plan } : {}),
-          });
         }
       }
 

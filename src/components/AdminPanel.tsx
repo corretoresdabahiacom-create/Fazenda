@@ -294,7 +294,7 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
   }
 
   function trialPhase(sub?: Subscription): 'free' | 'extended' | null {
-    if (!sub || sub.status !== SubscriptionStatus.TRIAL || sub.externalSubscriptionId) return null;
+    if (!sub || sub.status !== SubscriptionStatus.TRIAL) return null;
     const d = daysSince(sub.createdAt);
     if (d === null) return null;
     if (d < 3) return 'free';
@@ -317,24 +317,56 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
     return true;
   });
 
+  const [cancelandoUid, setCancelandoUid] = useState<string | null>(null);
+
   async function updateStatus(uid: string, status: SubscriptionStatus, reason?: string) {
+    // CANCELAR passa pelo servidor, que cancela NA HORA a cobrança no
+    // Mercado Pago / Stripe / PayPal e só depois marca "Cancelada"
+    // (functions/api/admin-cancelar-assinatura.ts). Antes este botão só
+    // trocava o status aqui — a cobrança continuava no cartão do cliente.
+    if (status === SubscriptionStatus.CANCELADA) {
+      const email = users.find(u => u.userId === uid)?.email || uid;
+      if (!confirm(`Cancelar a assinatura de ${email}?\n\nA cobrança recorrente será cancelada agora no meio de pagamento (Mercado Pago, Stripe ou PayPal) e a conta passa a somente leitura imediatamente.`)) return;
+      setCancelandoUid(uid);
+      try {
+        const res = await authFetch('/api/admin-cancelar-assinatura', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid, motivo: reason || 'Cancelado pelo admin' }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.error || `Falha ao cancelar (HTTP ${res.status}).`);
+        } else {
+          const base = data.cobrancaCancelada
+            ? 'Cancelado. A cobrança recorrente foi cancelada no meio de pagamento e a conta está em somente leitura.'
+            : 'Cancelado. Nenhuma cobrança recorrente ativa desta conta foi encontrada no meio de pagamento; a conta está em somente leitura.';
+          // Id ligado à conta que, segundo o gateway, é de OUTRO usuário:
+          // não foi tocado. Pode ser registro antigo — confira à mão.
+          const estranhos: string[] = Array.isArray(data.deOutroDono) ? data.deOutroDono : [];
+          alert(estranhos.length
+            ? `${base}\n\nATENÇÃO: ${estranhos.length} assinatura(s) registrada(s) nesta conta pertencem a outro usuário no meio de pagamento e NÃO foram canceladas: ${estranhos.join(', ')}. Confira no painel do Mercado Pago/Stripe/PayPal.`
+            : base);
+        }
+      } catch {
+        alert('A conexão caiu antes da resposta. Confira o status da conta e, se preciso, tente de novo — repetir é seguro.');
+      } finally {
+        setCancelandoUid(null);
+      }
+      return;
+    }
+
     const existing = subByUser(uid);
     await setDoc(doc(db, 'subscriptions', uid), stripUndefined({
       ...(existing || { userId: uid, email: users.find(u => u.userId === uid)?.email || '', plan: PlanTier.AGRO_TOTAL, createdAt: new Date().toISOString() }),
       status,
       suspendedReason: reason,
       suspendedBy: adminEmail,
-      // Cancelamento pelo admin (ex.: fraude, uso indevido) NÃO mantém o
-      // resto do período pago — só o do próprio usuário mantém. Ver
-      // canceladaAindaComAcesso em shared/acessoAssinatura.ts.
-      // Atenção: isto só muda o app; a cobrança no gateway, se houver,
-      // precisa ser cancelada no painel do Mercado Pago/Stripe/PayPal.
-      // Em qualquer outro status, o marcador de um cancelamento antigo é
-      // limpo ('' = sem marcador): um 'admin' esquecido negaria o período
-      // a um cancelamento legítimo futuro, e um 'user' esquecido daria o
+      // Fora do cancelamento, o marcador de um cancelamento antigo é limpo
+      // ('' = sem marcador): um 'admin' esquecido negaria o período a um
+      // cancelamento legítimo futuro, e um 'user' esquecido daria o
       // período a uma conta que o admin suspendesse.
-      canceledBy: status === SubscriptionStatus.CANCELADA ? 'admin' : '',
-      ...(status === SubscriptionStatus.CANCELADA ? { canceledAt: new Date().toISOString() } : {}),
+      canceledBy: '',
     }), { merge: true });
   }
 
@@ -430,7 +462,7 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
                       <button title="Ativar" onClick={() => updateStatus(u.userId, SubscriptionStatus.ATIVA)} className="p-1.5 rounded-lg bg-green-50 text-green-600 hover:bg-green-100"><CheckCircle2 size={14} /></button>
                       <button title="Suspender" onClick={() => updateStatus(u.userId, SubscriptionStatus.SUSPENSA, 'Suspenso pelo admin')} className="p-1.5 rounded-lg bg-orange-50 text-orange-600 hover:bg-orange-100"><ShieldOff size={14} /></button>
                       <button title="Bloquear" onClick={() => updateStatus(u.userId, SubscriptionStatus.BLOQUEADA, 'Bloqueado pelo admin')} className="p-1.5 rounded-lg bg-red-50 text-red-700 hover:bg-red-100"><Ban size={14} /></button>
-                      <button title="Cancelar" onClick={() => updateStatus(u.userId, SubscriptionStatus.CANCELADA)} className="p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200"><X size={14} /></button>
+                      <button title="Cancelar (também no meio de pagamento)" disabled={cancelandoUid === u.userId} onClick={() => updateStatus(u.userId, SubscriptionStatus.CANCELADA)} className="p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 disabled:opacity-50"><X size={14} /></button>
                       <button title={u.deleted ? 'Restaurar' : 'Excluir'} onClick={() => toggleDeleted(u)} className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100"><Trash2 size={14} /></button>
                     </div>
                   </td>

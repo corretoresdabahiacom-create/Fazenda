@@ -213,9 +213,9 @@ const SECTIONS: Section[] = [
     content: [
       'Toda conta nova tem 3 dias de acesso completo e grátis, sem precisar cadastrar nenhum pagamento.',
       'Depois dos 3 dias, esta tela convida você a assinar um plano para ganhar mais 7 dias de teste (10 no total) — nesses 7 dias você pode cancelar a qualquer momento sem pagar nada. Se não cancelar até lá, a primeira mensalidade é debitada automaticamente.',
-      'Se os 10 dias passarem sem uma forma de pagamento cadastrada, a conta passa a somente leitura: tudo o que você cadastrou continua visível e exportável, mas não dá para cadastrar nem alterar nada, e as telas de Cotações e Consultor Rural IA ficam fechadas até você assinar um plano.',
+      'Se os 10 dias passarem sem uma forma de pagamento cadastrada, a conta passa a somente leitura: tudo o que você cadastrou continua visível e exportável, mas não dá para cadastrar nem alterar nada, e as telas de Cotações e Consultor Rural IA ficam fechadas até você assinar um plano. Isso vale também para quem abriu o pagamento e não concluiu: sem pagamento confirmado, o prazo do teste vale normalmente. Nesse caso você recebe um lembrete no app (e no celular, se ativou as notificações) — no máximo 3, com uma semana de intervalo.',
       'Mostra seu plano atual, valor mensal, data de validade e último pagamento, além de recomendar os outros planos disponíveis.',
-      'Você pode cancelar sua assinatura a qualquer momento por aqui — o acesso completo continua até o fim do período já pago (a tela mostra a data), e só depois a conta passa a somente leitura.',
+      'Você pode cancelar sua assinatura a qualquer momento por aqui. A cobrança é cancelada na hora no meio de pagamento (Mercado Pago, Stripe ou PayPal), e o acesso completo continua até o fim do período já pago (a tela mostra a data); só depois a conta passa a somente leitura.',
       'Se sua conta ficar "Suspensa" ou "Bloqueada" pelo administrador, ela também passa a somente leitura (sem Cotações e Consultor Rural IA) até a situação ser regularizada.',
     ],
   },

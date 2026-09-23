@@ -766,6 +766,13 @@ export interface Subscription {
   canceledBy?: 'user' | 'admin' | 'usuario_sem_periodo' | '';
   suspendedReason?: string;
   suspendedBy?: string; // e-mail do admin que suspendeu/bloqueou
+  // Checkout aberto no gateway e ainda não pago (gravado pelo webhook do
+  // Mercado Pago). NÃO é forma de pagamento: o teste vence normalmente.
+  checkoutPendente?: { gateway: string; id: string; desde: string } | null;
+  // Lembretes de pagamento enviados pela tarefa diária
+  // (scripts/lembrete-pagamento.ts).
+  lembretePagamentoEnviados?: number;
+  lembretePagamentoUltimoEm?: string;
 }
 
 // Índice leve de usuários — criado/atualizado no cadastro e no login,

@@ -16,13 +16,14 @@ import {
   iguaisTempoConstante, planoValido, respostaOk, respostaParaRetentar,
   pagamentoAnteriorAoCancelamento, canceladoPorNoGateway,
 } from './_webhookUtil';
+import { EnvGateways, anterioresAposTroca } from './_cancelamentoGateway';
 
 // Janela aceita entre a assinatura do Stripe e o recebimento (recomendação
 // oficial: 5 min). Sem ela, um aviso antigo capturado poderia ser
 // reenviado depois — ex: reativar uma assinatura já cancelada.
 const TOLERANCIA_SEGUNDOS = 300;
 
-interface Env extends GoogleServiceAccountEnv {
+interface Env extends GoogleServiceAccountEnv, EnvGateways {
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
 }
@@ -96,9 +97,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         const uid = obj.client_reference_id || obj.metadata?.uid;
         const ativa = await assinaturaStripeAtiva(env, obj.subscription);
         const atual = uid ? await firestoreGetDoc(env, 'subscriptions', uid) : null;
-        // Com cancel_at_period_end a assinatura segue "active" no Stripe
-        // até o fim do período — então um reenvio antigo passaria pela
-        // checagem acima. Só um reenvio da MESMA assinatura pode ser
+        // Defesa extra: o cancelamento pelo app encerra a assinatura na
+        // hora no Stripe (DELETE), então a checagem acima já barra reenvios
+        // dela — mas se essa consulta falhar (null), um reenvio antigo
+        // passaria. Só um reenvio da MESMA assinatura pode ser
         // "antigo"; assinatura diferente da gravada é, por definição, uma
         // nova (quem cancelou e assinou de novo) e sempre vale. A data
         // usada é a do EVENTO (event.created, mantida nos reenvios), não
@@ -110,7 +112,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         );
         if (uid && ativa !== false && !antigo) {
           const plan = planoValido(obj.metadata?.plan);
+          // Assinatura nova no lugar de outra: a antiga fica registrada em
+          // assinaturasAnteriores, para o cancelamento alcançá-la também.
+          const anteriores = typeof obj.subscription === 'string' ? anterioresAposTroca(atual, obj.subscription) : undefined;
           await firestoreMergeDoc(env, 'subscriptions', uid, {
+            ...(anteriores ? { assinaturasAnteriores: anteriores } : {}),
             status: 'Ativa',
             gateway: 'stripe',
             externalSubscriptionId: obj.subscription,
@@ -137,6 +143,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             ...(plan ? { plan } : {}),
             status: 'Ativa',
             gateway: 'stripe',
+            // O id da assinatura vai junto: se outro gateway o tinha
+            // sobrescrito (versão antiga do webhook do Mercado Pago), a
+            // conta volta a apontar para a assinatura que está cobrando —
+            // e o botão "Cancelar" volta a alcançá-la.
+            ...(typeof (obj.subscription || detalhes?.subscription) === 'string'
+              ? {
+                  externalSubscriptionId: obj.subscription || detalhes?.subscription,
+                  ...(() => {
+                    const ant = anterioresAposTroca(atual, obj.subscription || detalhes?.subscription);
+                    return ant ? { assinaturasAnteriores: ant } : {};
+                  })(),
+                }
+              : {}),
             ...(houvePagamento ? { lastPaymentDate: pagoEm, lastPaymentValue: obj.amount_paid / 100 } : {}),
             currentPeriodEnd: obj.lines?.data?.[0]?.period?.end
               ? new Date(obj.lines.data[0].period.end * 1000).toISOString()
