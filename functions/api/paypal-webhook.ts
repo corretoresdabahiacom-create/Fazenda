@@ -8,8 +8,8 @@
 // Variáveis de ambiente (mesmas do create-subscription-paypal, mais):
 //   PAYPAL_WEBHOOK_ID (mostrado ao criar o webhook no painel)
 
-import { firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
-import { lerReferencia, respostaOk, respostaParaRetentar } from './_webhookUtil';
+import { firestoreGetDoc, firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
+import { lerReferencia, respostaOk, respostaParaRetentar, canceladoPorNoGateway } from './_webhookUtil';
 
 interface Env extends GoogleServiceAccountEnv {
   PAYPAL_CLIENT_ID?: string;
@@ -116,15 +116,27 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
       if (event.event_type === 'PAYMENT.SALE.REFUSED') {
         const { uid } = lerReferencia(resource.custom || resource.custom_id);
-        if (uid) {
+        const atual = uid ? await firestoreGetDoc(env, 'subscriptions', uid) : null;
+        if (uid && atual?.status !== 'Cancelada') {
+          // Recusa antiga reenviada depois do cancelamento não pode trocar
+          // "Cancelada" por "Atrasada" — Atrasada tem acesso completo.
           await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Atrasada', gateway: 'paypal' });
         }
       }
 
       if (event.event_type === 'BILLING.SUBSCRIPTION.CANCELLED') {
         const { uid } = lerReferencia(resource.custom_id);
-        if (uid) {
-          await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Cancelada', gateway: 'paypal' });
+        const atual = uid ? await firestoreGetDoc(env, 'subscriptions', uid) : null;
+        // Cancelamento de uma assinatura ANTIGA não derruba a nova.
+        const outraAssinatura = typeof atual?.externalSubscriptionId === 'string'
+          && atual.externalSubscriptionId && atual.externalSubscriptionId !== resource.id;
+        if (uid && !outraAssinatura) {
+          const quemCancelou = canceladoPorNoGateway(atual);
+          await firestoreMergeDoc(env, 'subscriptions', uid, {
+            status: 'Cancelada',
+            gateway: 'paypal',
+            ...(quemCancelou ? { canceledBy: quemCancelou, canceledAt: new Date().toISOString() } : {}),
+          });
         }
       }
     } catch (error: any) {

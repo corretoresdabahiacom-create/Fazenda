@@ -90,8 +90,39 @@ service cloud.firestore {
     // `gateway` — sem `createdAt`. Bastava o admin devolver essa conta
     // para "Teste" e o produtor perdia a escrita inteira.
     function assinaturaPermiteEscrita(sub) {
-      return !(sub.get('status', '') in ['Bloqueada', 'Cancelada', 'Suspensa'])
+      return (!(sub.get('status', '') in ['Bloqueada', 'Cancelada', 'Suspensa'])
+              || canceladaAindaComAcesso(sub))
           && !testeVencidoNasRegras(sub);
+    }
+
+    // Transcrição de canceladaAindaComAcesso() em
+    // shared/acessoAssinatura.ts: quem cancela mantém o acesso até o fim
+    // do período já pago (último pagamento + 1 mês; fim da fatura no
+    // Stripe; ou o resto dos 10 dias de teste). Aqui "1 mês" vira 32
+    // dias e a comparação é pelo DIA escrito na data: o Mercado Pago
+    // grava a hora local com fuso (ex. "...T21:00:00-04:00"), que em UTC
+    // já é o dia seguinte. Com 32 dias a regra fica de 1 a 4 dias mais
+    // generosa que a tela — nunca mais dura, que é o lado errado.
+    // Só vale para cancelamento do próprio usuário (canceledBy 'user' ou
+    // ausente); ver shared/acessoAssinatura.ts.
+    function canceladaAindaComAcesso(sub) {
+      return sub.get('status', '') == 'Cancelada'
+        && sub.get('canceledBy', '') in ['', 'user', null]
+        && (
+        diaDoCampoAPartirDe(sub, 'lastPaymentDate', diaIso(request.time - duration.value(32, 'd')))
+        || (sub.get('gateway', '') == 'stripe'
+            && diaDoCampoAPartirDe(sub, 'currentPeriodEnd', diaIso(request.time)))
+        || diaDoCampoAPartirDe(sub, 'createdAt', diaIso(request.time - duration.value(10, 'd')))
+      );
+    }
+
+    // true se o campo é uma data ISO em texto cujo dia é >= `dia`.
+    // Campo ausente, não-texto ou curto demais dá false — nunca concede
+    // acesso, e nunca lê chave ausente (que seria erro de avaliação).
+    function diaDoCampoAPartirDe(sub, campo, dia) {
+      return sub.get(campo, '') is string
+        && sub.get(campo, '').size() >= 10
+        && sub.get(campo, '').split('T')[0] >= dia;
     }
 
     // Com meio de pagamento cadastrado (externalSubscriptionId), quem
@@ -581,30 +612,72 @@ service cloud.firestore {
       // a regra nao impunha. Agora impoe.
       // customPrice (valor negociado do Agro Total) é lido pelo servidor
       // na hora do checkout — por isso só o admin pode gravá-lo.
-      allow create: if isSignedIn() && request.auth.uid == uid
-        && incoming().status in ['Teste', 'Trial', 'Pendente', 'Inativa']
+      //
+      // Campos de PAGAMENTO também ficam de fora da criação pelo cliente:
+      // o acesso depois do cancelamento é calculado a partir deles
+      // (lastPaymentDate, currentPeriodEnd, gateway), e só os webhooks
+      // podem gravá-los. createdAt não pode estar no futuro — com uma
+      // data em 2099 o teste nunca venceria.
+      // O admin também cria (Painel Admin, para conta ainda sem assinatura
+      // — antes essa gravação era negada, porque create não tinha o ramo
+      // do admin).
+      allow create: if isBootstrapAdminEmail() || (isSignedIn() && request.auth.uid == uid
+        // Só "Teste"/"Trial" — é o que o app cria no primeiro login
+        // (FirebaseContext.syncUserDirectoryAndSubscription). "Pendente" e
+        // "Inativa" eram aceitos aqui, e nenhum dos dois conta como teste
+        // nem como status bloqueado: quem criasse a própria assinatura
+        // com eles tinha acesso completo para sempre.
+        && incoming().status in ['Teste', 'Trial']
         && (!('paid' in incoming()) || incoming().paid == false)
-        && !('customPrice' in incoming());
-      // Atualização normal (mudar plano, valores, status para ativo etc.)
-      // é reservada ao admin. Exceção: o próprio usuário pode CANCELAR a
-      // própria assinatura (só mudar o status para "Cancelada", sem tocar
-      // em plano, gateway ou histórico de pagamento).
-      // No cancelamento só o status (e datas de controle) pode mudar —
-      // antes dava para mudar customPrice, gateway etc. junto.
-      allow update: if isBootstrapAdminEmail() || (
-        isSignedIn() && request.auth.uid == uid &&
-        incoming().status == 'Cancelada' &&
-        request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['status', 'updatedAt', 'cancelledAt', 'canceledAt'])
-      );
+        && !('customPrice' in incoming())
+        && !incoming().keys().hasAny(['lastPaymentDate', 'lastPaymentValue', 'currentPeriodEnd',
+                                      'currentPeriodStart', 'gateway', 'externalSubscriptionId',
+                                      'externalCustomerId', 'paymentHistory',
+                                      'canceledAt', 'cancelledAt', 'canceledBy'])
+        // createdAt é o relógio do teste: obrigatório, em texto ISO, e
+        // não pode estar no futuro. Sem ele, ou com 2099, o teste nunca
+        // venceria.
+        && incoming().get('createdAt', '') is string
+        && incoming().get('createdAt', '').size() >= 10
+        && incoming().get('createdAt', '').split('T')[0] <= diaIso(request.time + duration.value(1, 'd')));
+      // Atualização é reservada ao admin e ao servidor.
+      //
+      // O CANCELAMENTO pelo próprio usuário não passa mais por aqui: ele é
+      // feito por /api/cancelar-assinatura, que primeiro cancela no
+      // gateway (Mercado Pago, Stripe ou PayPal) e só então marca
+      // "Cancelada". Antes a tela só trocava o status no Firestore — a
+      // cobrança continuava no cartão, e o próximo pagamento aprovado
+      // pelo webhook devolvia a conta para "Ativa".
+      allow update: if isBootstrapAdminEmail();
       allow delete: if isBootstrapAdminEmail();
+    }
+
+    // O campo "email" deste índice NÃO pode ser escolhido livremente pelo
+    // dono do documento. Antes podia: bastava um usuário gravar
+    // email: "admmeuarmazem@gmail.com" + o token do próprio celular no
+    // SEU registro para que /api/avisar-admin-erro (que procura os
+    // aparelhos do admin por e-mail) passasse a mandar para ELE o
+    // começo de cada aviso de erro de todos os outros usuários.
+    // (O endpoint também confere o uid no Firebase Authentication — esta
+    // regra é a segunda barreira, não a única.)
+    //
+    // Ao dono só é permitido: e-mail igual ao do próprio login, vazio,
+    // ou o mesmo que já estava gravado (gravações que não mexem no
+    // e-mail, como o token de push ou o aceite dos Termos, continuam
+    // passando). token.get(...) e map.get(...) evitam erro de avaliação
+    // em conta sem e-mail e em documento sem o campo.
+    function emailDoDiretorioValido() {
+      return incoming().get('email', '') == ''
+        || incoming().get('email', '') == request.auth.token.get('email', '')
+        || (resource != null && incoming().get('email', '') == resource.data.get('email', ''));
     }
 
     match /userDirectory/{uid} {
       allow get: if isSignedIn() && (request.auth.uid == uid || isBootstrapAdminEmail());
       allow list: if isBootstrapAdminEmail();
-      allow create: if isSignedIn() && request.auth.uid == uid;
-      allow update: if isSignedIn() && (request.auth.uid == uid || isBootstrapAdminEmail());
+      allow create: if isSignedIn() && request.auth.uid == uid && emailDoDiretorioValido();
+      allow update: if isBootstrapAdminEmail()
+        || (isSignedIn() && request.auth.uid == uid && emailDoDiretorioValido());
       allow delete: if isBootstrapAdminEmail();
     }
 
@@ -621,6 +694,54 @@ service cloud.firestore {
         )
       );
       allow create, update, delete: if isBootstrapAdminEmail();
+    }
+
+    // Avisos de erro enviados pelo rodapé, em qualquer tela.
+    //
+    // O usuário CRIA o próprio aviso e não lê mais nada: a lista inteira
+    // é do admin. Sem restringir a leitura, qualquer pessoa logada veria
+    // os relatos das outras — que podem conter descrição de dados da
+    // fazenda alheia ("meu lote 14 sumiu da tela").
+    //
+    // A criação passa por podeEscreverDados() de propósito? NÃO. Conta em
+    // somente leitura precisa PODER avisar que algo está errado — inclusive
+    // avisar que está travada. Barrar o canal de suporte de quem está com
+    // problema seria o contrário do que ele existe pra fazer.
+    // A LISTA DE CAMPOS É FECHADA (hasOnly). Sem isso, a regra só
+    // conferia "mensagem" e "tela": qualquer conta logada podia gravar,
+    // no mesmo documento, campos extras de até 1 MiB cada — a cota de
+    // tamanho de documento do Firestore — e repetir isso à vontade. O
+    // canal de suporte viraria armazenamento grátis dentro do banco do
+    // aplicativo, e a tela do admin teria que carregar esse lixo.
+    match /errorReports/{id} {
+      allow get, list: if isBootstrapAdminEmail();
+      allow create: if isSignedIn()
+        && incoming().keys().hasOnly(
+             ['id', 'mensagem', 'tela', 'email', 'uid', 'userAgent', 'appVersao', 'criadoEm', 'resolvido'])
+        && incoming().keys().hasAll(
+             ['id', 'mensagem', 'tela', 'email', 'uid', 'userAgent', 'appVersao', 'criadoEm', 'resolvido'])
+        && incoming().id == id
+        && incoming().mensagem is string
+        && incoming().mensagem.size() > 0
+        && incoming().mensagem.size() <= 2000
+        && incoming().tela is string && incoming().tela.size() <= 100
+        && incoming().userAgent is string && incoming().userAgent.size() <= 300
+        && incoming().appVersao is string && incoming().appVersao.size() <= 40
+        && incoming().criadoEm is string && incoming().criadoEm.size() <= 40
+        && incoming().resolvido == false
+        // O e-mail do relato é o e-mail da conta, não um texto livre: o
+        // admin clica nele para responder. Deixá-lo solto permitia
+        // registrar aviso assinado com o endereço de outra pessoa —
+        // e mandar o admin responder para quem nunca escreveu.
+        // token.get(...) e não token.email: conta sem e-mail no token
+        // (telefone, anônima) faria a regra dar erro de avaliação.
+        && (incoming().email == null
+            || (incoming().email is string && incoming().email == request.auth.token.get('email', '')))
+        // O relato tem que vir assinado por quem está enviando — sem
+        // isso dava pra registrar aviso em nome de outra conta.
+        && incoming().uid == request.auth.uid;
+      // Marcar como resolvido e anotar é tarefa do admin.
+      allow update, delete: if isBootstrapAdminEmail();
     }
 
     match /advertisements/{id} {

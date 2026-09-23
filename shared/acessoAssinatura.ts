@@ -27,6 +27,18 @@ export interface AssinaturaParaAcesso {
   createdAt?: string | null;
   /** Preenchido quando o gateway já tem um meio de pagamento na conta. */
   externalSubscriptionId?: string | null;
+  /** Último pagamento aprovado — gravado só pelos webhooks dos gateways. */
+  lastPaymentDate?: string | null;
+  /** Fim do período cobrado. Só é confiável quando vem do Stripe (ver abaixo). */
+  currentPeriodEnd?: string | null;
+  gateway?: string | null;
+  /**
+   * Quem cancelou. Só 'user' (ou ausente — cancelamento feito direto no
+   * site do gateway) dá direito ao resto do período. 'admin' (cancelamento
+   * pelo administrador, ex.: fraude) e 'usuario_sem_periodo' (conta que já
+   * estava Suspensa/Bloqueada quando pediu o cancelamento) não dão.
+   */
+  canceledBy?: string | null;
 }
 
 /** Dias de teste antes de exigir assinatura (3 grátis + 7 com cartão). */
@@ -65,6 +77,59 @@ export function testeVencido(sub: AssinaturaParaAcesso | null | undefined, agora
   return dias >= DIAS_DE_TESTE;
 }
 
+function somarUmMes(ms: number): number {
+  const d = new Date(ms);
+  d.setUTCMonth(d.getUTCMonth() + 1);
+  return d.getTime();
+}
+
+/**
+ * Até quando uma assinatura CANCELADA mantém o acesso completo.
+ *
+ * Regra do dono do app (23/09/2026): quem cancela tem direito de uso até
+ * o fim do período já pago. O app não guarda um "fim do período" único e
+ * confiável para os três gateways, então o fim é o MAIOR entre:
+ *   - último pagamento aprovado + 1 mês (a assinatura é mensal). É o que
+ *     vale para Mercado Pago e PayPal;
+ *   - currentPeriodEnd, SÓ quando o gateway é o Stripe — lá ele é o fim
+ *     do período da fatura paga. No Mercado Pago o mesmo campo recebe
+ *     `auto_recurring.end_date`, que é o fim da assinatura inteira (pode
+ *     ser daqui a anos), e por isso é ignorado;
+ *   - o fim dos 10 dias de teste: quem cancela durante o teste fica com o
+ *     que resta do teste que já tinha.
+ * Todos esses campos são gravados pelo servidor (webhooks) ou na criação
+ * da conta, e as regras do Firestore impedem o próprio usuário de
+ * alterá-los.
+ *
+ * Devolve o instante (ms) ou null se não há período nenhum a respeitar.
+ */
+export function fimDoAcessoAposCancelamento(sub: AssinaturaParaAcesso | null | undefined): number | null {
+  if (!sub) return null;
+  const candidatos: number[] = [];
+  const pago = Date.parse(String(sub.lastPaymentDate ?? ''));
+  if (isFinite(pago)) candidatos.push(somarUmMes(pago));
+  if (String(sub.gateway ?? '') === 'stripe') {
+    const fimStripe = Date.parse(String(sub.currentPeriodEnd ?? ''));
+    if (isFinite(fimStripe)) candidatos.push(fimStripe);
+  }
+  const inicio = Date.parse(String(sub.createdAt ?? ''));
+  if (isFinite(inicio)) candidatos.push(inicio + DIAS_DE_TESTE * 86_400_000);
+  return candidatos.length ? Math.max(...candidatos) : null;
+}
+
+/** true se a assinatura foi cancelada mas o período a que tinha direito ainda não acabou. */
+export function canceladaAindaComAcesso(sub: AssinaturaParaAcesso | null | undefined, agora?: string | number | Date): boolean {
+  if (!sub || String(sub.status ?? '') !== 'Cancelada') return false;
+  // Sem isto, uma conta Suspensa ou Bloqueada pelo admin podia "se
+  // cancelar" e ganhar de volta o resto do mês com acesso completo.
+  const quem = String(sub.canceledBy ?? '');
+  if (quem !== '' && quem !== 'user') return false;
+  const fim = fimDoAcessoAposCancelamento(sub);
+  if (fim === null) return false;
+  const base = agora === undefined ? Date.now() : new Date(agora).getTime();
+  return isFinite(base) && base < fim;
+}
+
 /**
  * Modo de acesso da conta.
  *
@@ -74,6 +139,7 @@ export function testeVencido(sub: AssinaturaParaAcesso | null | undefined, agora
  */
 export function modoDeAcesso(sub: AssinaturaParaAcesso | null | undefined, agora?: string | number | Date): ModoDeAcesso {
   if (!sub) return 'completo';
+  if (canceladaAindaComAcesso(sub, agora)) return 'completo';
   if (STATUS_SEM_ESCRITA.includes(String(sub.status ?? ''))) return 'somente_leitura';
   if (testeVencido(sub, agora)) return 'somente_leitura';
   return 'completo';
@@ -95,7 +161,9 @@ export function motivoDoBloqueio(sub: AssinaturaParaAcesso | null | undefined, a
   if (!sub) return null;
   const status = String(sub.status ?? '');
   if (status === 'Bloqueada') return 'Sua conta foi bloqueada pelo administrador.';
-  if (status === 'Cancelada') return 'Sua assinatura foi cancelada.';
+  if (status === 'Cancelada') {
+    return canceladaAindaComAcesso(sub, agora) ? null : 'Sua assinatura foi cancelada.';
+  }
   if (status === 'Suspensa') return 'Sua conta está suspensa temporariamente.';
   if (testeVencido(sub, agora)) return 'Seu período de teste terminou.';
   return null;

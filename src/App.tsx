@@ -79,17 +79,19 @@ import { enablePushNotifications } from './lib/pushNotifications';
 import MinhaAssinatura from './components/MinhaAssinatura';
 import SalesPage from './components/SalesPage';
 import { db } from './lib/firebase';
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc, collection, query as fsQuery, where } from 'firebase/firestore';
 
-// Versão dos Termos aceita pelo usuário. Ao alterar o texto dos Termos
-// de forma relevante, incremente aqui — assim dá pra saber qual versão
-// cada usuário aceitou, e pedir novo aceite se necessário.
-const VERSAO_DOS_TERMOS = '2026-09-14';
+import {
+  TextoDosTermos, ReaceiteDosTermos, VERSAO_DOS_TERMOS, marcarAceiteNestaSessao, aceitouNestaSessao,
+  marcarAceiteNoLogin, aceiteDoLoginPendente, limparAceiteDoLogin,
+} from './components/TermosDeUso';
 import WeighingWorksheet from './components/WeighingWorksheet';
 import NutritionCalculator from './components/NutritionCalculator';
 import { NotificationService } from './utils/notificationService';
 import { useFirebase } from './contexts/FirebaseContext';
 import { isAdminEmail } from '../shared/adminEmails';
+import { APP_VERSAO, EM_BETA } from './lib/versao';
+import RodapeAviso from './components/RodapeAviso';
 import {
   modoDeAcesso, motivoDoBloqueio, telaLiberada, mostrarFaixaDePerfilLimitado, type ModoDeAcesso,
 } from '../shared/acessoAssinatura';
@@ -226,6 +228,109 @@ export default function App() {
     }, () => setMySubscription(null));
     return unsub;
   }, [user?.uid]);
+
+  // Quantos avisos de erro estão pendentes — mostrado como selo no item
+  // "Painel Admin" do menu.
+  //
+  // Vive AQUI, e não dentro do AdminPanel, de propósito: lá dentro, o
+  // contador só existe enquanto o painel está aberto, ou seja, só avisa
+  // quem já foi olhar. Aqui ele alimenta o selo no item do menu e, no
+  // celular (onde o menu fica escondido), também o botão que abre o menu.
+  //
+  // -1 = a leitura falhou. Não vira 0: "zero pendentes" e "não consegui
+  // ler" precisam parecer diferentes, senão uma regra quebrada ou uma
+  // queda de rede esconde os avisos sem ninguém notar.
+  //
+  // Consulta filtrada (resolvido == false) em vez da coleção inteira:
+  // é um filtro de igualdade simples, não precisa de índice composto, e
+  // evita trazer o histórico já resolvido a cada carregamento do app.
+  const [avisosPendentes, setAvisosPendentes] = useState(0);
+  useEffect(() => {
+    if (!isAdminEmail(user?.email, user?.emailVerified)) {
+      setAvisosPendentes(0);
+      return;
+    }
+    const unsub = onSnapshot(
+      fsQuery(collection(db, 'errorReports'), where('resolvido', '==', false)),
+      snap => setAvisosPendentes(snap.size),
+      () => setAvisosPendentes(-1),
+    );
+    return unsub;
+  }, [user?.email, user?.emailVerified]);
+
+  // Selo vermelho de avisos pendentes (ou "!" quando a leitura falhou).
+  // Usado no item "Painel Admin" do menu e no botão que abre o menu no
+  // celular. span com role="status" em vez de aria-label solto: leitor de
+  // tela não anuncia aria-label de span genérico.
+  const seloAvisos = () => {
+    if (avisosPendentes === 0) return null;
+    const falhou = avisosPendentes < 0;
+    const texto = falhou ? '!' : avisosPendentes > 9 ? '9+' : String(avisosPendentes);
+    const descricao = falhou
+      ? 'Não foi possível verificar os avisos de erro'
+      : `${avisosPendentes} aviso(s) de erro pendente(s)`;
+    return (
+      <span
+        role="status"
+        title={descricao}
+        className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-red-500 text-white text-[9px] font-bold flex items-center justify-center"
+      >
+        <span aria-hidden="true">{texto}</span>
+        <span className="sr-only">{descricao}</span>
+      </span>
+    );
+  };
+
+  // Versão dos Termos que ESTA conta aceitou (userDirectory.termosVersao).
+  //   undefined = ainda carregando; null = conta sem registro de aceite;
+  //   'erro'    = a leitura falhou.
+  // Quando difere de VERSAO_DOS_TERMOS, o app inteiro fica atrás do
+  // pedido de novo aceite. Leitura que falha NÃO bloqueia: travar o
+  // produtor fora do app por uma queda de rede seria pior do que adiar o
+  // pedido para a próxima abertura.
+  const [versaoTermosAceita, setVersaoTermosAceita] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!user?.uid) {
+      setVersaoTermosAceita(undefined);
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'userDirectory', user.uid),
+      snap => {
+        const v = snap.exists() ? snap.data()?.termosVersao : undefined;
+        setVersaoTermosAceita(typeof v === 'string' && v ? v : null);
+      },
+      () => setVersaoTermosAceita('erro'),
+    );
+    return unsub;
+  }, [user?.uid]);
+
+  // Aceite feito no login: grava no registro da conta que acabou de
+  // entrar. Se a gravação falhar, a marca é limpa e o pedido de aceite
+  // aparece — sem registro gravado não há prova do aceite.
+  const [, forcarRender] = useState(0);
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!uid || versaoTermosAceita === undefined) return;
+    if (!aceiteDoLoginPendente(VERSAO_DOS_TERMOS)) return;
+    if (versaoTermosAceita === VERSAO_DOS_TERMOS) {
+      limparAceiteDoLogin();
+      return;
+    }
+    setDoc(doc(db, 'userDirectory', uid), {
+      termosAceitos: true,
+      termosAceitosEm: new Date().toISOString(),
+      termosVersao: VERSAO_DOS_TERMOS,
+      termosAceitosNo: 'login',
+    }, { merge: true })
+      .then(() => marcarAceiteNestaSessao(uid, VERSAO_DOS_TERMOS))
+      .catch(erro => console.error('Não foi possível registrar o aceite dos Termos:', erro))
+      .finally(() => {
+        limparAceiteDoLogin();
+        forcarRender(n => n + 1);
+      });
+  }, [user?.uid, versaoTermosAceita]);
+
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -338,6 +443,11 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    limparAceiteDoLogin();
+    // A caixa "Li e aceito" não pode ficar marcada para a PRÓXIMA pessoa
+    // que entrar nesta aba — senão o aceite dela seria registrado sem
+    // que ela tivesse marcado nada.
+    setAcceptedTerms(false);
     try {
       await logout();
     } catch (error) {
@@ -358,26 +468,9 @@ export default function App() {
 
   // Login Screen
   if (!user) {
-    // FALHA JURÍDICA REAL CORRIGIDA: o aceite dos Termos era exigido no
-    // login, mas vivia SÓ na memória da tela (useState) — sumia ao
-    // fechar a página. Na prática não havia prova nenhuma de que o
-    // usuário aceitou, quando aceitou, nem qual versão. Isso importa
-    // porque o app cobra assinatura recorrente e os próprios Termos
-    // preveem atualização. Agora o aceite é gravado no perfil do
-    // usuário, com data/hora e versão.
-    const registrarAceiteDosTermos = async (uid: string) => {
-      try {
-        await setDoc(doc(db, 'userDirectory', uid), {
-          termosAceitos: true,
-          termosAceitosEm: new Date().toISOString(),
-          termosVersao: VERSAO_DOS_TERMOS,
-        }, { merge: true });
-      } catch (erro) {
-        // Nunca bloqueia o login por falha ao registrar — só avisa.
-        console.error('Não foi possível registrar o aceite dos Termos:', erro);
-      }
-    };
-
+    // O aceite marcado aqui é gravado pelo App assim que o login termina
+    // (ver o efeito "aceite feito no login"), no registro da conta que
+    // entrou, com data e versão.
     const handleGoogleLoginClick = async () => {
       if (!acceptedTerms) {
         setLoginError('Você deve aceitar os Termos e Condições de Uso para entrar com Google.');
@@ -386,11 +479,11 @@ export default function App() {
       if (isLoggingIn) return;
       setIsLoggingIn(true);
       setLoginError(null);
+      marcarAceiteNoLogin(VERSAO_DOS_TERMOS);
       try {
-        const credencial: any = await loginWithGoogle();
-        const uid = credencial?.user?.uid;
-        if (uid) await registrarAceiteDosTermos(uid);
+        await loginWithGoogle();
       } catch (error: any) {
+        limparAceiteDoLogin();
         console.error("Google login failed", error);
         setLoginError(error.message || 'Houve um erro no login pelo Google. Verifique sua rede ou tente novamente.');
       } finally {
@@ -435,16 +528,15 @@ export default function App() {
               if (isLoggingIn) return;
               setIsLoggingIn(true);
               setLoginError(null);
+              marcarAceiteNoLogin(VERSAO_DOS_TERMOS);
               try {
-                let credencial: any;
                 if (isRegistering) {
-                  credencial = await registerWithEmail(email, password);
+                  await registerWithEmail(email, password);
                 } else {
-                  credencial = await loginWithEmail(email, password);
+                  await loginWithEmail(email, password);
                 }
-                const uidLogado = credencial?.user?.uid;
-                if (uidLogado) await registrarAceiteDosTermos(uidLogado);
               } catch (error: any) {
+                limparAceiteDoLogin();
                 console.error("Auth action failed", error);
                 setLoginError(error.message || 'Erro ao realizar a operação de acesso.');
               } finally {
@@ -609,37 +701,7 @@ export default function App() {
                 >
                   <h2 className="font-serif italic font-bold text-2xl text-[var(--primary)] mb-4">Termos e Condições de Uso</h2>
                   <div className="overflow-y-auto pr-2 space-y-4 text-xs text-theme-secondary leading-relaxed flex-1">
-                    <p className="font-bold text-sm text-theme-primary">TERMOS DE USO — FAZENDA ONLINE</p>
-
-                    <p><strong>1. Aceitação dos Termos.</strong> Ao criar uma conta, marcar a caixa de aceite ou simplesmente usar o Agro Gestão, você concorda integralmente com estes Termos. Se você não concorda com algum ponto, a orientação é simples: não use o aplicativo, e caso já tenha instalado, desinstale-o. O uso continuado do aplicativo, a partir de agora, é considerado como sua concordância expressa com estes Termos.</p>
-
-                    <p><strong>2. O que é o serviço.</strong> O Agro Gestão é um sistema de gestão rural (rebanho, agricultura, financeiro, clima e módulos correlatos) oferecido "como está" e "conforme disponível", sem garantia de disponibilidade ininterrupta, ausência de erros, ou adequação a uma finalidade específica.</p>
-
-                    <p><strong>3. Cadastro e responsabilidade pela conta.</strong> Você é responsável por manter a confidencialidade da sua senha e por todas as atividades realizadas na sua conta. Informações incorretas, desatualizadas ou incompletas cadastradas por você são de sua exclusiva responsabilidade.</p>
-
-                    <p><strong>4. Teste grátis e assinatura.</strong> Toda nova conta tem 3 dias de acesso completo e gratuito, sem necessidade de cadastrar qualquer forma de pagamento. Após esse período, você será convidado a assinar um plano para continuar testando por mais 7 dias (10 dias no total) — durante esses 7 dias, você pode cancelar a qualquer momento sem que nenhum valor seja cobrado. Se você não cancelar até o fim desse prazo, a primeira mensalidade é debitada automaticamente. Encerrado o prazo de 10 dias sem uma assinatura ativa, o acesso ao aplicativo é bloqueado até a regularização. A cobrança é recorrente, através de gateways de pagamento parceiros (como Mercado Pago, Stripe ou PayPal). O acesso pode ser suspenso ou bloqueado em caso de inadimplência, sem prejuízo da cobrança dos valores já devidos. Você pode cancelar sua assinatura a qualquer momento pela própria tela do aplicativo; o administrador também pode suspender, bloquear ou cancelar contas a seu critério, inclusive por uso indevido, fraude ou violação destes Termos.</p>
-
-                    <p><strong>5. Localização (GPS).</strong> Algumas funções (como alertas climáticos e o Consultor Rural) precisam saber onde fica sua propriedade, e por isso podem solicitar acesso à sua localização ou pedir que você a cadastre manualmente. Esse acesso é sempre opcional e usado exclusivamente para o funcionamento dessas funções — se você não permitir o acesso, apenas essas funções específicas ficam indisponíveis; o restante do aplicativo continua funcionando normalmente.</p>
-
-                    <p><strong>6. Privacidade e LGPD.</strong> Tratamos seus dados pessoais em conformidade com a Lei Geral de Proteção de Dados (Lei nº 13.709/2018). Coletamos apenas os dados necessários para o funcionamento do aplicativo (como e-mail, nome da propriedade, cidade e, se você informar, data de aniversário). Você pode solicitar a qualquer momento a exclusão da sua conta e dos seus dados, entrando em contato pelo e-mail de suporte abaixo.</p>
-
-                    <p><strong>7. O que NÃO coletamos nem guardamos.</strong> O Agro Gestão não solicita, não processa e não armazena dados bancários, número de cartão de crédito, CVV, senhas de banco ou qualquer dado sensível de pagamento — essas informações, quando aplicável, são digitadas diretamente nas telas seguras dos gateways de pagamento parceiros (Mercado Pago, PayPal, processadoras de cartão), nunca dentro do nosso próprio sistema. Também não coletamos dados sensíveis (como origem racial, convicção religiosa, opinião política, dado de saúde ou biometria) além do estritamente necessário ao uso do aplicativo.</p>
-
-                    <p><strong>8. Publicidade.</strong> O aplicativo pode exibir conteúdo publicitário de terceiros em espaço próprio na tela inicial. Não nos responsabilizamos pelo conteúdo, veracidade ou pelas transações realizadas com anunciantes — qualquer negociação com um anunciante é de responsabilidade exclusiva das partes envolvidas.</p>
-
-                    <p><strong>9. Isenção de responsabilidade e limitação de responsabilidade.</strong> Todo conteúdo informativo exibido pelo Agro Gestão — incluindo, sem limitação, previsões e alertas climáticos, cotações e preços de mercado (atuais, futuros/B3 e internacionais, de boi gordo, grãos, café, moedas, ouro, criptoativos e quaisquer outros produtos), dados e sugestões relacionados a animais, rebanho, reprodução e sanidade, dados e recomendações de agricultura e manejo de lavoura, cálculos financeiros, e respostas geradas pelo Consultor Rural (incluindo por inteligência artificial) — é fornecido exclusivamente a título de referência e apoio à decisão, sem qualquer garantia de exatidão, integralidade, atualidade ou adequação a uma finalidade específica. Este conteúdo NÃO constitui aconselhamento profissional de nenhuma natureza (financeiro, agronômico, veterinário, contábil, jurídico ou de investimento) e não substitui a avaliação de um profissional qualificado.</p>
-                    <p>Parte relevante desse conteúdo é obtida de fontes de terceiros (como CEPEA/ESALQ, B3, Banco Central do Brasil, Scot Consultoria, Datagro, Notícias Agrícolas, exchanges de criptoativos, serviços de geolocalização e provedores de dados meteorológicos), sobre as quais o Agro Gestão não tem controle, não audita e não garante a correção, atualidade ou disponibilidade contínua. Falhas, atrasos, indisponibilidades ou imprecisões nessas fontes podem refletir diretamente no aplicativo, sem que isso configure defeito do serviço.</p>
-                    <p>É de responsabilidade única e exclusiva do usuário e produtor rural conferir, validar de forma independente e decidir, por sua conta e risco, sobre qualquer ação prática tomada com base nas informações do aplicativo — incluindo, sem limitação, decisões de compra, venda, investimento, plantio, colheita, aplicação de insumos, manejo sanitário ou reprodutivo do rebanho, ou qualquer outra decisão operacional, comercial ou financeira da atividade rural. Na máxima extensão permitida pela legislação aplicável, o Agro Gestão, seus desenvolvedores, sócios, administradores, a empresa responsável pelo aplicativo e seus parceiros (incluindo provedores de dados, gateways de pagamento e fontes de informação de terceiros citadas acima) não se responsabilizam civilmente por qualquer perda, dano direto, indireto, incidental, consequencial, lucro cessante, perda de oportunidade ou prejuízo patrimonial de qualquer natureza decorrente de decisões tomadas — ou deixadas de tomar — com base, total ou parcial, em informações fornecidas pelo aplicativo, ainda que o Agro Gestão tenha sido avisado da possibilidade de tais danos. Esta cláusula limita responsabilidade civil na forma da lei — ela não afasta, e não tem o poder de afastar, eventual responsabilidade criminal, que é sempre apurada e determinada exclusivamente pelas autoridades e pelo Poder Judiciário competentes, conforme a legislação vigente.</p>
-
-                    <p><strong>10. Manutenção e disponibilidade.</strong> O Agro Gestão pode sair do ar temporariamente para manutenção, atualizações ou correções, sem aviso prévio, sempre que necessário para o bom funcionamento do serviço. Em caso de encerramento definitivo do aplicativo, você será avisado com a maior antecedência possível e receberá de volta o valor proporcional aos dias não utilizados do mês já pago da sua assinatura.</p>
-
-                    <p><strong>11. Alterações destes Termos.</strong> Podemos atualizar estes Termos periodicamente para refletir mudanças no aplicativo ou na legislação. Mudanças relevantes serão comunicadas dentro do próprio aplicativo.</p>
-
-                    <p><strong>12. Suporte e contato.</strong> Dúvidas, solicitações relacionadas a dados pessoais (LGPD) ou suporte geral podem ser enviadas para: <strong className="text-theme-primary">admmeuarmazem@gmail.com</strong>.</p>
-
-                    <p><strong>13. Notificações push.</strong> Pouco depois do login, o aplicativo pode solicitar automaticamente ao seu navegador ou celular permissão para enviar notificações push (avisos de vencimento, comunicados do administrador e outros lembretes), sem necessidade de ação manual sua além da própria permissão do navegador. Essa solicitação automática é ativada por padrão, mas pode ser desativada a qualquer momento na tela de Configurações, através da opção "Pedir permissão de notificação automaticamente ao entrar no app" — mesmo desativada essa opção, você continua podendo ativar as notificações manualmente quando quiser, pela mesma tela. Independentemente dessa configuração, a permissão final de exibir notificações é sempre controlada pelo seu próprio navegador ou sistema operacional, podendo ser revogada por você a qualquer momento diretamente nas configurações do dispositivo.</p>
-
-                    <p className="italic">Ao aceitar estes Termos, você confirma que leu, entendeu e concorda com todo o conteúdo acima. Se, a qualquer momento, você discordar de qualquer parte, o uso do aplicativo deve ser interrompido e ele deve ser desinstalado — continuar usando significa que você permitiu e aceitou.</p>
+                    <TextoDosTermos />
                   </div>
                   <div className="mt-6 flex gap-3 pt-3 border-t border-theme">
                     <button onClick={() => { setAcceptedTerms(true); setIsTermsOpen(false); }} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 px-4 rounded-xl font-bold transition-all text-xs">Aceitar Termos</button>
@@ -747,6 +809,10 @@ export default function App() {
   // Contas "Atrasada" seguem com acesso completo e só um aviso: cortar de
   // cara por uma falha pontual de pagamento seria punitivo demais.
   //
+  // Assinatura CANCELADA pelo próprio usuário mantém o acesso completo
+  // até o fim do período já pago; só depois passa a somente leitura
+  // (shared/acessoAssinatura.ts, canceladaAindaComAcesso).
+  //
   // O admin nunca entra em somente leitura — ele precisa poder corrigir
   // qualquer coisa.
   const modoAcesso: ModoDeAcesso = isBootstrapAdmin ? 'completo' : modoDeAcesso(mySubscription);
@@ -804,8 +870,11 @@ export default function App() {
           <iframe
             title="Clima Agora"
             src="https://climaagorav2.pages.dev"
+            // h-full, sem minHeight: a altura agora vem da coluna flex
+            // que envolve a tela (veja o comentário no contêiner). Com o
+            // minHeight fixo, o iframe sozinho já ocupava toda a área
+            // visível e o rodapé caía para fora dela.
             className="w-full h-full border-0"
-            style={{ minHeight: 'calc(100vh - 64px)' }}
             // allow: geolocalização precisa exigir isso explicitamente dentro
             // de um iframe, senão o navegador bloqueia o pedido de
             // localização do ClimaAgora mesmo que o usuário autorize.
@@ -918,10 +987,48 @@ export default function App() {
     ? Math.floor((Date.now() - new Date(mySubscription.createdAt).getTime()) / (1000 * 60 * 60 * 24))
     : 0;
   const hasPaymentMethodOnFile = !!mySubscription?.externalSubscriptionId;
+
+  // Pedido de novo aceite dos Termos (ver versaoTermosAceita acima).
+  const precisaReaceitarTermos =
+    versaoTermosAceita !== undefined
+    && versaoTermosAceita !== 'erro'
+    && versaoTermosAceita !== VERSAO_DOS_TERMOS
+    && !aceiteDoLoginPendente(VERSAO_DOS_TERMOS)
+    && !(user && aceitouNestaSessao(user.uid, VERSAO_DOS_TERMOS));
+  if (user && precisaReaceitarTermos) {
+    return (
+      <ReaceiteDosTermos
+        semRegistroAnterior={versaoTermosAceita === null}
+        onSair={handleLogout}
+        onAceitar={async () => {
+          // Se a gravação for recusada, a falha sobe para a tela e o app
+          // continua bloqueado — sem registro não há prova do aceite.
+          // (Sem internet, o Firestore aplica a gravação localmente e a
+          // tela libera; ela volta se o servidor recusar depois.)
+          await setDoc(doc(db, 'userDirectory', user.uid), {
+            termosAceitos: true,
+            termosAceitosEm: new Date().toISOString(),
+            termosVersao: VERSAO_DOS_TERMOS,
+            termosAceitosNo: 'pedido_de_novo_aceite',
+          }, { merge: true });
+          marcarAceiteNestaSessao(user.uid, VERSAO_DOS_TERMOS);
+          // O onSnapshot devolve a versão nova e tira esta tela.
+          setVersaoTermosAceita(VERSAO_DOS_TERMOS);
+        }}
+      />
+    );
+  }
   const inExtendedTrialWindow = trialDaysUsed >= 3 && trialDaysUsed < 10 && !hasPaymentMethodOnFile;
 
   return (
-    <div className="flex h-screen bg-theme-card overflow-hidden">
+    <div
+      className="flex h-screen bg-theme-card overflow-hidden"
+      // 100dvh sobrepõe o 100vh do h-screen onde o navegador entende:
+      // no Safari do celular 100vh é a viewport GRANDE (sem a barra de
+      // endereço), e o fim da tela — onde fica o rodapé — ficava
+      // escondido. Navegador antigo descarta o valor e fica com o h-screen.
+      style={{ height: '100dvh' }}
+    >
       {/* Sidebar Overlay */}
       <AnimatePresence>
         {isMobile && isSidebarOpen && (
@@ -954,9 +1061,19 @@ export default function App() {
               className="flex items-center gap-2 whitespace-nowrap overflow-hidden"
             >
               <Logo size={28} />
-              <h1 className="font-serif italic font-bold text-xl" style={{ color: 'var(--primary)' }}>
-                Agro Gestão
-              </h1>
+              {/* O rótulo da versão fica COLADO na marca, no mesmo bloco:
+                  quem abre o app precisa saber que está num teste antes
+                  de confiar num número pra fechar negócio. */}
+              <div className="leading-none">
+                <h1 className="font-serif italic font-bold text-xl" style={{ color: 'var(--primary)' }}>
+                  Agro Gestão
+                </h1>
+                {EM_BETA && (
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-theme-secondary mt-0.5">
+                    Versão {APP_VERSAO}
+                  </p>
+                )}
+              </div>
             </motion.div>
           )}
           {!isMobile && (
@@ -989,7 +1106,15 @@ export default function App() {
               }`}
               style={activeView === item.id ? { background: 'var(--primary)' } : undefined}
             >
-              <item.icon size={19} className={activeView === item.id ? 'text-white' : 'text-theme-secondary'} />
+              {/* O selo fica sobre o ícone, e não ao lado do texto,
+                  porque no computador, com a barra recolhida, o texto
+                  some e só o ícone continua na tela. (No celular o menu
+                  inteiro fica escondido — por isso o mesmo selo também
+                  aparece no botão que abre o menu, no cabeçalho.) */}
+              <span className="relative shrink-0">
+                <item.icon size={19} className={activeView === item.id ? 'text-white' : 'text-theme-secondary'} />
+                {item.id === 'admin-panel' && seloAvisos()}
+              </span>
               {(isSidebarOpen || isMobile) && (
                 <span className={`font-medium text-sm ${activeView === item.id ? 'text-white' : 'text-theme-secondary'}`}>
                   {item.label}
@@ -1011,10 +1136,17 @@ export default function App() {
       </motion.aside>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto overflow-x-hidden relative" style={{ background: 'var(--bg-primary)' }}>
+      {/* flex-col: a tela de Clima precisa ocupar exatamente a altura que
+          sobra abaixo do cabeçalho (e das faixas de aviso, quando
+          aparecem). Como coluna flex, quem calcula isso é o navegador —
+          não um número escrito no código. Um valor fixo erra: o
+          cabeçalho tem env(safe-area-inset-top) somado à altura no
+          iPhone com entalhe e no app instalado, e 100vh no Safari do
+          celular é a viewport GRANDE, ignorando a barra de endereço. */}
+      <main className="flex-1 flex flex-col overflow-y-auto overflow-x-hidden relative" style={{ background: 'var(--bg-primary)' }}>
         {/* Header */}
         <header
-          className="sticky top-0 z-10 bg-theme-card border-b border-theme shadow-theme"
+          className="sticky top-0 z-10 shrink-0 bg-theme-card border-b border-theme shadow-theme"
           style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
         >
           <div className="px-4 md:px-6 py-2 flex items-center justify-between">
@@ -1022,9 +1154,20 @@ export default function App() {
               {isMobile && (
                 <button 
                   onClick={() => setIsSidebarOpen(true)}
-                  className="p-1.5 -ml-2 bg-theme-secondary rounded-lg transition-colors text-theme-secondary"
+                  className="relative p-1.5 -ml-2 bg-theme-secondary rounded-lg transition-colors text-theme-secondary"
+                  // O selo dentro do botão não entra no nome acessível
+                  // (o aria-label o substitui), então a contagem vai no
+                  // próprio rótulo.
+                  aria-label={
+                    avisosPendentes > 0
+                      ? `Abrir menu — ${avisosPendentes} aviso(s) de erro pendente(s)`
+                      : avisosPendentes < 0
+                        ? 'Abrir menu — não foi possível verificar os avisos de erro'
+                        : 'Abrir menu'
+                  }
                 >
                   <Menu size={18} />
+                  {seloAvisos()}
                 </button>
               )}
               
@@ -1215,7 +1358,18 @@ export default function App() {
           </AnimatePresence>
         )}
 
-        <div className={activeView === 'clima' ? '' : 'p-4 md:p-6 max-w-[1600px] mx-auto w-full'}>
+        {/* Clima é a única tela sem padding: ela é um iframe de borda a
+            borda. Com o rodapé embaixo, o iframe de altura fixa
+            empurrava a página inteira para além da tela — o rodapé
+            ficava abaixo da dobra, colado nas bordas, e a tela ganhava
+            uma barra de rolagem que não existia antes. Como item flex
+            que cresce (flex-1), ele recebe o que sobrou de verdade e o
+            rodapé aparece no fim sem rolagem nenhuma.
+            min-h-0 é obrigatório: sem ele o mínimo automático do item
+            flex é o conteúdo, e o iframe voltaria a empurrar.
+            shrink-0 nas demais telas: elas mantêm a altura natural e
+            quem rola é o <main>, como sempre foi. */}
+        <div className={activeView === 'clima' ? 'flex flex-col flex-1 min-h-0' : 'shrink-0 p-4 md:p-6 max-w-[1600px] mx-auto w-full'}>
           {mySubscription?.status === SubscriptionStatus.ATRASADA && activeView !== 'minha-assinatura' && activeView !== 'clima' && (
             <div className="bg-red-50 border border-red-200 rounded-2xl p-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-xs text-red-700 font-semibold">⚠️ Seu pagamento está atrasado — regularize para evitar a suspensão do acesso.</p>
@@ -1238,7 +1392,7 @@ export default function App() {
           {!isBootstrapAdmin && !somenteLeitura && inExtendedTrialWindow && activeView !== 'minha-assinatura' && activeView !== 'clima' && (
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-xs text-amber-800 font-semibold">
-                🎁 Seus 3 dias grátis acabaram — assine um plano para ganhar mais 7 dias de teste, podendo cancelar a qualquer momento sem cobrança. Faltam {10 - trialDaysUsed} dia(s) antes do acesso ser bloqueado.
+                🎁 Seus 3 dias grátis acabaram — assine um plano para ganhar mais 7 dias de teste, podendo cancelar a qualquer momento sem cobrança. Faltam {10 - trialDaysUsed} dia(s) para a conta passar a somente leitura (seus dados continuam disponíveis para consulta).
               </p>
               <button onClick={() => setActiveView('minha-assinatura')} className="text-xs font-bold text-amber-800 underline shrink-0">
                 Assinar plano
@@ -1252,11 +1406,23 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
               transition={{ duration: 0.2 }}
-              className={activeView === 'clima' ? 'h-full' : ''}
+              className={activeView === 'clima' ? 'flex-1 min-h-0' : ''}
             >
               {renderView()}
             </motion.div>
           </AnimatePresence>
+
+          {/* Rodapé em TODAS as telas. Fica fora do AnimatePresence de
+              propósito: ele não deve entrar e sair com a animação de
+              troca de tela, senão pisca a cada navegação. A tela atual
+              vai junto no aviso — "não funciona" sem dizer onde é o tipo
+              de relato que não dá pra investigar. */}
+          <RodapeAviso
+            tela={todosNavItems.find(n => n.id === activeView)?.label || activeView}
+            // Na tela de Clima o contêiner não tem padding (o iframe vai
+            // de borda a borda), então o rodapé pede o seu.
+            className={activeView === 'clima' ? 'px-4 md:px-6' : ''}
+          />
         </div>
       </main>
 

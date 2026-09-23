@@ -11,8 +11,11 @@
 //   MERCADOPAGO_WEBHOOK_SECRET (gerada ao configurar o webhook no painel)
 //   FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY (mesmas do push)
 
-import { firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
-import { iguaisTempoConstante, planoValido, respostaOk, respostaParaRetentar } from './_webhookUtil';
+import { firestoreGetDoc, firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
+import {
+  iguaisTempoConstante, planoValido, respostaOk, respostaParaRetentar,
+  pagamentoAnteriorAoCancelamento, canceladoPorNoGateway,
+} from './_webhookUtil';
 
 interface Env extends GoogleServiceAccountEnv {
   MERCADOPAGO_ACCESS_TOKEN?: string;
@@ -107,8 +110,22 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           };
           // O plano vem do título criado no checkout: "Agro Gestão — Plano X".
           const plan = planoValido(String(preapproval.reason || '').split('Plano ').pop());
+          const atual = await firestoreGetDoc(env, 'subscriptions', uid);
+          const novoStatus = statusMap[preapproval.status] || 'Teste';
+          // Aviso de uma assinatura ANTIGA (cancelada) chegando depois de
+          // a pessoa assinar de novo: não pode derrubar a assinatura nova.
+          if (
+            novoStatus === 'Cancelada'
+            && typeof atual?.externalSubscriptionId === 'string'
+            && atual.externalSubscriptionId
+            && atual.externalSubscriptionId !== preapproval.id
+          ) {
+            return respostaOk();
+          }
+          const quemCancelou = novoStatus === 'Cancelada' ? canceladoPorNoGateway(atual) : undefined;
           await firestoreMergeDoc(env, 'subscriptions', uid, {
-            status: statusMap[preapproval.status] || 'Teste',
+            status: novoStatus,
+            ...(quemCancelou ? { canceledBy: quemCancelou, canceledAt: new Date().toISOString() } : {}),
             gateway: 'mercadopago',
             externalSubscriptionId: preapproval.id,
             currentPeriodStart: preapproval.auto_recurring?.start_date,
@@ -130,14 +147,21 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         // marcando como inadimplente quem acabou de pagar. Agora só recusa,
         // cancelamento, estorno e chargeback contam como problema.
         const problemas = ['rejected', 'cancelled', 'refunded', 'charged_back'];
+        const atual = uid ? await firestoreGetDoc(env, 'subscriptions', uid) : null;
         if (uid && payment.status === 'approved') {
+          // Reenvio de um pagamento de ANTES do cancelamento: não reativa.
+          if (pagamentoAnteriorAoCancelamento(atual, payment.date_approved || payment.date_created)) {
+            return respostaOk();
+          }
           await firestoreMergeDoc(env, 'subscriptions', uid, {
             status: 'Ativa',
             gateway: 'mercadopago',
             lastPaymentDate: payment.date_approved || payment.date_created,
             lastPaymentValue: payment.transaction_amount,
           });
-        } else if (uid && problemas.includes(payment.status)) {
+        } else if (uid && problemas.includes(payment.status) && atual?.status !== 'Cancelada') {
+          // Recusa antiga reenviada depois do cancelamento não pode trocar
+          // "Cancelada" por "Atrasada" — Atrasada tem acesso completo.
           await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Atrasada', gateway: 'mercadopago' });
         }
       }

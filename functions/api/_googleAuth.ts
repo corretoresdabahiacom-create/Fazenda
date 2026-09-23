@@ -103,6 +103,110 @@ export async function firestoreGetDoc(
   return data.fields ? fromFirestoreFields(data.fields) : {};
 }
 
+/**
+ * Busca documentos de uma coleção cujo campo esteja em uma lista de
+ * valores (equivale a `where(campo, 'in', valores)`), pela REST API.
+ *
+ * Existe porque o uid do administrador não é conhecido pelo servidor: o
+ * que temos é o e-mail (shared/adminEmails.ts), e userDirectory é
+ * indexado por uid. Sem esta consulta não há como descobrir em quais
+ * aparelhos avisar.
+ */
+export async function firestoreQueryByFieldIn(
+  env: GoogleServiceAccountEnv,
+  collection: string,
+  campo: string,
+  valores: readonly string[],
+  limite = 20,
+): Promise<Record<string, any>[]> {
+  if (valores.length === 0) return [];
+  const accessToken = await getGoogleAccessToken(env, 'https://www.googleapis.com/auth/datastore');
+  const projectId = env.FIREBASE_PROJECT_ID;
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${DATABASE_ID}/documents:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: collection }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: campo },
+            op: 'IN',
+            value: { arrayValue: { values: valores.map(v => ({ stringValue: v })) } },
+          },
+        },
+        limit: limite,
+      },
+    }),
+  });
+  if (!res.ok) throw new Error(`Falha ao consultar o Firestore: ${await res.text()}`);
+  const linhas = (await res.json()) as { document?: { name?: string; fields?: Record<string, any> } }[];
+  return (Array.isArray(linhas) ? linhas : [])
+    .filter(l => l.document)
+    .map(l => ({
+      // Id do documento tirado do CAMINHO ("…/documents/userDirectory/<uid>"),
+      // que o dono não controla — ao contrário dos campos de dentro.
+      __id: String(l.document!.name || '').split('/').pop() || '',
+      ...(l.document!.fields ? fromFirestoreFields(l.document!.fields) : {}),
+    }));
+}
+
+/**
+ * Consulta contas no Firebase Authentication pelo uid e devolve
+ * { uid, email, emailVerified } de cada uma que existir.
+ *
+ * É a fonte da verdade sobre "este uid é de quem": ao contrário do
+ * índice userDirectory, nenhum usuário consegue escrever aqui.
+ */
+export async function authLookupPorUid(
+  env: GoogleServiceAccountEnv,
+  uids: string[],
+): Promise<{ uid: string; email: string; emailVerified: boolean }[]> {
+  const ids = uids.filter(Boolean);
+  if (ids.length === 0) return [];
+  const accessToken = await getGoogleAccessToken(env, 'https://www.googleapis.com/auth/identitytoolkit');
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:lookup`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ localId: ids }),
+    },
+  );
+  if (!res.ok) throw new Error(`Falha ao consultar o Firebase Authentication: ${await res.text()}`);
+  const data = (await res.json()) as { users?: { localId?: string; email?: string; emailVerified?: boolean }[] };
+  return (data.users || []).map(u => ({
+    uid: String(u.localId || ''),
+    email: String(u.email || '').trim().toLowerCase(),
+    emailVerified: u.emailVerified === true,
+  }));
+}
+
+/**
+ * Igual a firestoreGetDoc, mas também devolve o createTime do documento
+ * — o instante em que o SERVIDOR do Firestore o criou. Diferente de um
+ * campo "criadoEm" gravado pelo app, esse não depende do relógio do
+ * celular de quem gravou.
+ */
+export async function firestoreGetDocComCriacao(
+  env: GoogleServiceAccountEnv,
+  collection: string,
+  docId: string,
+): Promise<{ dados: Record<string, any>; criadoNoServidor: string | null } | null> {
+  const accessToken = await getGoogleAccessToken(env, 'https://www.googleapis.com/auth/datastore');
+  const projectId = env.FIREBASE_PROJECT_ID;
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${DATABASE_ID}/documents/${caminhoSeguro(collection, docId)}`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Falha ao ler do Firestore: ${await res.text()}`);
+  const data = (await res.json()) as { fields?: Record<string, any>; createTime?: string };
+  return {
+    dados: data.fields ? fromFirestoreFields(data.fields) : {},
+    criadoNoServidor: typeof data.createTime === 'string' ? data.createTime : null,
+  };
+}
+
 function fromFirestoreFields(fields: Record<string, any>): Record<string, any> {
   const result: Record<string, any> = {};
   for (const [key, value] of Object.entries(fields)) {

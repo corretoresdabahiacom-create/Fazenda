@@ -4,13 +4,15 @@
  */
 
 import { useEffect, useState } from 'react';
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { authFetch } from '../lib/authFetch';
 import { db, auth } from '../lib/firebase';
 import { Subscription, SubscriptionStatus, PlanTier, PLAN_PRICES } from '../types';
 import {
   CreditCard, CheckCircle2, AlertTriangle, XCircle, Gift, Bell, Wallet, Beef, CloudSun, Sparkles,
 } from 'lucide-react';
 import { format } from 'date-fns';
+import { canceladaAindaComAcesso, fimDoAcessoAposCancelamento } from '../../shared/acessoAssinatura';
 
 const statusInfo: Record<string, { color: string; icon: typeof CheckCircle2; label: string }> = {
   [SubscriptionStatus.ATIVA]: { color: 'text-green-600 bg-green-50 border-green-200', icon: CheckCircle2, label: 'Sua assinatura está ativa.' },
@@ -34,6 +36,7 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
   const [selectedPlan, setSelectedPlan] = useState<PlanTier>(PlanTier.UMA_FAZENDA);
   const [selectedGateway, setSelectedGateway] = useState<'mercadopago' | 'stripe' | 'paypal'>('mercadopago');
   const [checkingOut, setCheckingOut] = useState(false);
+  const [cancelando, setCancelando] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -85,16 +88,26 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
 
   async function handleCancel() {
     if (!sub) return;
-    if (!confirm('Tem certeza que deseja cancelar sua assinatura? Você perde o acesso ao final do período já pago.')) return;
+    const suspensaOuBloqueada = sub.status === SubscriptionStatus.SUSPENSA || sub.status === SubscriptionStatus.BLOQUEADA;
+    const aviso = suspensaOuBloqueada
+      ? 'Tem certeza que deseja cancelar sua assinatura? A cobrança recorrente será cancelada. Como a conta está suspensa/bloqueada, ela continua em somente leitura.'
+      : 'Tem certeza que deseja cancelar sua assinatura? A cobrança recorrente será cancelada e você mantém o acesso completo até o fim do período já pago; depois disso a conta passa a somente leitura.';
+    if (!confirm(aviso)) return;
+    // O cancelamento passa pelo servidor, que PRIMEIRO cancela a cobrança
+    // no Mercado Pago / Stripe / PayPal e só depois marca "Cancelada".
+    // Antes esta tela só trocava o status no Firestore — e a regra ainda
+    // negava a gravação, então o cancelamento nem chegava a acontecer.
+    setCancelando(true);
     try {
-      await setDoc(doc(db, 'subscriptions', uid), {
-        ...sub,
-        status: SubscriptionStatus.CANCELADA,
-        canceledAt: new Date().toISOString(),
-        canceledBy: 'user',
-      }, { merge: true });
+      const res = await authFetch('/api/cancelar-assinatura', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || 'Não foi possível cancelar agora. Tente novamente em instantes.');
+      }
     } catch {
-      alert('Não foi possível cancelar agora. Tente novamente em instantes.');
+      alert('A conexão caiu antes da resposta do servidor, então não dá para confirmar se o cancelamento foi feito. Recarregue a tela para ver o status e, se ainda aparecer ativa, tente de novo — repetir não causa cobrança nem cancelamento em dobro.');
+    } finally {
+      setCancelando(false);
     }
   }
 
@@ -119,7 +132,20 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
   if (inFreePhase) {
     info = { color: 'text-[var(--primary)] bg-[var(--primary-soft)] border-[var(--primary)]/30', icon: Gift, label: `Você está no seu teste grátis de 3 dias — restam ${daysLeftFree} dia(s), sem precisar de cartão.` };
   } else if (inExtendedTrial) {
-    info = { color: 'text-amber-700 bg-amber-50 border-amber-200', icon: AlertTriangle, label: `Assine um plano para ganhar mais 7 dias de teste grátis, podendo cancelar a qualquer momento sem cobrança — restam ${daysLeftExtended} dia(s) antes do acesso ser bloqueado.` };
+    info = { color: 'text-amber-700 bg-amber-50 border-amber-200', icon: AlertTriangle, label: `Assine um plano para ganhar mais 7 dias de teste grátis, podendo cancelar a qualquer momento sem cobrança — restam ${daysLeftExtended} dia(s) para a conta passar a somente leitura (seus dados continuam disponíveis para consulta).` };
+  }
+  // Cancelada, mas ainda dentro do período a que tem direito: a pessoa
+  // precisa ver ATÉ QUANDO o acesso completo continua — é a mesma regra
+  // que o app e o Firestore aplicam (shared/acessoAssinatura.ts).
+  if (canceladaAindaComAcesso(sub)) {
+    const fim = fimDoAcessoAposCancelamento(sub);
+    info = {
+      color: 'text-gray-700 bg-gray-100 border-gray-200',
+      icon: XCircle,
+      label: `Sua assinatura foi cancelada. Você mantém o acesso completo até ${fim ? format(new Date(fim), 'dd/MM/yyyy') : 'o fim do período já pago'}; depois disso a conta passa a somente leitura.`,
+    };
+  } else if (sub.status === SubscriptionStatus.CANCELADA) {
+    info = { ...statusInfo[SubscriptionStatus.CANCELADA], label: 'Sua assinatura foi cancelada. A conta está em somente leitura: seus dados continuam disponíveis para consulta.' };
   }
 
   const showUpsell = sub.status !== SubscriptionStatus.ATIVA;
@@ -226,9 +252,16 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
         </div>
       )}
 
-      {sub.status !== SubscriptionStatus.CANCELADA && sub.status !== SubscriptionStatus.BLOQUEADA && (
-        <button onClick={handleCancel} className="w-full border border-red-300 text-red-600 py-2.5 rounded-xl font-semibold text-sm hover:bg-red-50">
-          Cancelar assinatura
+      {/* Visível também para conta Bloqueada/Suspensa: ela precisa
+          conseguir parar a cobrança no cartão. O servidor cancela a
+          cobrança, mas nesse caso não devolve o acesso. */}
+      {sub.status !== SubscriptionStatus.CANCELADA && (
+        <button
+          onClick={handleCancel}
+          disabled={cancelando}
+          className="w-full border border-red-300 text-red-600 py-2.5 rounded-xl font-semibold text-sm hover:bg-red-50 disabled:opacity-60"
+        >
+          {cancelando ? 'Cancelando...' : 'Cancelar assinatura'}
         </button>
       )}
 

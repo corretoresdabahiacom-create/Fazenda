@@ -392,7 +392,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         userId: u.uid,
         email: u.email || '',
         displayName: u.displayName || undefined,
-        createdAt: dirSnap.exists() ? dirSnap.data().createdAt : new Date().toISOString(),
+        // `|| agora`: o aceite dos Termos no login pode criar este
+        // registro antes daqui, sem createdAt — e ele ficaria sem data.
+        createdAt: (dirSnap.exists() && dirSnap.data().createdAt) || new Date().toISOString(),
         lastLoginAt: new Date().toISOString(),
       }), { merge: true });
 

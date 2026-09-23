@@ -10,11 +10,11 @@ import {
 import { db, auth } from '../lib/firebase';
 import {
   Users, DollarSign, TrendingDown, Bell, Image as ImageIcon, Receipt,
-  Trash2, Plus, X, ShieldOff, ShieldAlert, Ban, CheckCircle2, Search, Database, Edit3,
+  Trash2, Plus, X, ShieldOff, ShieldAlert, Ban, CheckCircle2, Search, Database, Edit3, AlertCircle,
 } from 'lucide-react';
 import {
   UserDirectoryEntry, Subscription, SubscriptionStatus, PlanTier, PLAN_PRICES,
-  AdminNotification, Advertisement, AdContentType, AdSlot, AppExpense,
+  AdminNotification, Advertisement, AdContentType, AdSlot, AppExpense, ErrorReport,
 } from '../types';
 import {
   AD_SLOTS, AD_SLOT_IDS, rotuloDoSlot, compararOrdem, dentroDaJanela, hojeBR, proximaOrdem,
@@ -25,7 +25,7 @@ import { compressImageIfNeeded, fileToDataUrl } from '../lib/imageCompression';
 import CotacoesManuais from './CotacoesManuais';
 import { authFetch } from '../lib/authFetch';
 
-type Tab = 'visao_geral' | 'usuarios' | 'notificacoes' | 'anuncios' | 'despesas' | 'fontes_cotacoes' | 'cotacoes_manuais';
+type Tab = 'visao_geral' | 'usuarios' | 'notificacoes' | 'anuncios' | 'avisos_erro' | 'despesas' | 'fontes_cotacoes' | 'cotacoes_manuais';
 
 // Remove campos com valor undefined antes de gravar no Firestore — ele
 // recusa a gravação inteira se qualquer campo vier como undefined.
@@ -45,6 +45,7 @@ const TABS: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'usuarios', label: 'Usuários', icon: Users },
   { id: 'notificacoes', label: 'Notificações', icon: Bell },
   { id: 'anuncios', label: 'Publicidade', icon: ImageIcon },
+  { id: 'avisos_erro', label: 'Avisos de Erro', icon: AlertCircle },
   { id: 'despesas', label: 'Despesas do App', icon: Receipt },
   { id: 'fontes_cotacoes', label: 'Fontes de Cotações', icon: Database },
   { id: 'cotacoes_manuais', label: 'Cotações Manuais', icon: Edit3 },
@@ -56,6 +57,9 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [notifications, setNotifications] = useState<AdminNotification[]>([]);
   const [ads, setAds] = useState<Advertisement[]>([]);
+  const [avisos, setAvisos] = useState<ErrorReport[]>([]);
+  const [avisosErro, setAvisosErro] = useState<string | null>(null);
+  const avisosPendentes = avisos.filter(a => !a.resolvido).length;
   const [appExpenses, setAppExpenses] = useState<AppExpense[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +75,30 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
       }, (err) => setError('Não foi possível carregar assinaturas: ' + err.message)),
       onSnapshot(fsQuery(collection(db, 'adminNotifications')), (snap) => {
         setNotifications(snap.docs.map(d => d.data() as AdminNotification));
+      }),
+      onSnapshot(fsQuery(collection(db, 'errorReports')), (snap) => {
+        // Mais recentes primeiro: aviso novo é o que precisa de atenção.
+        //
+        // O "id" vem do CAMINHO do documento (d.id), não do campo "id"
+        // gravado dentro dele. São dois valores que podem discordar, e o
+        // de dentro é escolhido por quem enviou o aviso: bastava mandar
+        // id: "a/b" para que os botões "Resolver" e "Excluir" do admin
+        // apontassem para outro caminho e falhassem para sempre naquele
+        // relato — que ficaria pendente na tela sem explicação.
+        setAvisos(
+          snap.docs
+            .map(d => ({ ...(d.data() as ErrorReport), id: d.id }))
+            .sort((a, b) => (b.criadoEm || '').localeCompare(a.criadoEm || '')),
+        );
+        setAvisosErro(null);
+      }, (err) => {
+        // Nunca virar lista vazia numa falha de leitura: "Nenhum aviso
+        // pendente" é exatamente a mesma tela de quando não há avisos, e
+        // a Ajuda e o rodapé prometem ao usuário que o administrador
+        // recebe o relato. Silêncio aqui quebra essa promessa sem que
+        // ninguém perceba.
+        setAvisos([]);
+        setAvisosErro(err.message || 'falha ao ler os avisos');
       }),
       onSnapshot(fsQuery(collection(db, 'advertisements')), (snap) => {
         setAds(snap.docs.map(d => d.data() as Advertisement).sort((a, b) => a.order - b.order));
@@ -109,7 +137,7 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
           celular, 4 no tablet e 7 no desktop (uma única fileira). O
           ícone fica acima do rótulo, então cabe texto longo sem cortar
           e sem apertar. */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1 bg-theme-secondary p-1 rounded-xl">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1 bg-theme-secondary p-1 rounded-xl">
         {TABS.map((t) => {
           const ativa = tab === t.id;
           return (
@@ -124,7 +152,17 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
                   : 'text-theme-secondary hover:bg-theme-card/50'
               }`}
             >
-              <t.icon size={15} className="shrink-0" />
+              <span className="relative shrink-0">
+                <t.icon size={15} />
+                {/* Selo com o número de avisos pendentes: sem ele o admin
+                    só descobre que alguém relatou um erro se abrir a aba
+                    por acaso. Aqui o aviso vem até ele. */}
+                {t.id === 'avisos_erro' && avisosPendentes > 0 && (
+                  <span className="absolute -top-1.5 -right-2 min-w-[15px] h-[15px] px-1 rounded-full bg-red-500 text-white text-[9px] font-bold flex items-center justify-center">
+                    {avisosPendentes > 9 ? '9+' : avisosPendentes}
+                  </span>
+                )}
+              </span>
               <span className="w-full leading-tight">{t.label}</span>
             </button>
           );
@@ -135,6 +173,7 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
       {tab === 'usuarios' && <UsuariosTab users={users} subscriptions={subscriptions} adminEmail={adminEmail} />}
       {tab === 'notificacoes' && <NotificacoesTab notifications={notifications} users={users} adminEmail={adminEmail} />}
       {tab === 'anuncios' && <AnunciosTab ads={ads} adminEmail={adminEmail} />}
+      {tab === 'avisos_erro' && <AvisosDeErroTab avisos={avisos} adminEmail={adminEmail} erroDeLeitura={avisosErro} />}
       {tab === 'despesas' && <DespesasTab expenses={appExpenses} />}
       {tab === 'fontes_cotacoes' && <FontesCotacoesTab />}
       {tab === 'cotacoes_manuais' && <CotacoesManuais />}
@@ -285,6 +324,17 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
       status,
       suspendedReason: reason,
       suspendedBy: adminEmail,
+      // Cancelamento pelo admin (ex.: fraude, uso indevido) NÃO mantém o
+      // resto do período pago — só o do próprio usuário mantém. Ver
+      // canceladaAindaComAcesso em shared/acessoAssinatura.ts.
+      // Atenção: isto só muda o app; a cobrança no gateway, se houver,
+      // precisa ser cancelada no painel do Mercado Pago/Stripe/PayPal.
+      // Em qualquer outro status, o marcador de um cancelamento antigo é
+      // limpo ('' = sem marcador): um 'admin' esquecido negaria o período
+      // a um cancelamento legítimo futuro, e um 'user' esquecido daria o
+      // período a uma conta que o admin suspendesse.
+      canceledBy: status === SubscriptionStatus.CANCELADA ? 'admin' : '',
+      ...(status === SubscriptionStatus.CANCELADA ? { canceledAt: new Date().toISOString() } : {}),
     }), { merge: true });
   }
 
@@ -984,6 +1034,144 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
 function vazioParaUndefined(v: string | undefined | null): string | undefined {
   const s = (v ?? '').trim();
   return s ? s : undefined;
+}
+
+// ---------- Avisos de Erro ----------
+
+// Relatos enviados pelos usuários no rodapé de qualquer tela.
+// Ordenados do mais novo pro mais velho, com os pendentes separados —
+// uma lista misturada de resolvidos e pendentes vira ruído e o admin
+// deixa de olhar.
+function AvisosDeErroTab(
+  { avisos, adminEmail, erroDeLeitura }:
+  { avisos: ErrorReport[]; adminEmail: string; erroDeLeitura: string | null },
+) {
+  const [mostrarResolvidos, setMostrarResolvidos] = useState(false);
+  const [falhaNaAcao, setFalhaNaAcao] = useState<string | null>(null);
+  const pendentes = avisos.filter(a => !a.resolvido);
+  const resolvidos = avisos.filter(a => a.resolvido);
+  const lista = mostrarResolvidos ? resolvidos : pendentes;
+
+  // As duas escritas abaixo podem falhar (regra, rede, documento já
+  // apagado em outra aba). Sem try/catch a promessa rejeitava sozinha, o
+  // React não mostrava nada e o botão parecia simplesmente não
+  // funcionar — o pior desfecho possível numa tela cuja função é
+  // garantir que nada se perde.
+  async function alternarResolvido(aviso: ErrorReport) {
+    setFalhaNaAcao(null);
+    try {
+      await setDoc(doc(db, 'errorReports', aviso.id), stripUndefined({
+        ...aviso,
+        resolvido: !aviso.resolvido,
+        resolvidoEm: !aviso.resolvido ? new Date().toISOString() : undefined,
+        resolvidoPor: !aviso.resolvido ? adminEmail : undefined,
+      }));
+    } catch (e: any) {
+      setFalhaNaAcao(`Não consegui salvar a mudança: ${e?.message || e}`);
+    }
+  }
+
+  async function excluir(id: string) {
+    if (!confirm('Excluir este aviso? Isso não pode ser desfeito.')) return;
+    setFalhaNaAcao(null);
+    try {
+      await deleteDoc(doc(db, 'errorReports', id));
+    } catch (e: any) {
+      setFalhaNaAcao(`Não consegui excluir: ${e?.message || e}`);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-theme-secondary bg-theme-secondary rounded-xl p-3">
+        Avisos enviados pelos usuários no rodapé do app. Cada um traz a tela, a versão e o navegador —
+        o suficiente pra reproduzir o problema sem precisar perguntar.
+      </p>
+
+      {erroDeLeitura && (
+        <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-3">
+          <strong>A lista não pôde ser carregada</strong> ({erroDeLeitura}). O que está abaixo pode estar
+          incompleto — não trate a tela vazia como "nenhum usuário relatou erro".
+        </p>
+      )}
+
+      {falhaNaAcao && (
+        <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-3">
+          {falhaNaAcao}
+        </p>
+      )}
+
+      <div className="flex gap-1 bg-theme-secondary p-1 rounded-xl">
+        <button
+          onClick={() => setMostrarResolvidos(false)}
+          className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-bold ${!mostrarResolvidos ? 'bg-theme-card text-primary shadow-sm' : 'text-theme-secondary'}`}
+        >
+          Pendentes ({pendentes.length})
+        </button>
+        <button
+          onClick={() => setMostrarResolvidos(true)}
+          className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-bold ${mostrarResolvidos ? 'bg-theme-card text-primary shadow-sm' : 'text-theme-secondary'}`}
+        >
+          Resolvidos ({resolvidos.length})
+        </button>
+      </div>
+
+      {lista.length === 0 && !erroDeLeitura && (
+        <p className="text-sm text-theme-secondary text-center py-8">
+          {mostrarResolvidos ? 'Nenhum aviso resolvido ainda.' : 'Nenhum aviso pendente.'}
+        </p>
+      )}
+
+      <div className="space-y-2">
+        {lista.map(aviso => (
+          <div key={aviso.id} className="bg-theme-card rounded-2xl border border-theme p-4 space-y-2">
+            <div className="flex items-start justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-bold uppercase bg-theme-secondary text-theme-secondary px-2 py-0.5 rounded-full">
+                  {aviso.tela}
+                </span>
+                <span className="text-[10px] text-theme-secondary">
+                  {aviso.criadoEm ? new Date(aviso.criadoEm).toLocaleString('pt-BR') : 'sem data'}
+                </span>
+              </div>
+              <span className="text-[10px] font-bold text-theme-secondary">{aviso.appVersao}</span>
+            </div>
+
+            <p className="text-sm text-theme-primary whitespace-pre-line">{aviso.mensagem}</p>
+
+            <div className="text-[10px] text-theme-secondary space-y-0.5">
+              <p>
+                De: {aviso.email
+                  // encodeURIComponent no endereço, não só no assunto: o
+                  // campo vem de um documento gravado pelo usuário.
+                  // Relatos criados antes da regra que amarra o e-mail à
+                  // conta continuam no banco, e um endereço com "?" ou
+                  // "&" reescreveria os parâmetros do mailto do admin.
+                  // O "@" volta ao literal: a RFC 6068 o espera assim, e
+                  // há cliente de e-mail que põe "fulano%40..." no campo
+                  // Para: e não consegue responder.
+                  ? <a href={`mailto:${encodeURIComponent(aviso.email).replace(/%40/g, '@')}?subject=${encodeURIComponent('Agro Gestão — sobre o seu aviso')}`} className="text-primary underline">{aviso.email}</a>
+                  : <span className="italic">conta sem e-mail</span>}
+              </p>
+              {aviso.userAgent && <p className="truncate" title={aviso.userAgent}>Navegador: {aviso.userAgent}</p>}
+              {aviso.resolvido && aviso.resolvidoPor && (
+                <p>Resolvido por {aviso.resolvidoPor}{aviso.resolvidoEm ? ` em ${new Date(aviso.resolvidoEm).toLocaleString('pt-BR')}` : ''}.</p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 pt-1">
+              <button onClick={() => alternarResolvido(aviso)} className="text-xs font-semibold text-[var(--primary)] flex items-center gap-1">
+                <CheckCircle2 size={13} /> {aviso.resolvido ? 'Reabrir' : 'Marcar como resolvido'}
+              </button>
+              <button onClick={() => excluir(aviso.id)} className="text-xs font-semibold text-red-500 ml-auto flex items-center gap-1">
+                <Trash2 size={12} /> Excluir
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 // ---------- Despesas do App ----------

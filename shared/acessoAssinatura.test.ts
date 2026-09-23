@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest';
 import {
   modoDeAcesso, podeEscrever, testeVencido, telaLiberada, motivoDoBloqueio,
   TELAS_SO_PARA_ASSINANTE, DIAS_DE_TESTE, mostrarFaixaDePerfilLimitado,
+  canceladaAindaComAcesso, fimDoAcessoAposCancelamento,
 } from './acessoAssinatura';
 
 const AGORA = '2026-09-22T12:00:00.000Z';
@@ -81,12 +82,13 @@ describe('Nunca travar por falta de dado', () => {
 });
 
 describe('Status definidos pelo admin ou pelo gateway', () => {
-  it('Bloqueada, Cancelada e Suspensa viram somente leitura', () => {
+  it('Bloqueada, Cancelada (sem período a cumprir) e Suspensa viram somente leitura', () => {
     for (const status of ['Bloqueada', 'Cancelada', 'Suspensa']) {
       expect(modoDeAcesso({ status }, AGORA)).toBe('somente_leitura');
       expect(podeEscrever({ status }, AGORA)).toBe(false);
     }
   });
+
 
   it('Atrasada continua escrevendo — atraso de pagamento é aviso, não perda de acesso', () => {
     expect(modoDeAcesso({ status: 'Atrasada' }, AGORA)).toBe('completo');
@@ -151,5 +153,62 @@ describe('As duas faixas de somente leitura não se contradizem', () => {
     expect(mostrarFaixaDePerfilLimitado('user', false, false)).toBe(true);
     expect(mostrarFaixaDePerfilLimitado('admin', false, false)).toBe(false);
     expect(mostrarFaixaDePerfilLimitado(null, false, false)).toBe(false);
+  });
+});
+
+describe('Cancelamento respeita o período já pago', () => {
+  it('pagou há 10 dias e cancelou: acesso completo até fechar o mês', () => {
+    const sub = { status: 'Cancelada', createdAt: haDias(200), lastPaymentDate: haDias(10), gateway: 'mercadopago' };
+    expect(canceladaAindaComAcesso(sub, AGORA)).toBe(true);
+    expect(modoDeAcesso(sub, AGORA)).toBe('completo');
+    expect(motivoDoBloqueio(sub, AGORA)).toBeNull();
+  });
+
+  it('último pagamento há 40 dias: o período acabou, fica somente leitura', () => {
+    const sub = { status: 'Cancelada', createdAt: haDias(200), lastPaymentDate: haDias(40), gateway: 'paypal' };
+    expect(modoDeAcesso(sub, AGORA)).toBe('somente_leitura');
+    expect(motivoDoBloqueio(sub, AGORA)).toBe('Sua assinatura foi cancelada.');
+  });
+
+  it('Stripe: vale o fim do período da fatura, quando é mais longo', () => {
+    const fim = new Date(Date.parse(AGORA) + 20 * 86_400_000).toISOString();
+    const sub = { status: 'Cancelada', createdAt: haDias(200), lastPaymentDate: haDias(40), gateway: 'stripe', currentPeriodEnd: fim };
+    expect(modoDeAcesso(sub, AGORA)).toBe('completo');
+  });
+
+  it('Mercado Pago: currentPeriodEnd (fim da assinatura inteira) é ignorado', () => {
+    // O webhook grava ali auto_recurring.end_date, que pode estar a anos.
+    const sub = { status: 'Cancelada', createdAt: haDias(200), lastPaymentDate: haDias(40), gateway: 'mercadopago', currentPeriodEnd: '2031-01-01T00:00:00.000Z' };
+    expect(modoDeAcesso(sub, AGORA)).toBe('somente_leitura');
+  });
+
+  it('cancelou no meio do teste: fica com o resto do teste', () => {
+    expect(modoDeAcesso({ status: 'Cancelada', createdAt: haDias(4) }, AGORA)).toBe('completo');
+    expect(modoDeAcesso({ status: 'Cancelada', createdAt: haDias(11) }, AGORA)).toBe('somente_leitura');
+  });
+
+  it('só Cancelada ganha o período: Suspensa e Bloqueada continuam somente leitura', () => {
+    for (const status of ['Suspensa', 'Bloqueada']) {
+      expect(modoDeAcesso({ status, createdAt: haDias(200), lastPaymentDate: haDias(5) }, AGORA)).toBe('somente_leitura');
+    }
+  });
+
+  it('cancelamento pelo admin, ou de conta que já estava suspensa, não devolve o período', () => {
+    for (const canceledBy of ['admin', 'usuario_sem_periodo']) {
+      const sub = { status: 'Cancelada', createdAt: haDias(200), lastPaymentDate: haDias(5), canceledBy };
+      expect(modoDeAcesso(sub, AGORA)).toBe('somente_leitura');
+    }
+  });
+
+  it('cancelamento feito direto no site do gateway (sem canceledBy) mantém o período', () => {
+    const sub = { status: 'Cancelada', createdAt: haDias(200), lastPaymentDate: haDias(5), gateway: 'paypal' };
+    expect(modoDeAcesso(sub, AGORA)).toBe('completo');
+  });
+
+  it('o fim calculado é o MAIOR dos candidatos', () => {
+    const sub = { status: 'Cancelada', createdAt: haDias(2), lastPaymentDate: haDias(25) };
+    const fim = fimDoAcessoAposCancelamento(sub)!;
+    // pagamento +1 mês ≈ daqui a 5-6 dias; teste = daqui a 8 dias
+    expect(fim).toBe(Date.parse(haDias(2)) + DIAS_DE_TESTE * 86_400_000);
   });
 });

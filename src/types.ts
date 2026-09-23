@@ -763,7 +763,7 @@ export interface Subscription {
   paymentHistory?: { date: string; value: number; gateway: PaymentGateway; status: string }[];
   createdAt: string;
   canceledAt?: string;
-  canceledBy?: 'user' | 'admin';
+  canceledBy?: 'user' | 'admin' | 'usuario_sem_periodo' | '';
   suspendedReason?: string;
   suspendedBy?: string; // e-mail do admin que suspendeu/bloqueou
 }
@@ -784,6 +784,33 @@ export interface UserDirectoryEntry {
   deleted?: boolean;
   deletedAt?: string;
   fcmTokens?: string[]; // tokens de notificação push dos dispositivos deste usuário
+}
+
+// Aviso de erro enviado pelo usuário a partir do rodapé, em qualquer
+// tela. Fica no Firestore (não vira e-mail direto) por três razões: o
+// admin vê tudo num lugar só no Painel, dá pra marcar o que já foi
+// resolvido, e nada se perde se o cliente de e-mail da pessoa falhar.
+// O botão de e-mail continua disponível como alternativa.
+export interface ErrorReport {
+  id: string;
+  mensagem: string;
+  // Onde a pessoa estava quando avisou — sem isso o admin recebe
+  // "não funciona" sem saber de qual tela.
+  tela: string;
+  email: string | null;
+  uid: string | null;
+  // Dados do ambiente, que economizam uma ida e volta de perguntas.
+  userAgent: string;
+  appVersao: string;
+  criadoEm: string;
+  // Tratamento pelo admin.
+  resolvido: boolean;
+  resolvidoEm?: string;
+  resolvidoPor?: string;
+  anotacaoAdmin?: string;
+  // Gravado pelo servidor (/api/avisar-admin-erro) quando o push para o
+  // celular do admin sai — garante no máximo um push por relato.
+  avisadoEm?: string;
 }
 
 // Notificação enviada pelo admin — individual, para todos, ou filtrada.

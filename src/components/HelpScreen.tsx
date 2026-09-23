@@ -8,8 +8,9 @@ import {
   X, ChevronDown, HelpCircle, LayoutDashboard, Building2, Beef, Wheat, Wallet,
   Tractor, UserCog, FileText, Sparkles, Users, Receipt, Package, PawPrint,
   Scale, MapIcon, Calendar, BarChart3, Leaf, Settings, CloudSun, Bell, Moon,
-  CreditCard, Image as ImageIcon, Smartphone, ShieldAlert, DollarSign,
+  CreditCard, Image as ImageIcon, Smartphone, ShieldAlert, DollarSign, AlertCircle, Megaphone, MapPin,
 } from 'lucide-react';
+import { APP_VERSAO, EMAIL_SUPORTE, EM_BETA } from '../lib/versao';
 
 interface Section {
   icon: typeof LayoutDashboard;
@@ -212,17 +213,18 @@ const SECTIONS: Section[] = [
     content: [
       'Toda conta nova tem 3 dias de acesso completo e grátis, sem precisar cadastrar nenhum pagamento.',
       'Depois dos 3 dias, esta tela convida você a assinar um plano para ganhar mais 7 dias de teste (10 no total) — nesses 7 dias você pode cancelar a qualquer momento sem pagar nada. Se não cancelar até lá, a primeira mensalidade é debitada automaticamente.',
-      'Se os 10 dias passarem sem uma forma de pagamento cadastrada, o acesso fica bloqueado até você assinar um plano.',
+      'Se os 10 dias passarem sem uma forma de pagamento cadastrada, a conta passa a somente leitura: tudo o que você cadastrou continua visível e exportável, mas não dá para cadastrar nem alterar nada, e as telas de Cotações e Consultor Rural IA ficam fechadas até você assinar um plano.',
       'Mostra seu plano atual, valor mensal, data de validade e último pagamento, além de recomendar os outros planos disponíveis.',
-      'Você pode cancelar sua assinatura a qualquer momento por aqui — o acesso continua até o fim do período já pago.',
-      'Se sua conta ficar "Suspensa" ou "Bloqueada" pelo administrador, o acesso ao restante do aplicativo fica temporariamente indisponível até a situação ser regularizada.',
+      'Você pode cancelar sua assinatura a qualquer momento por aqui — o acesso completo continua até o fim do período já pago (a tela mostra a data), e só depois a conta passa a somente leitura.',
+      'Se sua conta ficar "Suspensa" ou "Bloqueada" pelo administrador, ela também passa a somente leitura (sem Cotações e Consultor Rural IA) até a situação ser regularizada.',
     ],
   },
   {
     icon: ImageIcon,
-    title: 'Publicidade (carrossel no Painel)',
+    title: 'Publicidade',
     content: [
-      'Um espaço de anúncios pode aparecer no final do Painel, gerenciado pelo administrador — troca sozinho a cada 5 segundos, ou você pode navegar manualmente com as setas.',
+      'Espaços de anúncio, sempre identificados com o selo "Publicidade", podem aparecer no topo das telas Painel, Cotações, Consultor IA, Estoque, Nutrição, Animais e Pastos. Quem cadastra é o administrador.',
+      'O carrossel troca sozinho a cada 6 segundos, e você pode navegar pelas setas. Ele para enquanto o mouse (ou o dedo) está em cima.',
     ],
   },
   {
@@ -269,6 +271,53 @@ const SECTIONS: Section[] = [
       '"Despesas do App" é um registro manual dos custos do próprio negócio (hospedagem, taxas etc.), usado para calcular o resultado financeiro do aplicativo.',
     ],
   },
+  {
+    icon: MapPin,
+    title: 'Cotações por Estado',
+    content: [
+      'Na tela de Cotações, a seção "Cotações por Estado" abre e fecha inteira pelo cabeçalho — vem recolhida para não encher a tela.',
+      'Aberta, os 27 estados aparecem numa grade compacta. Clique num deles e o painel com os produtos abre logo abaixo, em largura total.',
+      'Dentro de cada produto, a tabela mostra preço, data e fonte de cada praça. O aviso "Atenção à data" avisa quando as linhas não são todas do mesmo dia — parte da diferença de preço pode ser só o tempo passado.',
+      'Estados sem nenhum produto aparecem com a explicação de que é limitação das fontes, não do aplicativo. Nunca inventamos um número para preencher.',
+      'Administradores veem o botão "Admin" dentro de cada estado, para cadastrar um preço pesquisado localmente. Ele entra na mesma tabela, identificado como "Adicionado manualmente".',
+    ],
+  },
+  {
+    icon: Megaphone,
+    title: 'Publicidade (Administrador)',
+    content: [
+      'No Painel Admin, a aba "Publicidade" cadastra os anúncios que aparecem no app.',
+      'Cada anúncio pode ser texto, banner, GIF animado, vídeo do YouTube/Vimeo ou imagem com link de destino.',
+      'Você escolhe em quais das sete telas ele aparece: Painel, Cotações, Consultor IA, Estoque, Nutrição, Animais e Pastos.',
+      'Dá para agendar início e fim da veiculação, definir a ordem no carrossel e informar o nome do anunciante, que aparece junto do selo "Publicidade".',
+      'Na tela do usuário, o carrossel troca sozinho a cada 6 segundos e PARA enquanto o mouse está em cima (ou o dedo, no celular) — para ninguém clicar no anunciante errado.',
+    ],
+  },
+  {
+    icon: AlertCircle,
+    title: 'Avisar sobre um erro',
+    content: [
+      'No rodapé de qualquer tela há o link "Encontrou um erro? Avise aqui". Ele abre um campo para você descrever o que aconteceu.',
+      'Junto com o seu texto vão automaticamente: a tela em que você estava, a versão do aplicativo, o seu e-mail de login e a identificação do navegador/aparelho. Isso evita a troca de mensagens de "em qual tela foi?" antes de alguém conseguir investigar.',
+      'O aviso chega direto no Painel Admin, na aba "Avisos de Erro", e fica marcado como pendente até ser resolvido. Um selo vermelho no menu (no celular, no botão que abre o menu) mostra ao administrador quantos estão pendentes. Não é preciso ter e-mail configurado no aparelho.',
+      'Se o administrador tiver ativado as notificações no celular dele, normalmente o aviso também toca lá na hora (para evitar excesso, a mesma conta gera no máximo um toque a cada 2 minutos — os avisos seguintes chegam só no Painel).',
+      `Se preferir, o botão "E-mail" ao lado envia a mesma mensagem para ${EMAIL_SUPORTE}, pelo seu programa de e-mail.`,
+      'Avisos sobre preço são os mais úteis de todos: diga qual produto, qual estado e o que estava estranho. Boa parte das correções recentes veio exatamente assim.',
+    ],
+  },
+  {
+    icon: ShieldAlert,
+    title: `Versão ${APP_VERSAO} — leia antes de usar`,
+    content: [
+      `Este aplicativo está na versão ${APP_VERSAO}: uma versão de testes, em desenvolvimento ativo, que PODE CONTER ERROS.`,
+      'Preços, datas, cálculos, alertas e respostas do Consultor Rural podem estar incorretos, desatualizados ou incompletos. Confira sempre na fonte original antes de fechar qualquer negócio.',
+      `Encontrou algo errado? Avise pelo rodapé de qualquer tela, ou escreva para ${EMAIL_SUPORTE}. Cada aviso ajuda a corrigir mais rápido.`,
+      'A plataforma, seus criadores, desenvolvedores e parceiros NÃO se responsabilizam por perdas, prejuízos ou decisões tomadas com base nas informações exibidas. O uso é por sua conta e risco.',
+      'As informações do aplicativo são apoio à decisão, não aconselhamento profissional — não substituem avaliação de agrônomo, veterinário, contador, advogado ou consultor financeiro.',
+      'Os dados de mercado vêm de fontes públicas de terceiros (CEPEA/ESALQ, B3, Banco Central, Scot Consultoria, Datagro, IEA-SP, Incaper, AIBA, entre outras). Falhas, atrasos ou imprecisões nessas fontes aparecem no aplicativo sem que isso seja defeito do serviço.',
+      'Os Termos de Uso e a Política de Privacidade completos estão na tela de login, no link "Termos e Condições", e continuam valendo integralmente nesta versão de testes. Sempre que os Termos forem atualizados, o app mostra a nova versão e só continua depois de um novo aceite.',
+    ],
+  },
 ];
 
 export default function HelpScreen({ onClose }: { onClose: () => void }) {
@@ -285,6 +334,19 @@ export default function HelpScreen({ onClose }: { onClose: () => void }) {
             <X size={18} />
           </button>
         </div>
+
+        {EM_BETA && (
+          <div className="mx-5 mt-4 shrink-0 rounded-xl border border-amber-200 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 p-3">
+            <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
+              Versão {APP_VERSAO} — pode conter erros
+            </p>
+            <p className="text-[11px] text-amber-800/90 dark:text-amber-200/90 mt-1 leading-relaxed">
+              Confira sempre na fonte antes de fechar negócio. Encontrou algo errado? Avise pelo rodapé de
+              qualquer tela ou escreva para <strong>{EMAIL_SUPORTE}</strong>. A plataforma e seus criadores
+              não se responsabilizam por decisões tomadas com base nas informações exibidas.
+            </p>
+          </div>
+        )}
 
         <p className="px-5 pt-4 text-xs text-theme-secondary shrink-0">
           Toque em cada módulo abaixo para ver o que ele faz e como usar.

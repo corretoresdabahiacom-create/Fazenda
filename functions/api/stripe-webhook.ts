@@ -11,8 +11,11 @@
 //   STRIPE_WEBHOOK_SECRET (gerado ao criar o endpoint no Dashboard, começa com whsec_)
 //   FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY
 
-import { firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
-import { iguaisTempoConstante, planoValido, respostaOk, respostaParaRetentar } from './_webhookUtil';
+import { firestoreGetDoc, firestoreMergeDoc, GoogleServiceAccountEnv } from './_googleAuth';
+import {
+  iguaisTempoConstante, planoValido, respostaOk, respostaParaRetentar,
+  pagamentoAnteriorAoCancelamento, canceladoPorNoGateway,
+} from './_webhookUtil';
 
 // Janela aceita entre a assinatura do Stripe e o recebimento (recomendação
 // oficial: 5 min). Sem ela, um aviso antigo capturado poderia ser
@@ -92,7 +95,20 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       if (event.type === 'checkout.session.completed') {
         const uid = obj.client_reference_id || obj.metadata?.uid;
         const ativa = await assinaturaStripeAtiva(env, obj.subscription);
-        if (uid && ativa !== false) {
+        const atual = uid ? await firestoreGetDoc(env, 'subscriptions', uid) : null;
+        // Com cancel_at_period_end a assinatura segue "active" no Stripe
+        // até o fim do período — então um reenvio antigo passaria pela
+        // checagem acima. Só um reenvio da MESMA assinatura pode ser
+        // "antigo"; assinatura diferente da gravada é, por definição, uma
+        // nova (quem cancelou e assinou de novo) e sempre vale. A data
+        // usada é a do EVENTO (event.created, mantida nos reenvios), não
+        // a da sessão de checkout — que pode ter sido aberta antes do
+        // cancelamento e concluída depois.
+        const mesmaAssinatura = !!obj.subscription && obj.subscription === atual?.externalSubscriptionId;
+        const antigo = mesmaAssinatura && pagamentoAnteriorAoCancelamento(
+          atual, event.created ? new Date(event.created * 1000).toISOString() : null,
+        );
+        if (uid && ativa !== false && !antigo) {
           const plan = planoValido(obj.metadata?.plan);
           await firestoreMergeDoc(env, 'subscriptions', uid, {
             status: 'Ativa',
@@ -109,14 +125,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         const detalhes = obj.subscription_details || obj.parent?.subscription_details;
         const uid = detalhes?.metadata?.uid;
         const ativa = await assinaturaStripeAtiva(env, obj.subscription || detalhes?.subscription);
-        if (uid && ativa !== false) {
+        const pagoEm = new Date(obj.status_transitions?.paid_at ? obj.status_transitions.paid_at * 1000 : Date.now()).toISOString();
+        const atual = uid ? await firestoreGetDoc(env, 'subscriptions', uid) : null;
+        if (uid && ativa !== false && !pagamentoAnteriorAoCancelamento(atual, pagoEm)) {
           const plan = planoValido(detalhes?.metadata?.plan);
+          // Fatura de R$ 0 (a que abre o teste de 7 dias com cartão) NÃO é
+          // pagamento: se virasse lastPaymentDate, quem cancelasse no 1º
+          // dia do teste ganharia um mês inteiro em vez do resto do teste.
+          const houvePagamento = Number(obj.amount_paid) > 0;
           await firestoreMergeDoc(env, 'subscriptions', uid, {
             ...(plan ? { plan } : {}),
             status: 'Ativa',
             gateway: 'stripe',
-            lastPaymentDate: new Date(obj.status_transitions?.paid_at ? obj.status_transitions.paid_at * 1000 : Date.now()).toISOString(),
-            lastPaymentValue: obj.amount_paid ? obj.amount_paid / 100 : undefined,
+            ...(houvePagamento ? { lastPaymentDate: pagoEm, lastPaymentValue: obj.amount_paid / 100 } : {}),
             currentPeriodEnd: obj.lines?.data?.[0]?.period?.end
               ? new Date(obj.lines.data[0].period.end * 1000).toISOString()
               : undefined,
@@ -126,15 +147,28 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
       if (event.type === 'invoice.payment_failed') {
         const uid = (obj.subscription_details || obj.parent?.subscription_details)?.metadata?.uid;
-        if (uid) {
+        const atual = uid ? await firestoreGetDoc(env, 'subscriptions', uid) : null;
+        if (uid && atual?.status !== 'Cancelada') {
+          // Recusa antiga reenviada depois do cancelamento não pode trocar
+          // "Cancelada" por "Atrasada" — Atrasada tem acesso completo.
           await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Atrasada', gateway: 'stripe' });
         }
       }
 
       if (event.type === 'customer.subscription.deleted') {
         const uid = obj.metadata?.uid;
-        if (uid) {
-          await firestoreMergeDoc(env, 'subscriptions', uid, { status: 'Cancelada', gateway: 'stripe' });
+        const atual = uid ? await firestoreGetDoc(env, 'subscriptions', uid) : null;
+        // O fim de uma assinatura ANTIGA (quem cancelou e assinou de novo
+        // durante o período restante) não pode derrubar a nova.
+        const outraAssinatura = typeof atual?.externalSubscriptionId === 'string'
+          && atual.externalSubscriptionId && atual.externalSubscriptionId !== obj.id;
+        if (uid && !outraAssinatura) {
+          const quemCancelou = canceladoPorNoGateway(atual);
+          await firestoreMergeDoc(env, 'subscriptions', uid, {
+            status: 'Cancelada',
+            gateway: 'stripe',
+            ...(quemCancelou ? { canceledBy: quemCancelou, canceledAt: new Date().toISOString() } : {}),
+          });
         }
       }
 

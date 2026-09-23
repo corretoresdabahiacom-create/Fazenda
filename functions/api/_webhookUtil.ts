@@ -30,3 +30,48 @@ export function iguaisTempoConstante(a: string, b: string): boolean {
 // o cliente pagava e a conta não era ativada.
 export const respostaParaRetentar = () => new Response('erro temporário', { status: 500 });
 export const respostaOk = () => new Response('ok', { status: 200 });
+
+// ---------------------------------------------------------------------------
+// Cancelamento x webhooks (23/09/2026)
+//
+// O cancelamento pelo app (/api/cancelar-assinatura) para a cobrança no
+// gateway e marca "Cancelada". Os webhooks de pagamento, porém, gravam
+// "Ativa" a cada pagamento aprovado — e gateways REENVIAM avisos antigos
+// (retentativa depois de um erro, "payment.updated" etc.). Sem as duas
+// funções abaixo, o reenvio de um pagamento de ANTES do cancelamento
+// desfazia o cancelamento para sempre.
+// ---------------------------------------------------------------------------
+
+/**
+ * true quando o pagamento é anterior (ou igual) ao cancelamento já
+ * registrado — ou seja, é um aviso velho e NÃO pode reativar a conta.
+ * Pagamento sem data legível, ou conta que não está cancelada, devolve
+ * false (o webhook segue como sempre).
+ */
+export function pagamentoAnteriorAoCancelamento(
+  assinaturaAtual: Record<string, any> | null | undefined,
+  dataDoPagamento: unknown,
+): boolean {
+  if (!assinaturaAtual || assinaturaAtual.status !== 'Cancelada') return false;
+  const cancelou = Date.parse(String(assinaturaAtual.canceledAt || ''));
+  const pagou = Date.parse(String(dataDoPagamento || ''));
+  if (!isFinite(cancelou) || !isFinite(pagou)) return false;
+  return pagou <= cancelou;
+}
+
+/**
+ * Quem cancelou, quando o aviso de cancelamento vem do GATEWAY (a pessoa
+ * cancelou no site do Mercado Pago/Stripe/PayPal, ou o gateway encerrou).
+ *  - já estava Cancelada no app: mantém o que está (undefined = não mexe);
+ *  - estava Suspensa/Bloqueada: 'usuario_sem_periodo' — cancelar não
+ *    devolve o acesso que o admin tirou;
+ *  - qualquer outro caso: 'user' — tem direito ao resto do período.
+ * Gravar sempre um valor explícito também apaga um 'admin' antigo, de um
+ * cancelamento anterior, que negaria o período a quem tem direito.
+ */
+export function canceladoPorNoGateway(assinaturaAtual: Record<string, any> | null | undefined): string | undefined {
+  const status = String(assinaturaAtual?.status || '');
+  if (status === 'Cancelada') return undefined;
+  if (status === 'Suspensa' || status === 'Bloqueada') return 'usuario_sem_periodo';
+  return 'user';
+}

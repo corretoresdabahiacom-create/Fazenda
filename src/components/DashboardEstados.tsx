@@ -26,6 +26,7 @@ import { useFirebase } from '../contexts/FirebaseContext';
 import { isAdminEmail } from '../../shared/adminEmails';
 import '../styles/bandeirasEstados.css';
 import { formatarDataBR } from '../lib/dataCotacao';
+import { avisoDeDatas } from '../lib/avisoDatas';
 import { precoComUnidade } from '../lib/formatoPreco';
 
 const ESTADOS_UF: { nome: string; uf: string; cor: string }[] = [
@@ -304,9 +305,13 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
   // ITEM 8 da auditoria externa: esta tabela é exatamente onde fontes
   // diferentes aparecem lado a lado — e era onde menos dava pra saber
   // que elas podiam ser de dias diferentes (o Cepea publica 18/09
-  // enquanto o IMEA já está em 21/09). O resumo vem pronto de
-  // /api/quotes.
-  const [atualidade, setAtualidade] = useState<{ aviso: string | null } | null>(null);
+  // enquanto o IMEA já está em 21/09).
+  //
+  // O resumo NÃO vem mais pronto de /api/quotes: ele é calculado aqui,
+  // por avisoDeDatas(), sobre as linhas que estão na tela. A API só
+  // enxerga as fontes automáticas, e a tabela também mostra os preços
+  // lançados à mão pelo admin — o aviso da API subestimava a defasagem
+  // e apontava a fonte errada como a mais antiga.
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -324,9 +329,8 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
         // referência nacional/internacional vem depois, rotulado.
         setQuotes(json.quotesRegionais || []);
         setQuotesNacionais(json.quotesNacionais || []);
-        setAtualidade(json.atualidade || null);
       })
-      .catch(() => { setQuotes([]); setQuotesNacionais([]); setAtualidade(null); })
+      .catch(() => { setQuotes([]); setQuotesNacionais([]); })
       .finally(() => setLoading(false));
   }, [produtoId, estado]);
 
@@ -355,6 +359,7 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
     __escopoAmplo: true,
   }));
   const todasLinhas = [...linhasManuais, ...quotes, ...linhasNacionais];
+  const avisoDatas = avisoDeDatas(todasLinhas);
 
   if (loading) return <p className="text-xs text-theme-secondary p-3">Buscando preço real...</p>;
   if (todasLinhas.length === 0) {
@@ -374,9 +379,18 @@ function DetalheProduto({ produtoId, produtoLabel, estado, itensManuaisDoProduto
 
   return (
     <div className="space-y-2">
-      {atualidade?.aviso && (
+      {/* O aviso é recalculado sobre as linhas QUE ESTÃO NA TELA, não
+          sobre o resumo que vem de /api/quotes.
+          A API só conhece as fontes automáticas; a tabela também mostra
+          os preços lançados à mão pelo admin. Em 22/09/2026, com
+          Alagoinhas cadastrada em 14/09 e a B3 em 22/09, a tela dizia
+          "4 dias de diferença" (B3 contra Datagro) quando o intervalo
+          exibido era de 8 dias — e apontava a fonte errada como a mais
+          antiga. Aviso que subestima a defasagem é pior que aviso
+          nenhum: dá por conferido justo o que pedia atenção. */}
+      {avisoDatas && (
         <p className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg p-2">
-          <strong>Atenção à data:</strong> {atualidade.aviso}
+          <strong>Atenção à data:</strong> {avisoDatas}
         </p>
       )}
       {/* overflow-x-auto, não overflow-hidden: a tabela tem quatro
