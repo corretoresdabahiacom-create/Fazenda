@@ -19,6 +19,7 @@
 import { useEffect, useState } from 'react';
 import { doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
+import { hojeLocalISO } from '../lib/dataCotacao';
 import { Plus, Edit3, Trash2, Save, Info } from 'lucide-react';
 
 interface ConfigPessoal {
@@ -60,7 +61,7 @@ export default function HistoricoPrecoPessoal({ dataInicio, dataFim }: Props) {
   const [mostrarFormPonto, setMostrarFormPonto] = useState(false);
   const [editandoPontoId, setEditandoPontoId] = useState<string | null>(null);
   const [formConfig, setFormConfig] = useState({ produtoId: 'boi_gordo', praca: '', estado: '' });
-  const [formPonto, setFormPonto] = useState({ preco: '', data: new Date().toISOString().slice(0, 10) });
+  const [formPonto, setFormPonto] = useState({ preco: '', data: hojeLocalISO() });
   const [salvando, setSalvando] = useState(false);
 
   const uid = auth.currentUser?.uid;
@@ -131,7 +132,7 @@ export default function HistoricoPrecoPessoal({ dataInicio, dataFim }: Props) {
         criadoEm: agora,
         expireAt: duasAnosAPartirDeHoje(),
       }, { merge: true });
-      setFormPonto({ preco: '', data: new Date().toISOString().slice(0, 10) });
+      setFormPonto({ preco: '', data: hojeLocalISO() });
       setMostrarFormPonto(false);
       setEditandoPontoId(null);
     } catch (erro: any) {
@@ -219,14 +220,14 @@ export default function HistoricoPrecoPessoal({ dataInicio, dataFim }: Props) {
           ))}
 
           {!mostrarFormPonto ? (
-            <button onClick={() => { setFormPonto({ preco: '', data: new Date().toISOString().slice(0, 10) }); setEditandoPontoId(null); setMostrarFormPonto(true); }} className="btn-primary text-xs px-3 py-1.5 w-full">
+            <button onClick={() => { setFormPonto({ preco: '', data: hojeLocalISO() }); setEditandoPontoId(null); setMostrarFormPonto(true); }} className="btn-primary text-xs px-3 py-1.5 w-full">
               <Plus size={12} /> Lançar preço
             </button>
           ) : (
             <div className="bg-theme-secondary rounded-xl p-3 space-y-2">
               <div className="grid grid-cols-2 gap-2">
                 <input type="number" step="0.01" value={formPonto.preco} onChange={e => setFormPonto({ ...formPonto, preco: e.target.value })} placeholder="Preço (R$)" className="text-xs border border-theme rounded-lg px-2 py-1.5 bg-theme-card text-theme-primary placeholder:text-theme-secondary" />
-                <input type="date" value={formPonto.data} max={new Date().toISOString().slice(0, 10)} onChange={e => setFormPonto({ ...formPonto, data: e.target.value })} className="text-xs border border-theme rounded-lg px-2 py-1.5 bg-theme-card text-theme-primary" />
+                <input type="date" value={formPonto.data} max={hojeLocalISO()} onChange={e => setFormPonto({ ...formPonto, data: e.target.value })} className="text-xs border border-theme rounded-lg px-2 py-1.5 bg-theme-card text-theme-primary" />
               </div>
               <div className="flex gap-2">
                 <button onClick={() => { setMostrarFormPonto(false); setEditandoPontoId(null); }} className="flex-1 py-1.5 text-xs rounded-lg border border-theme text-theme-secondary">Cancelar</button>

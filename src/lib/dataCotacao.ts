@@ -169,3 +169,19 @@ export function resumirAtualidadeTabelas(
 
   return { maisRecente, maisAntiga, diferencaEmDias, diasDeAtraso, semData, aviso: partes.length ? partes.join(' ') : null };
 }
+
+/**
+ * Data de hoje no fuso de Brasília, em "AAAA-MM-DD". `toISOString()` usa
+ * UTC: depois das 21h ele já devolve o dia seguinte, e os campos de data
+ * vinham preenchidos com amanhã.
+ */
+export function hojeLocalISO(agora: Date = new Date()): string {
+  return new Date(agora.getTime() - 3 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/** Aceita "AAAA-MM-DD…" (ISO) ou os formatos de parseDataCotacao; devolve ISO ou null. */
+export function dataParaIso(texto: unknown): string | null {
+  const s = String(texto ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  return parseDataCotacao(s);
+}

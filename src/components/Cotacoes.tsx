@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { safeUrl } from '../lib/safeUrl';
 import { mencionaNome, mencionaUf } from '../lib/estadoMatch';
-import { dataDaTabela, formatarDataBR, isLinhaRodape, resumirAtualidadeTabelas } from '../lib/dataCotacao';
+import { dataDaTabela, dataParaIso, formatarDataBR, isLinhaRodape, resumirAtualidadeTabelas } from '../lib/dataCotacao';
 import { formatarPreco, precoComUnidade, precoTextoComMoeda, unidadeSemMoeda } from '../lib/formatoPreco';
 import AdCarousel from './AdCarousel';
 
@@ -71,7 +71,7 @@ const PRODUCTS: ProductDef[] = [
   { id: 'milho', label: 'Milho', backendKey: 'milho' },
   { id: 'trigo', label: 'Trigo', backendKey: 'trigo' },
   { id: 'laranja', label: 'Laranja', backendKey: 'laranja' },
-  { id: 'acucar', label: 'Açúcar', backendKey: 'acucar' },
+  { id: 'acucar', label: 'Açúcar', backendKey: 'acucar', filter: /a[çc][úu]car/i },
   { id: 'suinos', label: 'Suínos', backendKey: 'suinos' },
   { id: 'frango', label: 'Frango', backendKey: 'frango' },
   { id: 'leite', label: 'Leite', backendKey: 'leite' },
@@ -92,10 +92,12 @@ const PRODUCTS: ProductDef[] = [
   { id: 'mercado_financeiro', label: 'Juros Futuros (B3)', backendKey: 'mercado_financeiro' },
   // Produtos com série histórica da CONAB em 21 a 27 estados, todos com
   // preço de produtor confirmado no catálogo real do arquivo.
-  { id: 'banana', label: 'Banana', backendKey: 'frutas' },
-  { id: 'tomate', label: 'Tomate', backendKey: 'legumes' },
-  { id: 'mandioca_raiz', label: 'Mandioca (raiz)', backendKey: 'mandioca' },
-  { id: 'mandioca_farinha', label: 'Farinha de Mandioca', backendKey: 'mandioca' },
+  // Sem filtro, o card principal pegava a PRIMEIRA tabela da página da
+  // categoria (ex.: manga na página de frutas) e a exibia como Banana.
+  { id: 'banana', label: 'Banana', backendKey: 'frutas', filter: /banana/i },
+  { id: 'tomate', label: 'Tomate', backendKey: 'legumes', filter: /tomate/i },
+  { id: 'mandioca_raiz', label: 'Mandioca (raiz)', backendKey: 'mandioca', filter: /^(?!.*(farinha|f[ée]cula|amido)).*(mandioca|raiz|aipim)/i },
+  { id: 'mandioca_farinha', label: 'Farinha de Mandioca', backendKey: 'mandioca', filter: /farinha/i },
 ];
 
 const PAISES = ['Brasil'];
@@ -166,7 +168,7 @@ function checkSimplePriceAnomaly(produto: string, priceStr: string | undefined):
 // `compra` agora é null quando a fonte não publica preço de compra —
 // antes o backend inventava um (venda x 0,98 no ouro, x 0,998 nas
 // moedas) e a tela exibia isso como se fosse cotação real de compra.
-interface CambioEntry { compra: number | null; venda: number; variacaoPct: number; atualizadoEm: string; fonte?: string }
+interface CambioEntry { compra: number | null; venda: number; variacaoPct: number; atualizadoEm: string; dataDaFonte?: string | null; fonte?: string }
 
 interface CambioData {
   usd: CambioEntry | null; eur: CambioEntry | null; jpy: CambioEntry | null;
@@ -181,7 +183,7 @@ interface ParsedTable { heading: string; source: string; rows: string[][] }
 
 interface CotacoesResponse {
   produto: string; sourceUrl: string; tables: ParsedTable[];
-  mercadoInternacional?: { pais: string; valor: number; unidade: string; fonte: string } | null;
+  mercadoInternacional?: { pais: string; valor: number; unidade: string; fonte: string; data?: string | null } | null;
   fetchedAt: string; error?: string;
 }
 
@@ -235,6 +237,9 @@ function buildEstadosTable(tables: ParsedTable[], fetchedAt?: string): LinhaEsta
   const found = new Map<string, LinhaEstado>();
   for (const table of tables) {
     if (classifyTable(table) !== 'atual') continue;
+    // Prêmio de porto, farelo, óleo e bolsas não são o preço do produto
+    // no estado: "Prêmio Paranaguá" aparecia como a soja do Paraná.
+    if (/pr[êe]mio|farelo|[óo]leo|bolsa de|nybot|cbot|ice futures/i.test(table.heading)) continue;
     const dataTabela = dataDaTabela(table, fetchedAt);
     for (const row of table.rows.slice(1)) {
       if (isLinhaRodape(row)) continue; // nota/data de rodapé cita estados, mas não é cotação
@@ -310,6 +315,15 @@ function CambioCard({ label, entry, flag, paisCodigo, decimals = 4 }: { label: s
         </div>
       )}
       {entry.fonte && <p className="text-[9px] text-theme-secondary mt-1 truncate" title={entry.fonte}>{entry.fonte}</p>}
+      {/* Data da taxa informada pela fonte (a PTAX de reserva pode ser de
+          dias atrás). Antes nenhum card de moeda mostrava data. */}
+      {entry.dataDaFonte && (
+        <p className="text-[9px] text-theme-secondary truncate">
+          {/^\d{4}-\d{2}-\d{2}$/.test(entry.dataDaFonte)
+            ? `de ${formatarDataBR(entry.dataDaFonte)}`
+            : (() => { const t = new Date(entry.dataDaFonte); return isFinite(t.getTime()) ? `de ${t.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''; })()}
+        </p>
+      )}
     </div>
   );
 }
@@ -404,16 +418,16 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
   const [data, setData] = useState<CotacoesResponse | null>(null);
   const [teData, setTeData] = useState<{ nomeExibido: string; preco: number; unidade: string; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [boiMundoData, setBoiMundoData] = useState<{ paises: { pais: string; atual: string; haUmAno: string }[]; unidade: string; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
-  const [ieaData, setIeaData] = useState<{ recebidosPelosProdutores: { produto: string; unidade: string; preco: string }[]; mercadoInternoInternacional: { produto: string; mercado: string; unidade: string; preco: string }[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
-  const [incaperData, setIncaperData] = useState<{ precos: { produto: string; minimo: string; medio: string; maximo: string }[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
+  const [ieaData, setIeaData] = useState<{ recebidosPelosProdutores: { produto: string; unidade: string; preco: string }[]; mercadoInternoInternacional: { produto: string; mercado: string; unidade: string; preco: string }[]; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
+  const [incaperData, setIncaperData] = useState<{ precos: { produto: string; minimo: string; medio: string; maximo: string }[]; dataPublicada?: string | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [epagriData, setEpagriData] = useState<{ boiGordo: { data: string; preco: number; praca?: string } | null; vacaGorda: { data: string; preco: number; praca?: string } | null; sourceUrl?: string; fetchedAt?: string } | null>(null);
   // `dataReferencia`: data do levantamento publicada pela AIBA (item 7
   // da auditoria — antes NENHUMA linha vinha com data, e a tela mostrava
   // só " · -0,68%" com o separador solto onde deveria estar a data).
   const [aibaData, setAibaData] = useState<{ rows: { produto: string; unidade: string; preco: string; variacaoPct: string; data: string }[]; dataReferencia?: string; sourceUrl?: string; fetchedAt?: string } | null>(null);
-  const [datagroData, setDatagroData] = useState<{ precos: Record<string, string>; titulo: string | null; sourceUrl: string; fetchedAt: string } | null>(null);
+  const [datagroData, setDatagroData] = useState<{ precos: Record<string, string>; titulo: string | null; dataPublicada?: string | null; sourceUrl: string; fetchedAt: string } | null>(null);
   const [scotPracasData, setScotPracasData] = useState<{ pracas: any[]; estadosCobertos: string[]; fechamento: string | null; sourceUrl: string; fetchedAt: string } | null>(null);
-  const [cooperfeiraData, setCooperfeiraData] = useState<{ praca: string; estado: string; preco: string; unidade: string; sourceUrl: string; fetchedAt: string; aviso: string } | null>(null);
+  const [cooperfeiraData, setCooperfeiraData] = useState<{ praca: string; estado: string; preco: string; unidade: string; dataPublicacao?: string | null; sourceUrl: string; fetchedAt: string; aviso: string } | null>(null);
   const [precosManuais, setPrecosManuais] = useState<any[]>([]);
   const [produtosManuais, setProdutosManuais] = useState<any[]>([]);
   const [localizacoesManuais, setLocalizacoesManuais] = useState<any[]>([]);
@@ -446,7 +460,11 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
           fetch(`/api/quotes?product=${produto}${estado ? `&state=${encodeURIComponent(estado)}` : ''}`)
             .then(r => r.json())
             .then(quotesData => {
-              const melhor = quotesData?.quotes?.[0];
+              // Com estado escolhido, só vale cotação DAQUELE estado (ou a
+              // referência nacional, sem estado). Contrato futuro não serve
+              // de preço físico. Antes pegava quotes[0] sem olhar nada disso.
+              const lista: any[] = quotesData?.quotes || [];
+              const melhor = lista.find(q => q.price != null && q.priceType !== 'futuro' && (!estado || q.state === estado || !q.state));
               if (!melhor) { setError(json.error); return; }
               setError(null);
               setData({
@@ -455,13 +473,16 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                 tables: [{
                   heading: `${melhor.productLabel} (fonte de reserva)`,
                   source: `${melhor.source} (reserva — fonte principal indisponível)`,
-                  rows: [['Local', 'Preço'], [melhor.marketPlace || melhor.state || melhor.region || 'Referência',
+                  rows: [['Local', 'Preço'], [[melhor.marketPlace, melhor.state].filter(Boolean).join(' — ') || melhor.region || 'Referência nacional',
                     (() => {
                       const { preco, unidade } = precoComUnidade(melhor.price, melhor.unit, melhor.currency);
                       // Sem preço legível, escreve isso — nunca a
                       // palavra "null" numa célula de cotação.
                       return preco ? `${preco} ${unidade}`.trim() : 'sem preço disponível';
-                    })()]],
+                    })()],
+                    // Rodapé com a data que a fonte publicou: é daqui que
+                    // dataDaTabela() tira a data mostrada no card.
+                    ...(melhor.date ? [[`Atualizado em: ${formatarDataBR(melhor.date)}`]] : [])],
                 }],
                 fetchedAt: melhor.fetchedAt,
               });
@@ -771,7 +792,10 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
             <p className="text-xs font-semibold text-blue-800 dark:text-blue-200">
               📈 Dólar Futuro (B3){cambio.dolarFuturoB3.vencimento ? ` — vencimento ${cambio.dolarFuturoB3.vencimento}` : ''}
             </p>
-            <p className="text-sm font-bold text-blue-800 dark:text-blue-200">{cambio.dolarFuturoB3.valor}</p>
+            <div className="text-right">
+              <p className="text-sm font-bold text-blue-800 dark:text-blue-200">{cambio.dolarFuturoB3.valor}</p>
+              <p className="text-[9px] text-blue-700 dark:text-blue-300">B3, via Notícias Agrícolas — data do pregão não informada</p>
+            </div>
           </div>
         )}
       </div>
@@ -1048,13 +1072,15 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
           if (produto === 'boi_gordo' && cooperfeiraData &&
               (/feira de santana/i.test(cidade) || (estadoEfetivo === 'Bahia' && /feira/i.test(cidade)))) {
             return {
-              fonte: 'Cooperfeira / Frifeira — Feira de Santana',
+              fonte: 'Cooperfeira / Frifeira — Feira de Santana (divulgado pelo Jornal Grande Bahia)',
               oficial: false, // cooperativa/frigorífico, não é órgão de governo
               preco: cooperfeiraData.preco,
               unidade: cooperfeiraData.unidade,
               sourceUrl: cooperfeiraData.sourceUrl,
               fetchedAt: cooperfeiraData.fetchedAt,
-              dataCotacao: null, // a página da Cooperfeira não publica a data do levantamento
+              // Data de publicação da notícia (metadado da página). Sem
+              // ela, fica sem data — nunca a hora da nossa busca.
+              dataCotacao: cooperfeiraData.dataPublicacao || null,
             };
           }
           // Scot Consultoria por praça — a fonte mais granular que temos
@@ -1102,12 +1128,12 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
             const row = keyword ? ieaData.recebidosPelosProdutores.find(r => keyword.test(r.produto)) : null;
             // O adapter do IEA-SP ainda não captura a data do boletim —
             // fica sem data (a tela diz isso) em vez de exibir a hora da busca.
-            if (row) return { fonte: 'IEA-SP', preco: row.preco, unidade: row.unidade, sourceUrl: ieaData.sourceUrl, fetchedAt: ieaData.fetchedAt, dataCotacao: null, oficial: true };
+            if (row) return { fonte: 'IEA-SP', preco: row.preco, unidade: row.unidade, sourceUrl: ieaData.sourceUrl, fetchedAt: ieaData.fetchedAt, dataCotacao: ieaData.dataPublicada || null, oficial: true };
           }
           if (estadoEfetivo === 'Espírito Santo' && incaperData) {
             const keyword = INCAPER_KEYWORDS[produto];
             const row = keyword ? incaperData.precos.find(r => keyword.test(r.produto)) : null;
-            if (row) return { fonte: 'Incaper', preco: row.medio, unidade: '@', sourceUrl: incaperData.sourceUrl, fetchedAt: incaperData.fetchedAt, dataCotacao: null, oficial: true };
+            if (row) return { fonte: 'Incaper', preco: row.medio, unidade: '@', sourceUrl: incaperData.sourceUrl, fetchedAt: incaperData.fetchedAt, dataCotacao: incaperData.dataPublicada || null, oficial: true };
           }
           if (estadoEfetivo === 'Santa Catarina' && epagriData) {
             const row = produto === 'boi_gordo' ? epagriData.boiGordo : produto === 'vaca' ? epagriData.vacaGorda : null;
@@ -1127,7 +1153,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
           // acima já respondida, pra não substituir um dado de governo
           // por um de fonte comercial redistribuída.
           if (produto === 'boi_gordo' && datagroData?.precos[estadoEfetivo]) {
-            return { fonte: 'Datagro (via Giro do Boi/Canal Rural)', preco: datagroData.precos[estadoEfetivo], unidade: '@', sourceUrl: datagroData.sourceUrl, fetchedAt: datagroData.fetchedAt, dataCotacao: null, oficial: false };
+            return { fonte: 'Datagro (via Giro do Boi/Canal Rural)', preco: datagroData.precos[estadoEfetivo], unidade: '@', sourceUrl: datagroData.sourceUrl, fetchedAt: datagroData.fetchedAt, dataCotacao: datagroData.dataPublicada || null, oficial: false };
           }
           // Última tentativa: Scot sem exigir praça exata (usa a primeira
           // praça do estado escolhido) — cobre Boi Gordo E Vaca em 20
@@ -1205,6 +1231,11 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                       {ehManual ? '✍️ Cadastro Manual' : ehOficial ? '🏛️ Fonte Oficial' : '📊 Fonte de Mercado'} — {officialOverride.fonte}
                     </span>
                   </div>
+                  {/* Data que a fonte publicou, sem precisar abrir "Ver fonte".
+                      Datas em DD/MM/AAAA viram ISO para o selo calcular a idade. */}
+                  <div className="mb-1">
+                    <DataCotacaoChip data={dataParaIso((officialOverride as any).dataCotacao)} fetchedAt={officialOverride.fetchedAt} />
+                  </div>
                   <p className={`text-2xl font-bold ${cor.texto}`}>{precoTextoComMoeda(officialOverride.preco)} <span className="text-sm font-normal">/{unidadeSemMoeda(officialOverride.unidade)}</span></p>
                   <p className={`text-[10px] mt-1 ${cor.nota}`}>
                     {/* A frase era "Preço oficial específico de ${estado}"
@@ -1228,7 +1259,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
               {primaryAtual && displayRow && officialOverride && (
                 <details className="bg-theme-secondary rounded-2xl p-3">
                   <summary className="cursor-pointer text-xs font-semibold text-theme-secondary select-none">
-                    Ver também: Indicador Nacional CEPEA/ESALQ — referência oficial usada na B3, mesmo valor pra qualquer estado
+                    Ver também: {primaryAtual.heading} ({primaryAtual.source || 'Notícias Agrícolas'})
                   </summary>
                   <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
                     {displayRow.map((cell, i) => (
@@ -1252,8 +1283,16 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                     {localBusca && !regionMatch && <span className="text-[9px] text-theme-secondary">(local não encontrado, mostrando geral)</span>}
                     {localBusca && regionMatch && !regionMatch.exact && <span className="text-[9px] text-amber-600">(local mais próximo, mesma UF)</span>}
                   </div>
+                  {/* Antes este texto dizia SEMPRE "Indicador Nacional
+                      CEPEA/ESALQ", mesmo quando a linha era de uma Ceasa,
+                      de uma praça regional ou da fonte de reserva. Agora
+                      mostra o título real da tabela e só fala em CEPEA
+                      quando a tabela é mesmo o indicador CEPEA. */}
+                  <p className="text-xs font-bold text-theme-primary mb-0.5">{primaryAtual.heading}</p>
                   <p className="text-[10px] text-theme-secondary mb-3">
-                    Indicador Nacional CEPEA/ESALQ — a referência oficial de preço à vista usada como base pros contratos futuros da B3. Não muda por estado porque é um número único, calculado pra todo o Brasil.
+                    {/cepea|esalq/i.test(`${primaryAtual.heading} ${primaryAtual.source}`) && /indicador/i.test(primaryAtual.heading) && !regionMatch
+                      ? 'Indicador CEPEA/ESALQ — referência de preço à vista, a mesma para qualquer estado.'
+                      : `Fonte: ${primaryAtual.source || 'Notícias Agrícolas'}${regionMatch ? ' — linha da praça mais próxima do local escolhido.' : ''}`}
                   </p>
                   {priceCheck.isAnomaly && (
                     <div className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-2.5 mb-3 flex items-start gap-2">
@@ -1330,7 +1369,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                       <p className="text-sm font-bold text-blue-800 dark:text-blue-200">R$ {ieaRow.preco} <span className="text-[10px] font-normal">/{ieaRow.unidade}</span></p>
                     </div>
                     {ieaAnomaly && <p className="text-[10px] text-red-600 font-semibold mt-1">⚠️ Valor fora da faixa esperada — confira a fonte.</p>}
-                    {ieaData.sourceUrl && <VerFonte fonte="IEA-SP (Governo de São Paulo)" dataHora={ieaData.fetchedAt ? new Date(ieaData.fetchedAt).toLocaleString('pt-BR') : undefined} url={ieaData.sourceUrl} />}
+                    {ieaData.sourceUrl && <VerFonte fonte="IEA-SP (Governo de São Paulo)" dataCotacao={ieaData.dataPublicada || null} dataHora={ieaData.fetchedAt ? new Date(ieaData.fetchedAt).toLocaleString('pt-BR') : undefined} url={ieaData.sourceUrl} />}
                   </div>
                 );
               })()}
@@ -1364,7 +1403,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                       </div>
                       <p className="text-sm font-bold text-blue-800 dark:text-blue-200">R$ {row.medio} <span className="text-[10px] font-normal">médio/@</span></p>
                     </div>
-                    {incaperData.sourceUrl && <VerFonte fonte="Incaper (Governo do Espírito Santo)" dataHora={incaperData.fetchedAt ? new Date(incaperData.fetchedAt).toLocaleString('pt-BR') : undefined} url={incaperData.sourceUrl} />}
+                    {incaperData.sourceUrl && <VerFonte fonte="Incaper (Governo do Espírito Santo)" dataCotacao={incaperData.dataPublicada || null} dataHora={incaperData.fetchedAt ? new Date(incaperData.fetchedAt).toLocaleString('pt-BR') : undefined} url={incaperData.sourceUrl} />}
                   </div>
                 );
               })()}
@@ -1399,7 +1438,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                   <div className={`bg-blue-50 dark:bg-blue-950/40 border rounded-2xl p-3 ${aibaAnomaly ? 'border-red-300 dark:border-red-700' : 'border-blue-200 dark:border-blue-800'}`}>
                     <div className="flex items-center justify-between">
                       <div>
-                        <p className="text-[10px] font-bold text-blue-800 dark:text-blue-200">🏛️ AIBA (Oeste da Bahia) — {row.produto}</p>
+                        <p className="text-[10px] font-bold text-blue-800 dark:text-blue-200">📊 AIBA (Oeste da Bahia, associação privada) — {row.produto}</p>
                         <p className="text-[9px] text-blue-700 dark:text-blue-300">
                           {row.data || aibaData.dataReferencia || 'Data não informada pela fonte'} · {row.variacaoPct}%
                         </p>
@@ -1507,7 +1546,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                   </table>
                   {boiMundoData.sourceUrl && (
                     <div className="px-3 pb-3">
-                      <VerFonte fonte="Scot Consultoria" dataHora={boiMundoData.fetchedAt ? new Date(boiMundoData.fetchedAt).toLocaleString('pt-BR') : undefined} url={boiMundoData.sourceUrl} />
+                      <VerFonte fonte="Scot Consultoria" dataCotacao={boiMundoData.dataPublicada || null} dataHora={boiMundoData.fetchedAt ? new Date(boiMundoData.fetchedAt).toLocaleString('pt-BR') : undefined} url={boiMundoData.sourceUrl} />
                     </div>
                   )}
                 </div>
@@ -1516,10 +1555,16 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                     <div className="bg-theme-secondary rounded-xl p-3">
                       <p className="text-[10px] font-bold text-theme-secondary uppercase">🇺🇸 Estados Unidos</p>
-                      {data.mercadoInternacional ? (
+                      {produto === 'cafe_conilon' ? (
+                        // O contrato de Nova York (KC) é de café ARÁBICA; não
+                        // existe contrato de conilon/robusta nos EUA. Antes o
+                        // arábica aparecia aqui como se fosse o conilon.
+                        <p className="text-xs text-theme-secondary mt-1">Não há contrato de conilon nos EUA (o de Nova York é de arábica).</p>
+                      ) : data.mercadoInternacional ? (
                         <>
                           <p className="text-sm font-bold text-theme-primary mt-1">{data.mercadoInternacional.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</p>
                           <p className="text-[9px] text-theme-secondary">{data.mercadoInternacional.unidade}</p>
+                          <p className="text-[9px] text-theme-secondary">{data.mercadoInternacional.fonte}{data.mercadoInternacional.data ? ` — ${formatarDataBR(data.mercadoInternacional.data)}` : ''}</p>
                         </>
                       ) : <p className="text-xs text-theme-secondary mt-1">Sem contrato de referência para este produto</p>}
                     </div>

@@ -32,6 +32,9 @@ interface CambioEntry {
   venda: number;
   variacaoPct: number;
   atualizadoEm: string;
+  /** Data/hora que a PRÓPRIA fonte informou para a taxa. Ausente quando a
+   *  fonte não informa — aí atualizadoEm é só a hora da nossa busca. */
+  dataDaFonte?: string | null;
   fonte: string;
 }
 
@@ -40,51 +43,6 @@ const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 function toMMDDYYYY(d: Date): string {
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}-${d.getFullYear()}`;
 }
-
-// Variação de 24h de um par de moedas. A Frankfurter devolve só a taxa
-// do dia, sem comparativo — por isso a variação ficava fixada em zero e
-// a seta de alta/baixa NUNCA aparecia nos cards de moeda (só no
-// petróleo, que já usava o Yahoo).
-//
-// Buscamos a variação no Yahoo Finance, a mesma fonte já usada aqui
-// para ouro e petróleo. Misturar fontes para o PERCENTUAL é seguro: a
-// variação percentual de um par é praticamente idêntica entre
-// provedores, porque é uma razão entre dois preços do mesmo par — não
-// um valor absoluto que dependa da fonte.
-async function fetchVariacao24h(tickerYahoo: string, debug: string[]): Promise<number> {
-  try {
-    const res = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${tickerYahoo}`, {
-      headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
-    });
-    if (!res.ok) {
-      debug.push(`Variação ${tickerYahoo}: HTTP ${res.status}`);
-      return 0;
-    }
-    const data = (await res.json()) as any;
-    const meta = data?.chart?.result?.[0]?.meta;
-    const atual = meta?.regularMarketPrice;
-    const anterior = meta?.chartPreviousClose;
-    if (!(atual > 0) || !(anterior > 0)) {
-      debug.push(`Variação ${tickerYahoo}: resposta sem preços comparáveis.`);
-      return 0;
-    }
-    const pct = ((atual - anterior) / anterior) * 100;
-    // Variação diária acima de 20% num par de moedas é quase certamente
-    // erro de leitura, não movimento real de mercado.
-    if (!isFinite(pct) || Math.abs(pct) > 20) {
-      debug.push(`Variação ${tickerYahoo}: ${pct.toFixed(2)}% fora da faixa plausível — ignorada.`);
-      return 0;
-    }
-    return Number(pct.toFixed(2));
-  } catch (e: any) {
-    debug.push(`Variação ${tickerYahoo}: ${e?.message || String(e)}`);
-    return 0;
-  }
-}
-
-const TICKER_YAHOO_POR_MOEDA: Record<string, string> = {
-  USD: 'USDBRL=X', EUR: 'EURBRL=X', JPY: 'JPYBRL=X', CNY: 'CNYBRL=X',
-};
 
 async function fetchMoeda(moeda: 'USD' | 'EUR' | 'JPY' | 'CNY', debug: string[]): Promise<CambioEntry | null> {
   // Fonte principal: Frankfurter v2 — API gratuita, sem chave, que
@@ -100,8 +58,10 @@ async function fetchMoeda(moeda: 'USD' | 'EUR' | 'JPY' | 'CNY', debug: string[])
       const data = (await res.json()) as any;
       const rate = data?.rate;
       if (rate > 0) {
-        const ticker = TICKER_YAHOO_POR_MOEDA[moeda];
-        const variacaoPct = ticker ? await fetchVariacao24h(ticker, debug) : 0;
+        // Sem variação %: a do Yahoo é intradiária e de outra fonte; ao
+        // lado da taxa de referência da Frankfurter (outro horário e
+        // outra metodologia), o número misturava duas coisas.
+        const variacaoPct = 0;
         return {
           // A Frankfurter devolve UMA taxa de referência (média de
           // bancos centrais), não um par compra/venda.
@@ -109,6 +69,7 @@ async function fetchMoeda(moeda: 'USD' | 'EUR' | 'JPY' | 'CNY', debug: string[])
           venda: Number(rate.toFixed(4)),
           variacaoPct,
           atualizadoEm: data.date || new Date().toISOString(),
+          dataDaFonte: data.date || null,
           fonte: 'Frankfurter (taxa de referência de bancos centrais)',
         };
       }
@@ -157,7 +118,7 @@ async function fetchMoeda(moeda: 'USD' | 'EUR' | 'JPY' | 'CNY', debug: string[])
 
       // PTAX publica compra e venda de verdade — aqui os dois valores
       // são da fonte, não calculados por nós.
-      return { compra, venda, variacaoPct: 0, atualizadoEm: fechamento.dataHoraCotacao, fonte: 'Banco Central do Brasil (PTAX)' };
+      return { compra, venda, variacaoPct: 0, atualizadoEm: fechamento.dataHoraCotacao, dataDaFonte: fechamento.dataHoraCotacao || null, fonte: 'Banco Central do Brasil (PTAX)' };
     } catch (e: any) {
       debug.push(`BCB ${moeda} ${dateStr}: ${e?.message || String(e)}`);
       continue;
@@ -365,6 +326,7 @@ async function fetchGold(usdBrl: CambioEntry | null, ouroFuturoBrl: number | nul
           venda: Number(price.toFixed(2)),
           variacaoPct: 0,
           atualizadoEm: data.price_as_of || data.updated_at || new Date().toISOString(),
+          dataDaFonte: data.price_as_of || data.updated_at || null,
           fonte: 'XAUS.com (LBMA/Kitco)',
         };
       }

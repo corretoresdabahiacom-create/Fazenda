@@ -4,13 +4,16 @@
  */
 
 import { useEffect, useState } from 'react';
-import { ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, LabelList } from 'recharts';
+import { ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { AlertTriangle, Settings2 } from 'lucide-react';
 import HistoricoPrecoPessoal from './HistoricoPrecoPessoal';
+import { hojeLocalISO } from '../lib/dataCotacao';
 
-interface ChartPoint { label: string; data: string; chuvaMm: number | null; preco: number | null }
+interface ChartPoint { label: string; data: string; chuvaMm: number | null; chuvaPrevistaMm: number | null; preco: number | null }
 interface ChartResponse {
-  local: string; granularidade: 'mes' | 'dia'; pontos: ChartPoint[]; avisoPreco?: string; error?: string; fonteClima?: string; fontePreco?: string; avisoIpea?: string; unidadePreco?: string | null;
+  local: string; granularidade: 'mes' | 'dia'; pontos: ChartPoint[]; error?: string;
+  fonteClima?: string; fontePreco?: string; periodicidadePreco?: string | null; precoAgregadoNoMes?: boolean;
+  unidadePreco?: string | null; avisos?: string[];
 }
 
 // "BRL/@" -> "R$/@", "USD/saca60" -> "US$/saca 60kg", "BRL/?" -> "R$"
@@ -102,102 +105,81 @@ const ESTADOS_GRAFICO = [
   'Rondônia', 'Roraima', 'Santa Catarina', 'São Paulo', 'Sergipe', 'Tocantins',
 ];
 
-function calcularTendencia(valores: (number | null)[]): (number | null)[] {
-  const indices: number[] = [];
-  const ys: number[] = [];
-  valores.forEach((v, i) => { if (v != null) { indices.push(i); ys.push(v); } });
-  if (indices.length < 2) return valores.map(() => null);
-
-  const n = indices.length;
-  const somaX = indices.reduce((a, b) => a + b, 0);
-  const somaY = ys.reduce((a, b) => a + b, 0);
-  const somaXY = indices.reduce((acc, x, i) => acc + x * ys[i], 0);
-  const somaX2 = indices.reduce((acc, x) => acc + x * x, 0);
-  const denom = n * somaX2 - somaX * somaX;
-  if (denom === 0) return valores.map(() => null);
-  const slope = (n * somaXY - somaX * somaY) / denom;
-  const intercept = (somaY - slope * somaX) / n;
-
-  return valores.map((_, i) => Number((slope * i + intercept).toFixed(2)));
-}
-
-function useChartData(produto: string, estado: string, cidade: string, inicio: string, fim: string) {
+function useChartData(ativo: boolean, produto: string, estado: string, cidade: string, inicio: string, fim: string) {
   const [dados, setDados] = useState<ChartResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!estado && !cidade) return;
-    setLoading(true);
+    // Limpa o gráfico anterior na hora: sem isso, trocar Milho por Soja
+    // mostrava os preços do milho sob o título "Soja" até a resposta
+    // nova chegar (ou para sempre, se ela falhasse).
+    setDados(null);
     setError(null);
+    if (!ativo || (!estado && !cidade)) { setLoading(false); return; }
+    let cancelado = false;
+    setLoading(true);
     const params = new URLSearchParams({ produto, estado, cidade, inicio, fim });
     fetch(`/api/climate-price-chart?${params}`)
-      .then(res => res.json())
-      .then(json => { if (json.error) setError(json.error); else setDados(json); })
-      .catch(() => setError('Não foi possível montar o gráfico agora.'))
-      .finally(() => setLoading(false));
-  }, [produto, estado, cidade, inicio, fim]);
+      .then(res => res.json().catch(() => ({ error: `Resposta inválida do servidor (HTTP ${res.status}).` })))
+      .then(json => { if (cancelado) return; if (json.error) setError(json.error); else setDados(json); })
+      .catch(() => { if (!cancelado) setError('Não foi possível montar o gráfico agora.'); })
+      .finally(() => { if (!cancelado) setLoading(false); });
+    // Resposta de uma configuração antiga que chegue depois é ignorada.
+    return () => { cancelado = true; };
+  }, [ativo, produto, estado, cidade, inicio, fim]);
 
   return { dados, loading, error };
 }
 
+const numeroBR = (v: number, casas = 2) => v.toLocaleString('pt-BR', { minimumFractionDigits: casas, maximumFractionDigits: casas });
+
 function GraficoIndividual({ titulo, dados }: { titulo: string; dados: ChartResponse | null }) {
   if (!dados || dados.pontos.length === 0) return null;
-
-  const chuvaTendencia = calcularTendencia(dados.pontos.map(p => p.chuvaMm));
-  const precoTendencia = calcularTendencia(dados.pontos.map(p => p.preco));
-  const chartData = dados.pontos.map((p, i) => ({
-    ...p,
-    chuvaTendencia: chuvaTendencia[i],
-    precoTendencia: precoTendencia[i],
-  }));
+  const unidade = rotuloUnidade(dados.unidadePreco);
+  const temPrevisao = dados.pontos.some(p => p.chuvaPrevistaMm != null);
+  const temPreco = dados.pontos.some(p => p.preco != null);
 
   return (
     <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme">
       <p className="text-xs font-bold text-theme-primary mb-1">{titulo}</p>
-      <p className="text-[10px] text-theme-secondary mb-1">{dados.local} · {dados.granularidade === 'mes' ? 'por mês' : 'por dia'} · clima via {dados.fonteClima || 'Open-Meteo'}</p>
-      {dados.fontePreco && <p className="text-[10px] text-theme-secondary mb-3">Preço via {dados.fontePreco}</p>}
-      {dados.avisoIpea && (
-        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-2 mb-2 flex items-start gap-2">
+      <p className="text-[10px] text-theme-secondary">{dados.local} · {dados.granularidade === 'mes' ? 'por mês' : 'por dia'}</p>
+      <p className="text-[10px] text-theme-secondary">Chuva: {dados.fonteClima || 'sem dado'}</p>
+      <p className="text-[10px] text-theme-secondary mb-3">
+        Preço: {dados.fontePreco
+          ? `${dados.fontePreco} — série ${dados.periodicidadePreco || 'de periodicidade não informada'}${dados.precoAgregadoNoMes ? '; cada mês mostra a média dos valores publicados nele' : dados.periodicidadePreco === 'mensal' ? '; o valor do mês vale para todos os dias dele' : '; pontos só nas datas publicadas'}`
+          : 'sem série oficial'}
+      </p>
+      {(dados.avisos || []).map((aviso, i) => (
+        <div key={i} className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-2 mb-2 flex items-start gap-2">
           <AlertTriangle size={12} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-          <p className="text-[10px] text-amber-800 dark:text-amber-200">{dados.avisoIpea}</p>
+          <p className="text-[10px] text-amber-800 dark:text-amber-200">{aviso}</p>
         </div>
-      )}
-      {dados.avisoPreco && (
-        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-2 mb-3 flex items-start gap-2">
-          <AlertTriangle size={12} className="text-amber-600 shrink-0 mt-0.5" />
-          <p className="text-[10px] text-amber-800 dark:text-amber-300">{dados.avisoPreco}</p>
-        </div>
-      )}
+      ))}
       <ResponsiveContainer width="100%" height={340}>
-        <ComposedChart data={chartData} margin={{ top: 20, right: 5, left: -15, bottom: 5 }}>
+        <ComposedChart data={dados.pontos} margin={{ top: 20, right: 5, left: -15, bottom: 5 }}>
           <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
           <XAxis
             dataKey="label"
             tick={{ fontSize: 9 }}
-            interval={chartData.length > 20 ? Math.ceil(chartData.length / 15) - 1 : 0}
-            angle={chartData.length > 8 ? -60 : 0}
-            textAnchor={chartData.length > 8 ? 'end' : 'middle'}
-            height={chartData.length > 8 ? 55 : 25}
+            interval={dados.pontos.length > 20 ? Math.ceil(dados.pontos.length / 15) - 1 : 0}
+            angle={dados.pontos.length > 8 ? -60 : 0}
+            textAnchor={dados.pontos.length > 8 ? 'end' : 'middle'}
+            height={dados.pontos.length > 8 ? 55 : 25}
           />
           <YAxis yAxisId="chuva" tick={{ fontSize: 10 }} label={{ value: 'mm de chuva', angle: -90, fontSize: 9, position: 'insideLeft' }} />
-          <YAxis yAxisId="preco" orientation="right" tick={{ fontSize: 10 }} label={{ value: rotuloUnidade(dados.unidadePreco), angle: 90, fontSize: 9, position: 'insideRight' }} />
-          <Tooltip contentStyle={{ fontSize: 11 }} formatter={(valor: any, nome: string) => [typeof valor === 'number' ? valor.toFixed(2) : valor, nome]} />
+          {temPreco && <YAxis yAxisId="preco" orientation="right" tick={{ fontSize: 10 }} domain={['auto', 'auto']} label={{ value: unidade, angle: 90, fontSize: 9, position: 'insideRight' }} />}
+          <Tooltip
+            contentStyle={{ fontSize: 11 }}
+            formatter={(valor: any, nome: string) => {
+              if (typeof valor !== 'number') return ['sem dado', nome];
+              return [nome.startsWith('Preço') ? `${unidade.split('/')[0]} ${numeroBR(valor)}` : `${numeroBR(valor, 1)} mm`, nome];
+            }}
+          />
           <Legend wrapperStyle={{ fontSize: 10 }} />
-          <Bar yAxisId="chuva" dataKey="chuvaMm" name="Chuva (mm)" fill="#60a5fa" radius={[3, 3, 0, 0]} maxBarSize={28}>
-            <LabelList dataKey="chuvaMm" position="top" style={{ fontSize: 9, fill: 'var(--text-secondary)' }} formatter={(v: number) => {
-              // Valores pequenos precisam de casa decimal: 0,5mm
-              // arredondado vira "1", o que exagera a chuva em mais de
-              // 100% — enganoso num gráfico que precisa passar confiança.
-              if (v == null) return '';
-              return v < 10 ? v.toFixed(1) : v.toFixed(0);
-            }} />
-          </Bar>
-          <Bar yAxisId="preco" dataKey="preco" name={`Preço (${rotuloUnidade(dados.unidadePreco)})`} fill="#34d399" radius={[3, 3, 0, 0]} maxBarSize={28}>
-            <LabelList dataKey="preco" position="top" style={{ fontSize: 9, fill: 'var(--text-secondary)' }} formatter={(v: number) => v ? v.toFixed(0) : ''} />
-          </Bar>
-          <Line yAxisId="chuva" type="monotone" dataKey="chuvaTendencia" name="Tendência clima" stroke="#1d4ed8" strokeWidth={2} dot={{ r: 2 }} strokeDasharray="4 2" />
-          <Line yAxisId="preco" type="monotone" dataKey="precoTendencia" name="Tendência preço" stroke="#047857" strokeWidth={2} dot={{ r: 2 }} strokeDasharray="4 2" />
+          <Bar yAxisId="chuva" dataKey="chuvaMm" stackId="chuva" name="Chuva (mm)" fill="#60a5fa" maxBarSize={28} />
+          {temPrevisao && <Bar yAxisId="chuva" dataKey="chuvaPrevistaMm" stackId="chuva" name="Chuva prevista (mm)" fill="#bfdbfe" stroke="#60a5fa" strokeDasharray="3 2" maxBarSize={28} />}
+          {temPreco && <Line yAxisId="preco" type="linear" dataKey="preco" name={`Preço (${unidade})`} stroke="#047857" strokeWidth={2} dot={{ r: 3 }} connectNulls isAnimationActive={false} />}
         </ComposedChart>
       </ResponsiveContainer>
     </div>
@@ -205,10 +187,10 @@ function GraficoIndividual({ titulo, dados }: { titulo: string; dados: ChartResp
 }
 
 export default function GraficoPrecoClima({ produto, produtoLabel, estado, cidade }: Props) {
-  const anoAtual = new Date().getFullYear();
-  const hoje = new Date();
-  const daqui16Dias = new Date(hoje.getTime() + 16 * 86400000);
-  const dataFimMax = daqui16Dias.toISOString().slice(0, 10);
+  const hojeIso = hojeLocalISO();
+  const anoAtual = Number(hojeIso.slice(0, 4));
+  // Previsão do Open-Meteo: hoje + 15 dias (16 dias no total).
+  const dataFimMax = new Date(new Date(hojeIso + 'T00:00:00Z').getTime() + 15 * 86400000).toISOString().slice(0, 10);
 
   // Tela de configuração — o usuário escolhe explicitamente produto,
   // estado e período antes de ver qualquer gráfico, em vez de herdar
@@ -219,13 +201,21 @@ export default function GraficoPrecoClima({ produto, produtoLabel, estado, cidad
   const [produtoEscolhido, setProdutoEscolhido] = useState(produto || 'boi_gordo');
   const [estadoEscolhido, setEstadoEscolhido] = useState(estado || '');
   const [dataInicio, setDataInicio] = useState(`${anoAtual}-01-01`);
-  const [dataFim, setDataFim] = useState(hoje.toISOString().slice(0, 10));
+  const [dataFim, setDataFim] = useState(hojeIso);
 
-  const inicioAnoPassado = dataInicio.replace(/^\d{4}/, String(new Date(dataInicio).getFullYear() - 1));
-  const fimAnoPassado = dataFim.replace(/^\d{4}/, String(new Date(dataFim).getFullYear() - 1));
+  // Mesmo período um ano antes. 29/02 vira 28/02 (o ano anterior não
+  // tem 29), em vez de uma data inválida.
+  const umAnoAntes = (iso: string) => {
+    const ano = Number(iso.slice(0, 4)) - 1;
+    const resto = iso.slice(4) === '-02-29' ? '-02-28' : iso.slice(4);
+    return `${ano}${resto}`;
+  };
+  const inicioAnoPassado = umAnoAntes(dataInicio);
+  // Um ano antes, até a data final inteira é passado: período completo.
+  const fimAnoPassado = umAnoAntes(dataFim);
 
-  const atual = useChartData(produtoEscolhido, estadoEscolhido, cidade, dataInicio, dataFim);
-  const anoPassado = useChartData(produtoEscolhido, estadoEscolhido, cidade, inicioAnoPassado, fimAnoPassado);
+  const atual = useChartData(configConfirmada, produtoEscolhido, estadoEscolhido, cidade, dataInicio, dataFim);
+  const anoPassado = useChartData(configConfirmada, produtoEscolhido, estadoEscolhido, cidade, inicioAnoPassado, fimAnoPassado);
 
   const produtoLabelEscolhido = PRODUTOS_GRAFICO.find(p => p.id === produtoEscolhido)?.label || produtoLabel;
 
@@ -236,7 +226,7 @@ export default function GraficoPrecoClima({ produto, produtoLabel, estado, cidad
           <Settings2 size={16} className="text-theme-secondary" />
           <h3 className="text-sm font-bold text-theme-primary">Configurar Gráfico Preço × Clima</h3>
         </div>
-        <p className="text-[11px] text-theme-secondary">Escolha o produto, o estado e o período — o gráfico compara o preço com a chuva da região, e mostra o mesmo período do ano passado ao lado.</p>
+        <p className="text-[11px] text-theme-secondary">Escolha o produto, o estado e o período — o gráfico compara o preço oficial com a chuva da região, e mostra o mesmo período do ano anterior abaixo.</p>
 
         <div className="grid grid-cols-2 gap-2">
           <div>
@@ -264,7 +254,7 @@ export default function GraficoPrecoClima({ produto, produtoLabel, estado, cidad
             <input type="date" value={dataFim} max={dataFimMax} onChange={e => setDataFim(e.target.value)} className="w-full text-xs border border-theme rounded-lg px-2 py-1.5 bg-theme-card text-theme-primary" />
           </div>
         </div>
-        <p className="text-[10px] text-theme-secondary">Previsão de clima disponível até {new Date(dataFimMax).toLocaleDateString('pt-BR')} (limite do Open-Meteo). Selecione só um mês pra ver o detalhe por dia.</p>
+        <p className="text-[10px] text-theme-secondary">Chuva: INMET (estação próxima, quando há leitura completa) e Open-Meteo; previsão até {dataFimMax.split('-').reverse().join('/')}. Preço: só série oficial (CONAB do estado; se não houver, IPEADATA). Escolha até 31 dias para ver dia a dia.</p>
 
         <button
           onClick={() => { if (estadoEscolhido) setConfigConfirmada(true); else alert('Escolha um estado pra gerar o gráfico.'); }}

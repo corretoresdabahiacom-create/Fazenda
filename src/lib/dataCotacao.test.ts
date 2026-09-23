@@ -124,3 +124,21 @@ describe('Item 8 (tela): aviso quando os quadros não são do mesmo dia', () => 
     expect(resumo.aviso).toContain('não informa a data');
   });
 });
+
+import { hojeLocalISO } from './dataCotacao';
+describe('hojeLocalISO', () => {
+  it('usa o dia de Brasília, não o de UTC', () => {
+    expect(hojeLocalISO(new Date('2026-09-24T01:30:00Z'))).toBe('2026-09-23');
+    expect(hojeLocalISO(new Date('2026-09-23T12:00:00Z'))).toBe('2026-09-23');
+  });
+});
+
+import { dataParaIso } from './dataCotacao';
+describe('dataParaIso', () => {
+  it('aceita ISO e DD/MM/AAAA', () => {
+    expect(dataParaIso('2026-09-18')).toBe('2026-09-18');
+    expect(dataParaIso('2026-09-18T10:00:00Z')).toBe('2026-09-18');
+    expect(dataParaIso('18/09/2026')).toBe('2026-09-18');
+    expect(dataParaIso(null)).toBeNull();
+  });
+});

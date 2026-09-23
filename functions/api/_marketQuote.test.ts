@@ -14,7 +14,7 @@ import {
   normalizeAiba, normalizeTradingEconomics, normalizeBoiMundo, normalizeScotPracas,
   unidadeCanonica, filtrarPorUnidade,
   parseDataCotacao, normalizarDataIso, textoEhDataOuPeriodo, isLinhaRodape, detectarLocal,
-  extrairDataTabela, resumirAtualidade, diaLocalBR,
+  extrairDataTabela, resumirAtualidade, diaLocalBR, parsePrecoBR,
 } from './_marketQuote';
 
 describe('Cenário 1: API retorna preço', () => {
@@ -482,19 +482,26 @@ describe('Bug real reportado em auditoria (item 4): preço com separador de milh
     expect(resultadoCafe[0].isAvailable).toBe(true);
   });
 
-  it('IEA-SP: preço de 4 dígitos com milhar não vira NaN', () => {
-    const data = { recebidosPelosProdutores: [{ produto: 'Boi gordo', unidade: '@', preco: '1.234,56' }] };
-    // Fora da faixa de sanidade do boi gordo de propósito (testa só o parsing) —
-    // usa um produto sem faixa de sanidade configurada pra isolar o teste.
-    const result = normalizeIeaSp(data, 'produto_sem_faixa_configurada', 'X');
-    expect(result[0].price).toBe(1234.56);
-    expect(result[0].isAvailable).toBe(true);
+  it('preço com milhar não vira NaN (IEA-SP, Incaper)', () => {
+    expect(parsePrecoBR('1.234,56')).toBe(1234.56);
+    expect(parsePrecoBR('R$ 1.234,56')).toBe(1234.56);
+    expect(parsePrecoBR('1.500')).toBe(1500); // "1.500" é mil e quinhentos, não 1,5
+    expect(parsePrecoBR('145,88')).toBe(145.88);
   });
 
-  it('Incaper: "R$ 1.234,56" (com prefixo de moeda e milhar) é parseado corretamente', () => {
-    const data = { precos: [{ produto: 'Boi Gordo Castrado', minimo: 'R$ 1.000,00', medio: 'R$ 1.234,56', maximo: 'R$ 1.500,00' }] };
-    const result = normalizeIncaperEs(data, 'produto_sem_faixa_configurada', 'X');
-    expect(result[0].price).toBe(1234.56);
+  it('produto sem alias não recebe as linhas de outro produto', () => {
+    // Antes, produto sem alias aceitava TODAS as linhas: Açúcar mostrava
+    // o boi gordo do IEA-SP.
+    const iea = { recebidosPelosProdutores: [{ produto: 'Boi gordo', unidade: '@', preco: '330,00' }] };
+    expect(normalizeIeaSp(iea, 'produto_sem_alias', 'X')).toHaveLength(0);
+    const incaper = { precos: [{ produto: 'Boi Gordo Castrado', minimo: '300', medio: '310', maximo: '320' }] };
+    expect(normalizeIncaperEs(incaper, 'produto_sem_alias', 'X')).toHaveLength(0);
+  });
+
+  it('Epagri-SC só devolve boi para boi_gordo e vaca para vaca', () => {
+    const epagri = { boiGordo: { data: '2026-09-01', preco: 330 }, vacaGorda: { data: '2026-09-01', preco: 300 } };
+    expect(normalizeEpagriSc(epagri, 'feijao', 'Feijão')).toHaveLength(0);
+    expect(normalizeEpagriSc(epagri, 'boi_gordo', 'Boi').map(q => q.price)).toEqual([330]);
   });
 
   it('continua funcionando pra preço pequeno sem milhar (controle — não pode ter regredido)', () => {

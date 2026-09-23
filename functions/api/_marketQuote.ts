@@ -151,14 +151,24 @@ const PRODUTO_ALIASES: Record<string, RegExp> = {
   frango: /frango/i,
   leite: /\bleite\b/i,
   laranja: /laranja/i,
+  acucar: /a[çc][úu]car/i,
+  cacau: /cacau/i,
+  ovos: /\bovos?\b/i,
+  banana: /banana/i,
+  tomate: /tomate/i,
+  mandioca: /mandioca|aipim|macaxeira/i,
+  mandioca_raiz: /^(?!.*(farinha|f[ée]cula|amido)).*(mandioca|aipim|macaxeira)/i,
+  mandioca_farinha: /farinha de mandioca/i,
 };
 
 function rowMatchesProduct(textoLinha: string, productId: string): boolean {
   const alias = PRODUTO_ALIASES[productId];
-  // Se não temos um alias configurado pra esse produto, não bloqueia
-  // (evita quebrar produtos novos que ainda não foram mapeados) — mas
-  // todo produto usado nos normalizadores abaixo já está na lista.
-  if (!alias) return true;
+  // Sem alias, NÃO aceita a linha. Antes aceitava ("não bloqueia produto
+  // novo"), e o efeito real era rotular a tabela inteira do IEA-SP, da
+  // AIBA ou do Incaper com o nome do produto pedido — ex.: Açúcar
+  // mostrando o preço do boi gordo de SP. Produto sem alias fica sem
+  // cotação dessas fontes, o que é verdade, em vez de com a de outro.
+  if (!alias) return false;
   return alias.test(textoLinha);
 }
 
@@ -219,10 +229,14 @@ export interface MarketQuote {
 // tiver vírgula nenhuma, mantém o ponto como está (pode já ser
 // decimal), pra não corromper um valor que por acaso venha nesse
 // formato de outra fonte no futuro.
-function parsePrecoBR(texto: unknown): number {
+export function parsePrecoBR(texto: unknown): number {
   let limpo = String(texto ?? '').replace(/[^\d,.-]/g, '');
   if (limpo.includes(',')) {
     limpo = limpo.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(limpo)) {
+    // "1.500" sem vírgula é mil e quinhentos no formato brasileiro, não
+    // 1,5. Antes virava 1.5 e a cotação saía mil vezes menor.
+    limpo = limpo.replace(/\./g, '');
   }
   return Number(limpo);
 }
@@ -557,6 +571,16 @@ const TABELA_ALIASES: Record<string, RegExp> = {
   suinos: /su[íi]no/i,
   frango: /frango/i,
   laranja: /laranja/i,
+  // Sem estes, a página inteira da categoria era atribuída ao produto:
+  // Banana recebia manga e limão, Tomate recebia outros legumes, e o
+  // Café Conilon recebia as tabelas de arábica.
+  cafe_arabica: /ar[áa]bica/i,
+  cafe_conilon: /conilon|robusta/i,
+  acucar: /a[çc][úu]car/i,
+  banana: /banana/i,
+  tomate: /tomate/i,
+  mandioca_raiz: /^(?!.*(farinha|f[ée]cula|amido)).*(mandioca|aipim|macaxeira)/i,
+  mandioca_farinha: /farinha/i,
 };
 
 export function normalizeNoticiasAgricolas(data: any, productId: string, productLabel: string): MarketQuote[] {
@@ -720,7 +744,12 @@ export function normalizeIncaperEs(data: any, productId: string, productLabel: s
 
 export function normalizeEpagriSc(data: any, productId: string, productLabel: string): MarketQuote[] {
   const quotes: MarketQuote[] = [];
-  for (const key of ['boiGordo', 'vacaGorda'] as const) {
+  // A planilha da Epagri usada aqui só tem boi gordo e vaca gorda. Antes
+  // as duas linhas saíam para QUALQUER produto pedido — o preço do boi
+  // de SC aparecia como Feijão, Milho etc. em Santa Catarina.
+  const chave = productId === 'boi_gordo' ? 'boiGordo' : productId === 'vaca' ? 'vacaGorda' : null;
+  if (!chave) return quotes;
+  for (const key of [chave] as const) {
     const row = data?.[key];
     if (!row) continue;
     quotes.push({

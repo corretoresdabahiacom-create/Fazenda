@@ -142,3 +142,20 @@ export function precoTextoComMoeda(texto: string | null | undefined, moeda: Moed
   if (/^(r\$|us\$)/i.test(t)) return t;  // a fonte já mandou com símbolo
   return `${SIMBOLO[moeda]} ${t}`;
 }
+
+/**
+ * Lê um valor digitado no formato brasileiro: "1.500" = 1500,
+ * "1.500,50" = 1500.5, "342,5" = 342.5. `Number("1.500")` daria 1,5, e
+ * `Number("1.500,00")`, NaN. Devolve NaN quando não dá para ler.
+ */
+export function parseValorBR(texto: string): number {
+  const s = String(texto ?? '').trim().replace(/[R$\s]/g, '');
+  if (!s) return NaN;
+  if (s.includes(',')) {
+    if (!/^\d{1,3}(\.\d{3})*,\d+$|^\d+,\d+$/.test(s)) return NaN;
+    return Number(s.replace(/\./g, '').replace(',', '.'));
+  }
+  if (/^\d{1,3}(\.\d{3})+$/.test(s)) return Number(s.replace(/\./g, ''));
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  return NaN;
+}

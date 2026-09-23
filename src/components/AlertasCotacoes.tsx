@@ -29,7 +29,7 @@ import { doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import { detectDivergence, isCotacaoDefasada, checkTargetReached } from '../lib/alertLogic';
 import { formatarDataBR } from '../lib/dataCotacao';
-import { formatarPreco } from '../lib/formatoPreco';
+import { formatarPreco, parseValorBR } from '../lib/formatoPreco';
 
 interface Alert {
   tipo: 'subiu' | 'caiu' | 'alvo_atingido' | 'divergencia_fontes' | 'desatualizada' | 'fonte_indisponivel';
@@ -107,9 +107,13 @@ export default function AlertasCotacoes({ produto, produtoLabel, quotesResponse 
       });
     }
 
-    const precosBRL = quotes.filter((q: any) => q.currency === 'BRL' && q.price != null);
-    if (checkTargetReached(precosBRL[0]?.price ?? null, alvoSalvo)) {
-      novosAlertas.push({ tipo: 'alvo_atingido', mensagem: `${produtoLabel} atingiu seu alvo de ${formatarPreco(alvoSalvo)} — está em ${formatarPreco(precosBRL[0].price)}.`, severidade: 'info' });
+    // Só preço físico em R$ entra na comparação com o alvo. Antes valia a
+    // primeira cotação da lista, que podia ser um contrato futuro.
+    const precosBRL = quotes.filter((q: any) => q.currency === 'BRL' && q.price != null && q.priceType !== 'futuro');
+    const referencia = precosBRL[0];
+    if (referencia && checkTargetReached(referencia.price ?? null, alvoSalvo)) {
+      const origem = [referencia.source, referencia.marketPlace || referencia.state, referencia.date ? formatarDataBR(referencia.date) : null].filter(Boolean).join(', ');
+      novosAlertas.push({ tipo: 'alvo_atingido', mensagem: `${produtoLabel} atingiu seu alvo de ${formatarPreco(alvoSalvo)} — está em ${formatarPreco(referencia.price)} (${origem}).`, severidade: 'info' });
     }
 
     setAlertas(novosAlertas);
@@ -117,7 +121,7 @@ export default function AlertasCotacoes({ produto, produtoLabel, quotesResponse 
 
   async function salvarAlvo() {
     const uid = auth.currentUser?.uid;
-    const valor = Number(alvoInput.replace(',', '.'));
+    const valor = parseValorBR(alvoInput);
     if (!uid || isNaN(valor) || valor <= 0) return;
     await setDoc(doc(db, 'users', uid, 'priceAlerts', produto), { produto, alvo: valor, criadoEm: new Date().toISOString() });
     setShowAlvoForm(false);
@@ -142,7 +146,7 @@ export default function AlertasCotacoes({ produto, produtoLabel, quotesResponse 
       <div className="flex items-center gap-2 flex-wrap">
         {alvoSalvo != null ? (
           <div className="flex items-center gap-1.5 text-xs bg-theme-secondary px-2.5 py-1 rounded-full">
-            <Bell size={11} /> Alvo: R$ {alvoSalvo.toFixed(2)}
+            <Bell size={11} /> Alvo: {formatarPreco(alvoSalvo)}
             <button onClick={removerAlvo} className="text-theme-secondary hover:text-red-500"><X size={11} /></button>
           </div>
         ) : (

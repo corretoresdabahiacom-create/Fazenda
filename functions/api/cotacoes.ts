@@ -162,7 +162,7 @@ function parseTables(html: string): ParsedTable[] {
   return tables;
 }
 
-async function fetchMercadoInternacional(produto: string): Promise<{ pais: string; valor: number; unidade: string; fonte: string } | null> {
+async function fetchMercadoInternacional(produto: string): Promise<{ pais: string; valor: number; unidade: string; fonte: string; data: string | null } | null> {
   const config = US_FUTURES_TICKER[produto];
   if (!config) return null;
   try {
@@ -179,7 +179,10 @@ async function fetchMercadoInternacional(produto: string): Promise<{ pais: strin
     if (typeof price !== 'number' || !(price > 0)) return null;
     const moeda = String(meta?.currency || '');
     const emCentavos = moeda === 'USX' || (!moeda && config.centavosPorPadrao);
-    return { pais: 'Estados Unidos', valor: emCentavos ? price / 100 : price, unidade: config.unidade, fonte: 'Yahoo Finance' };
+    // Data do último negócio informada pela própria bolsa (via Yahoo).
+    const t = Number(meta?.regularMarketTime);
+    const dataNegocio = t > 0 ? new Date(t * 1000).toISOString().slice(0, 10) : null;
+    return { pais: 'Estados Unidos', valor: emCentavos ? price / 100 : price, unidade: config.unidade, fonte: `contrato futuro ${config.ticker.replace('=F', '')}, via Yahoo Finance`, data: dataNegocio };
   } catch {
     return null;
   }

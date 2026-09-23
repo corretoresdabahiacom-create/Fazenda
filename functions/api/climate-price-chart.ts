@@ -1,31 +1,68 @@
-// Endpoint de dados pro gráfico Preço x Clima pedido em Cotações.
+// Endpoint do gráfico Clima x Preço (tela Cotações).
 //
-// Busca clima REAL de duas fontes: INMET (estação terrestre mais
-// próxima, dado observado de verdade — usado com prioridade pra
-// qualquer dia já passado) e Open-Meteo (modelo numérico — cobre onde
-// não há estação INMET por perto, e todo o período futuro, já que
-// estação não prevê o que ainda vai acontecer). Cruza com o histórico
-// de preço já gravado no Firestore (ver quotes.ts).
+// O que entra no gráfico — e SÓ isso:
 //
-// LIMITAÇÃO HONESTA: o histórico de preço só começou a ser gravado
-// agora — não existe dado de preço real anterior a quando essa função
-// entrou no ar. Datas de preço anteriores a isso vêm com "preco: null"
-// e um aviso explícito, nunca com número inventado ou estimado. O clima
-// não tem essa limitação — o Open-Meteo tem histórico real de anos.
+// CLIMA (chuva diária, mm)
+//   1. INMET — estação automática mais próxima (até 150 km), dado
+//      OBSERVADO. Um dia só é usado se a estação tiver as 24 leituras
+//      horárias válidas; dia incompleto não vira total "baixo".
+//   2. Open-Meteo — reanálise ERA5 (archive-api) para dias antigos e
+//      modelo recente (forecast-api com past_days) para os últimos dias.
+//      Preenche os dias sem leitura completa do INMET.
+//   3. Dias de hoje em diante são PREVISÃO do Open-Meteo e saem num
+//      campo separado (chuvaPrevistaMm), nunca misturados com o
+//      observado.
+//   O nome "INMET" só aparece na fonte se pelo menos um dia veio dele.
+//
+// PREÇO — só série oficial, sem preencher buraco:
+//   1. CONAB — pesquisa de preços por UF (arquivo público do Portal de
+//      Informações da CONAB) do estado escolhido.
+//   2. IPEADATA (Ipea, governo federal) — série histórica quando a CONAB
+//      não tem o produto/estado. Se a série for de outro estado, o
+//      aviso diz qual.
+//   Antes o gráfico misturava na mesma linha: o histórico gravado a
+//   partir de sites privados, o "preço ao vivo" do primeiro resultado de
+//   /api/quotes (qualquer fonte, qualquer estado) e o preço de um
+//   contrato futuro B3 repetido nos 16 dias seguintes como se fosse o
+//   preço daqueles dias. Nada disso é série oficial; saiu.
+//   Ponto semanal fica só na data publicada (a linha liga os pontos);
+//   ponto mensal (média do mês) vale para os dias daquele mês.
 
-import { firestoreGetDoc, GoogleServiceAccountEnv } from './_googleAuth';
 import { buscarHistoricoIpea } from './_ipeaHistorico';
 import { buscarHistoricoConab } from './_conabPrecos';
-import { unidadeCanonica, filtrarPorUnidade } from './_marketQuote';
+import { unidadeCanonica } from './_marketQuote';
 
-interface Env extends GoogleServiceAccountEnv {}
+interface Env { INMET_TOKEN?: string }
 
 interface ChartPoint {
-  label: string;       // "Jan/2026" ou "09/09"
-  data: string;         // ISO da data (ou primeiro dia do mês, se agregado)
-  chuvaMm: number | null;
+  label: string;               // "Jan/2026" ou "09/09"
+  data: string;                // ISO do dia (ou dia 1 do mês, se agregado)
+  chuvaMm: number | null;      // observado / reanálise (passado)
+  chuvaPrevistaMm: number | null; // previsão Open-Meteo (hoje em diante)
   preco: number | null;
 }
+
+const DIA_MS = 86400000;
+
+// "Hoje" no fuso de Brasília. toISOString() usa UTC e, depois das 21h,
+// já devolve o dia seguinte.
+// Fuso de reserva para somar as horas do INMET quando o Open-Meteo não
+// informar o do local. Sem horário de verão desde 2019.
+const OFFSET_SEG_POR_ESTADO: Record<string, number> = {
+  'Acre': -5 * 3600, 'Amazonas': -4 * 3600, 'Mato Grosso': -4 * 3600, 'Mato Grosso do Sul': -4 * 3600,
+  'Rondônia': -4 * 3600, 'Roraima': -4 * 3600,
+};
+
+function hojeBrasilia(): string {
+  return new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
+}
+function somarDias(iso: string, dias: number): string {
+  return new Date(new Date(iso + 'T00:00:00Z').getTime() + dias * DIA_MS).toISOString().slice(0, 10);
+}
+function isoValido(s: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
+}
+
 
 // Coordenadas das capitais — usadas quando o usuário escolhe só o
 // ESTADO, sem cidade específica. Dado geográfico fixo (não muda), o
@@ -123,65 +160,42 @@ async function geocodificar(cidade: string, estado: string): Promise<{ lat: numb
   }
 }
 
-// Busca precipitação diária real. BUG REAL ENCONTRADO E CORRIGIDO: a
-// API de arquivo histórico (archive-api) do Open-Meteo tem um atraso
-// documentado de 2 a 5 dias pra disponibilizar dado (usa o modelo
-// ERA5, que precisa de tempo de processamento) — pedir dados de
-// "ontem" ou "anteontem" nela frequentemente vinha vazio. A própria
-// documentação oficial recomenda usar a API de previsão com o
-// parâmetro "past_days" pra cobrir justamente esse intervalo recente
-// (ela também guarda o que já aconteceu, não só o que vai acontecer).
-// Nova estratégia: arquivo histórico pros dias mais antigos que 6 dias
-// atrás (dado já consolidado e confiável); API de previsão (com
-// past_days + forecast_days juntos, numa chamada só) pra tudo de 6
-// dias atrás em diante, incluindo o futuro.
-async function buscarChuvaDiaria(lat: number, lon: number, dataInicio: string, dataFim: string): Promise<Record<string, number>> {
-  const hoje = new Date();
-  const hojeStr = hoje.toISOString().slice(0, 10);
-  const limiteArquivoConfiavel = new Date(hoje.getTime() - 6 * 86400000).toISOString().slice(0, 10);
-  const resultado: Record<string, number> = {};
 
-  const precisaArquivoAntigo = dataInicio < limiteArquivoConfiavel;
-  const precisaRecenteOuFuturo = dataFim >= limiteArquivoConfiavel;
+// Chuva diária do Open-Meteo. O archive-api (ERA5) tem atraso de ~5
+// dias; os últimos dias e a previsão vêm do forecast-api (past_days +
+// forecast_days). Valor null da API é "sem dado" — nunca vira 0 mm.
+async function buscarChuvaOpenMeteo(lat: number, lon: number, dataInicio: string, dataFim: string, hoje: string): Promise<{ porDia: Record<string, number>; utcOffsetSeg: number | null }> {
+  const porDia: Record<string, number> = {};
+  let utcOffsetSeg: number | null = null;
+  const limiteArquivo = somarDias(hoje, -6);
 
-  if (precisaArquivoAntigo) {
-    const fimArquivo = dataFim < limiteArquivoConfiavel ? dataFim : new Date(new Date(limiteArquivoConfiavel).getTime() - 86400000).toISOString().slice(0, 10);
+  const guardar = (data: any, filtro?: (d: string) => boolean) => {
+    const datas: string[] = data?.daily?.time || [];
+    const chuva: (number | null)[] = data?.daily?.precipitation_sum || [];
+    if (typeof data?.utc_offset_seconds === 'number') utcOffsetSeg = data.utc_offset_seconds;
+    datas.forEach((d, i) => {
+      const v = chuva[i];
+      if (typeof v === 'number' && isFinite(v) && v >= 0 && (!filtro || filtro(d))) porDia[d] = v;
+    });
+  };
+
+  if (dataInicio < limiteArquivo) {
+    const fimArquivo = dataFim < limiteArquivo ? dataFim : somarDias(limiteArquivo, -1);
     try {
-      const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}&start_date=${dataInicio}&end_date=${fimArquivo}&daily=precipitation_sum&timezone=auto`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = (await res.json()) as any;
-        const datas: string[] = data?.daily?.time || [];
-        const chuva: number[] = data?.daily?.precipitation_sum || [];
-        datas.forEach((d, i) => { resultado[d] = chuva[i] ?? 0; });
-      }
-    } catch { /* segue sem esse trecho se falhar */ }
+      const res = await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}&start_date=${dataInicio}&end_date=${fimArquivo}&daily=precipitation_sum&timezone=auto`);
+      if (res.ok) guardar(await res.json());
+    } catch { /* segue sem esse trecho */ }
   }
 
-  if (precisaRecenteOuFuturo) {
-    // past_days cobre os últimos dias (incluindo os que o arquivo
-    // histórico ainda não processou), forecast_days cobre o futuro —
-    // pedidos juntos numa única chamada, já que a mesma API atende as
-    // duas pontas.
-    const diasPassadosNecessarios = Math.min(92, Math.max(0, Math.ceil((hoje.getTime() - new Date(dataInicio).getTime()) / 86400000)));
-    const diasFuturosNecessarios = dataFim > hojeStr
-      ? Math.min(16, Math.ceil((new Date(dataFim).getTime() - hoje.getTime()) / 86400000) + 1)
-      : 1;
+  if (dataFim >= limiteArquivo) {
+    const diasPassados = Math.min(92, Math.max(0, Math.round((new Date(hoje).getTime() - new Date(dataInicio < limiteArquivo ? limiteArquivo : dataInicio).getTime()) / DIA_MS)));
+    const diasFuturos = dataFim >= hoje ? Math.min(16, Math.round((new Date(dataFim).getTime() - new Date(hoje).getTime()) / DIA_MS) + 1) : 1;
     try {
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=precipitation_sum&timezone=auto&past_days=${diasPassadosNecessarios}&forecast_days=${diasFuturosNecessarios}`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = (await res.json()) as any;
-        const datas: string[] = data?.daily?.time || [];
-        const chuva: number[] = data?.daily?.precipitation_sum || [];
-        datas.forEach((d, i) => {
-          if (d >= dataInicio && d <= dataFim) resultado[d] = chuva[i] ?? 0;
-        });
-      }
-    } catch { /* segue sem esse trecho se falhar */ }
+      const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=precipitation_sum&timezone=auto&past_days=${diasPassados}&forecast_days=${diasFuturos}`);
+      if (res.ok) guardar(await res.json(), d => d >= dataInicio && d <= dataFim && (d >= limiteArquivo || porDia[d] == null));
+    } catch { /* segue sem esse trecho */ }
   }
-
-  return resultado;
+  return { porDia, utcOffsetSeg };
 }
 
 // ============================================================
@@ -208,6 +222,9 @@ async function listarEstacoesInmet(): Promise<EstacaoInmet[]> {
     if (!res.ok) return [];
     const data = (await res.json()) as any[];
     cacheEstacoesInmet = data
+      // Estação em pane ou desativada não tem leitura: escolhê-la como
+      // "mais próxima" deixaria o INMET sempre vazio naquele local.
+      .filter(e => !/pane|desativ|inativ/i.test(String(e?.CD_SITUACAO || '')))
       .map(e => ({
         codigo: String(e.CD_ESTACAO || '').trim(),
         nome: String(e.DC_NOME || ''),
@@ -257,112 +274,84 @@ function partirEmJanelasDe180Dias(inicio: string, fim: string): { inicio: string
   return janelas;
 }
 
-// Busca chuva REAL de estação INMET, agregando as leituras horárias em
-// total diário. Só cobre PASSADO (estação não "prevê" o futuro) — só
-// vale a pena chamar pra parte do período que já aconteceu.
-async function buscarChuvaInmet(lat: number, lon: number, dataInicio: string, dataFimPassado: string): Promise<{ porDia: Record<string, number>; estacaoUsada: string | null }> {
-  if (dataFimPassado < dataInicio) return { porDia: {}, estacaoUsada: null };
+
+// Chuva OBSERVADA do INMET, somando as leituras horárias por dia LOCAL.
+// DT_MEDICAO/HR_MEDICAO vêm em UTC; sem converter, o "dia" terminaria
+// às 21h de Brasília. Só entra dia com as 24 leituras válidas ("9999",
+// null ou vazio = sensor sem leitura) — dia incompleto fica para o
+// Open-Meteo, em vez de aparecer com chuva a menos.
+//
+// Acesso: o INMET passou a exigir token para dados de estação. Com a
+// variável INMET_TOKEN configurada no Cloudflare, usa a rota com token;
+// sem ela, tenta a rota pública. Se nenhuma responder, o gráfico fica
+// só com o Open-Meteo e a fonte exibida diz isso.
+async function buscarChuvaInmet(env: Env, lat: number, lon: number, dataInicio: string, dataFimPassado: string, utcOffsetSeg: number): Promise<{ porDia: Record<string, number>; estacao: string | null }> {
+  if (dataFimPassado < dataInicio) return { porDia: {}, estacao: null };
   const estacao = await estacaoInmetMaisProxima(lat, lon);
-  if (!estacao) return { porDia: {}, estacaoUsada: null };
+  if (!estacao) return { porDia: {}, estacao: null };
 
-  const porDia: Record<string, number> = {};
-  const janelas = partirEmJanelasDe180Dias(dataInicio, dataFimPassado);
-
-  for (const janela of janelas) {
+  const soma: Record<string, number> = {};
+  const leiturasValidas: Record<string, number> = {};
+  const token = (env.INMET_TOKEN || '').trim();
+  // Janela de 1 dia a mais no fim: a última hora local do dia cai no dia
+  // seguinte em UTC.
+  for (const janela of partirEmJanelasDe180Dias(dataInicio, somarDias(dataFimPassado, 1))) {
+    const url = token
+      ? `https://apitempo.inmet.gov.br/token/estacao/${janela.inicio}/${janela.fim}/${estacao.codigo}/${encodeURIComponent(token)}`
+      : `https://apitempo.inmet.gov.br/estacao/${janela.inicio}/${janela.fim}/${estacao.codigo}`;
     try {
-      const url = `https://apitempo.inmet.gov.br/estacao/${janela.inicio}/${janela.fim}/${estacao.codigo}`;
       const res = await fetch(url, { headers: { Accept: 'application/json' } });
       if (!res.ok) continue;
-      const leituras = (await res.json()) as any[];
+      const leituras = (await res.json().catch(() => null)) as any[];
       if (!Array.isArray(leituras)) continue;
-      for (const leitura of leituras) {
-        const dia = String(leitura.DT_MEDICAO || '').slice(0, 10);
-        const chuvaTexto = leitura.CHUVA;
-        // "9999", null ou vazio marcam falha de sensor — nunca soma
-        // isso como se fosse chuva real (documentado pelo próprio INMET).
-        if (!dia || chuvaTexto == null || chuvaTexto === '9999' || chuvaTexto === '') continue;
-        const chuva = Number(chuvaTexto);
-        if (isNaN(chuva) || chuva < 0) continue;
-        porDia[dia] = (porDia[dia] || 0) + chuva;
+      for (const l of leituras) {
+        const dia = String(l?.DT_MEDICAO || '').slice(0, 10);
+        const hora = String(l?.HR_MEDICAO || '').padStart(4, '0');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dia) || !/^\d{4}$/.test(hora)) continue;
+        const bruto = l?.CHUVA;
+        if (bruto == null || bruto === '' || String(bruto) === '9999') continue;
+        const mm = Number(bruto);
+        if (!isFinite(mm) || mm < 0) continue;
+        const instanteUtc = Date.parse(`${dia}T${hora.slice(0, 2)}:${hora.slice(2)}:00Z`);
+        if (isNaN(instanteUtc)) continue;
+        // CHUVA de HH:00 é o acumulado da hora anterior: 1 ms antes cai
+        // no dia certo (a leitura de 00:00 local fecha o dia anterior).
+        const diaLocal = new Date(instanteUtc + utcOffsetSeg * 1000 - 1).toISOString().slice(0, 10);
+        soma[diaLocal] = (soma[diaLocal] || 0) + mm;
+        leiturasValidas[diaLocal] = (leiturasValidas[diaLocal] || 0) + 1;
       }
-    } catch { /* essa janela falhou, segue pras outras */ }
+    } catch { /* essa janela falhou; segue */ }
   }
 
-  return { porDia, estacaoUsada: `${estacao.nome} (INMET, a ${estacao.distanciaKm}km)` };
-}
-
-interface PricePoint { data: string; preco: number; unidade?: string }
-
-// Busca o preço de HOJE (fonte ao vivo, mesma usada em Cotações) e o
-// preço do contrato futuro B3 mais próximo do vencimento — que é o
-// único dado de "preço futuro" que existe de verdade no mercado (B3 é
-// bolsa de valores, não adivinhação). Usado pra preencher os próximos
-// 16 dias do gráfico com uma referência real, já que não existe (e não
-// deveria existir) "previsão de preço" fabricada, só o que o mercado
-// futuro já precifica de fato.
-async function buscarPrecoAtualEFuturo(origin: string, produto: string, estado: string): Promise<{ hoje: PricePoint | null; futuro: { preco: number; vencimento: string } | null }> {
-  let hoje: PricePoint | null = null;
-  let futuro: { preco: number; vencimento: string } | null = null;
-
-  try {
-    const params = new URLSearchParams({ product: produto });
-    if (estado) params.set('state', estado);
-    const res = await fetch(`${origin}/api/quotes?${params}`);
-    if (res.ok) {
-      const json = (await res.json()) as any;
-      const melhor = (json.quotesRegionais?.[0] || json.quotes?.[0]);
-      if (melhor?.price > 0) {
-        hoje = { data: new Date().toISOString().slice(0, 10), preco: melhor.price, unidade: unidadeCanonica(melhor.unit, melhor.currency) };
-      }
-    }
-  } catch { /* segue sem preço de hoje se falhar */ }
-
-  try {
-    const res = await fetch(`${origin}/api/cotacoes?produto=${produto}`);
-    if (res.ok) {
-      const json = (await res.json()) as any;
-      const tabelaFuturo = (json.tables || []).find((t: any) => /futuro|pregão|vencimento/i.test(t.heading || ''));
-      if (tabelaFuturo?.rows?.length > 1) {
-        // Primeira linha de dado (depois do cabeçalho) é o contrato de
-        // vencimento mais próximo — exatamente o que representa "os
-        // próximos dias/semanas" pro mercado.
-        const linha = tabelaFuturo.rows[1];
-        const precoTexto = linha.find((c: string) => /\d{1,3}[.,]\d{2}/.test(c) && !/^\d{2}\/\d{2}/.test(c));
-        if (precoTexto) {
-          const preco = Number(precoTexto.replace(/[^\d,.-]/g, '').replace('.', '').replace(',', '.'));
-          if (preco > 0) futuro = { preco, vencimento: linha[0] || '' };
-        }
-      }
-    }
-  } catch { /* segue sem futuro se falhar */ }
-
-  return { hoje, futuro };
-}
-
-async function buscarHistoricoPreco(env: Env, produto: string, estado: string): Promise<PricePoint[]> {
-  if (!env.FIREBASE_PROJECT_ID) return [];
-  const docId = `${produto}_${estado || 'geral'}`;
-  try {
-    const doc = await firestoreGetDoc(env, 'priceHistory', docId);
-    const pontos: any[] = Array.isArray(doc?.pontos) ? doc.pontos : [];
-    return pontos
-      .map(p => ({ data: String(p.data).slice(0, 10), preco: Number(p.preco), unidade: p.unidade ? String(p.unidade) : undefined }))
-      .filter(p => !isNaN(p.preco));
-  } catch {
-    return [];
+  const porDia: Record<string, number> = {};
+  for (const [dia, n] of Object.entries(leiturasValidas)) {
+    if (n >= 24 && dia >= dataInicio && dia <= dataFimPassado) porDia[dia] = soma[dia];
   }
+  return { porDia, estacao: `${estacao.nome} (a ${estacao.distanciaKm} km)` };
+}
+
+interface SeriePreco {
+  pontos: { data: string; preco: number }[];
+  /** mensal = média do mês (vale para o mês todo); pontual = só na data publicada. */
+  periodicidade: 'mensal' | 'pontual';
+  /** Como a fonte descreve a periodicidade (ex.: "semanal", "Diária"). */
+  periodicidadeTexto: string;
+  fonte: string;
+  unidade: string | null;
+  avisos: string[];
 }
 
 function gerarDatasNoIntervalo(inicio: string, fim: string): string[] {
   const datas: string[] = [];
-  let atual = new Date(inicio + 'T00:00:00');
-  const fimData = new Date(fim + 'T00:00:00');
-  while (atual <= fimData) {
-    datas.push(atual.toISOString().slice(0, 10));
-    atual.setDate(atual.getDate() + 1);
-  }
+  for (let d = inicio; d <= fim; d = somarDias(d, 1)) datas.push(d);
   return datas;
 }
+
+const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+const json = (status: number, corpo: unknown, cache = false) => new Response(JSON.stringify(corpo), {
+  status, headers: { 'Content-Type': 'application/json', ...(cache ? { 'Cache-Control': 'public, max-age=3600' } : {}) },
+});
 
 export const onRequestGet: PagesFunction<Env> = async (context) => {
   try {
@@ -370,191 +359,184 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     const produto = url.searchParams.get('produto') || 'boi_gordo';
     const estado = url.searchParams.get('estado') || '';
     const cidade = url.searchParams.get('cidade') || '';
-    const dataInicio = url.searchParams.get('inicio') || new Date(new Date().getFullYear(), 0, 1).toISOString().slice(0, 10);
-    const dataFim = url.searchParams.get('fim') || new Date().toISOString().slice(0, 10);
+    const hoje = hojeBrasilia();
+    const dataInicio = url.searchParams.get('inicio') || `${hoje.slice(0, 4)}-01-01`;
+    let dataFim = url.searchParams.get('fim') || hoje;
 
-    if (!estado && !cidade) {
-      return new Response(JSON.stringify({ error: 'Informe ao menos um estado ou cidade.' }), {
-        status: 400, headers: { 'Content-Type': 'application/json' },
-      });
+    if (!estado && !cidade) return json(400, { error: 'Informe ao menos um estado ou cidade.' });
+    if (!isoValido(dataInicio) || !isoValido(dataFim)) return json(400, { error: 'Datas inválidas. Use o formato AAAA-MM-DD.' });
+    // A previsão do Open-Meteo vai até 16 dias; depois disso não há dado.
+    const fimMaximo = somarDias(hoje, 15);
+    if (dataFim > fimMaximo) dataFim = fimMaximo;
+    if (dataInicio > dataFim) return json(400, { error: 'A data inicial é depois da final.' });
+    if ((new Date(dataFim).getTime() - new Date(dataInicio).getTime()) / DIA_MS > 3 * 366) {
+      return json(400, { error: 'Período longo demais. Escolha até 3 anos.' });
     }
 
     const local = await geocodificar(cidade, estado);
-    if (!local) {
-      return new Response(JSON.stringify({ error: `Não foi possível localizar "${cidade || estado}" pra buscar o clima.` }), {
-        status: 404, headers: { 'Content-Type': 'application/json' },
-      });
-    }
+    if (!local) return json(404, { error: `Não foi possível localizar "${cidade || estado}" pra buscar o clima.` });
 
-    const hojeStr = new Date().toISOString().slice(0, 10);
-    const fimParteJaPassada = dataFim < hojeStr ? dataFim : new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const ontem = somarDias(hoje, -1);
+    const fimPassado = dataFim < hoje ? dataFim : ontem;
 
-    const [chuvaOpenMeteo, chuvaInmetResultado, precoHistorico, precoAtualEFuturo, historicoIpea, historicoConab] = await Promise.all([
-      buscarChuvaDiaria(local.lat, local.lon, dataInicio, dataFim),
-      dataInicio <= fimParteJaPassada ? buscarChuvaInmet(local.lat, local.lon, dataInicio, fimParteJaPassada) : Promise.resolve({ porDia: {}, estacaoUsada: null }),
-      buscarHistoricoPreco(context.env, produto, estado),
-      buscarPrecoAtualEFuturo(url.origin, produto, estado),
-      buscarHistoricoIpea(produto, dataInicio, dataFim, estado),
+    const chuvaOmP = buscarChuvaOpenMeteo(local.lat, local.lon, dataInicio, dataFim, hoje);
+    const chuvaInmetP = chuvaOmP.then(om => dataInicio <= fimPassado
+      ? buscarChuvaInmet(context.env, local.lat, local.lon, dataInicio, fimPassado, om.utcOffsetSeg ?? OFFSET_SEG_POR_ESTADO[estado] ?? -3 * 3600)
+      : { porDia: {} as Record<string, number>, estacao: null });
+
+    const [chuvaOm, chuvaInmet, historicoConab, historicoIpea] = await Promise.all([
+      chuvaOmP,
+      chuvaInmetP,
       estado ? buscarHistoricoConab(produto, estado, dataInicio, dataFim) : Promise.resolve(null),
+      buscarHistoricoIpea(produto, dataInicio, dataFim, estado),
     ]);
 
-    // Funde as duas fontes de clima: INMET (estação real) tem
-    // prioridade pros dias que ela cobriu, porque é observação de
-    // verdade, não modelo numérico — Open-Meteo preenche o resto
-    // (futuro, e qualquer dia sem estação próxima o suficiente).
-    const chuvaPorDia: Record<string, number> = { ...chuvaOpenMeteo, ...chuvaInmetResultado.porDia };
-    const fonteClimaUsada = chuvaInmetResultado.estacaoUsada
-      ? `INMET (${chuvaInmetResultado.estacaoUsada}) + Open-Meteo`
-      : 'Open-Meteo';
-
-    // CAMADAS DE PREÇO, da mais genérica pra mais específica (a última
-    // a escrever numa data é a que vale):
-    // 1. IPEADATA — série histórica mensal longa, preenche os meses
-    //    passados que antes ficavam completamente vazios. É o que
-    //    resolve o "1 de 21 pontos".
-    // 2. Histórico gravado localmente — mais específico do estado.
-    // 3. Preço ao vivo de hoje + futuro B3 pros próximos 16 dias.
-    const precoPorDia = new Map<string, number>();
-
-    // PRIORIDADE DE FONTE HISTÓRICA:
-    // 1º CONAB — pesquisa de preço DO ESTADO consultado. É a fonte
-    //    correta, resolve o problema de mostrar preço de outro estado.
-    // 2º IPEADATA — só entra onde a CONAB não tiver dado. Como a série
-    //    dele é do Paraná, fica claramente identificada como referência
-    //    de tendência (o aviso na tela explica isso ao usuário).
-    const usandoConab = !!(historicoConab && historicoConab.pontos.length > 0);
-    const pontosHistoricos = usandoConab
-      ? historicoConab!.pontos
-      : historicoIpea.pontos;
-
-    // Unidade de referência do gráfico. O eixo é um só, então tudo que
-    // entra nele precisa estar na mesma unidade: a da série oficial
-    // (CONAB/IPEA) quando existir; senão, a do histórico gravado.
-    // Pontos em outra unidade (ex: saca x arroba x kg, BRL x USD) ficam
-    // de fora em vez de aparecerem como saltos falsos de preço.
-    let unidadeReferencia: string | null = null;
-    if (usandoConab) unidadeReferencia = unidadeCanonica(historicoConab!.unidade);
-    else if (historicoIpea.pontos.length > 0 && historicoIpea.serie?.unidade) unidadeReferencia = unidadeCanonica(historicoIpea.serie.unidade);
-    if (unidadeReferencia?.endsWith('/?')) unidadeReferencia = null;
-    const temSerieOficial = pontosHistoricos.length > 0;
-    const historicoGravado = filtrarPorUnidade(precoHistorico, unidadeReferencia);
-    // Série oficial sem unidade identificável: não arrisca misturar com o
-    // histórico gravado (que pode estar em outra unidade).
-    const precoHistoricoCompativel = temSerieOficial && !unidadeReferencia ? [] : historicoGravado.pontos;
-    if (!unidadeReferencia) unidadeReferencia = historicoGravado.unidade;
-    const hojeCompativel = precoAtualEFuturo.hoje
-      && (!unidadeReferencia || precoAtualEFuturo.hoje.unidade === unidadeReferencia)
-      && !(temSerieOficial && !unidadeReferencia)
-      ? precoAtualEFuturo.hoje : null;
-
-    for (const p of pontosHistoricos) {
-      // Série mensal: o IPEADATA marca o mês no dia 1. Espalha o valor
-      // por todos os dias daquele mês, senão a agregação mensal do
-      // gráfico veria um único dia e o resto vazio.
-      const [ano, mes] = p.data.split('-');
-      const diasNoMes = new Date(Number(ano), Number(mes), 0).getDate();
-      for (let d = 1; d <= diasNoMes; d++) {
-        const dia = `${ano}-${mes}-${String(d).padStart(2, '0')}`;
-        if (dia >= dataInicio && dia <= dataFim) precoPorDia.set(dia, p.preco);
+    // ---------- clima ----------
+    const chuvaObservada: Record<string, number> = {};
+    const chuvaPrevista: Record<string, number> = {};
+    const origemDia: Record<string, 'inmet' | 'om' | 'prev'> = {};
+    for (const d of gerarDatasNoIntervalo(dataInicio, dataFim)) {
+      if (d >= hoje) {
+        if (chuvaOm.porDia[d] != null) { chuvaPrevista[d] = chuvaOm.porDia[d]; origemDia[d] = 'prev'; }
+      } else if (chuvaInmet.porDia[d] != null) {
+        chuvaObservada[d] = chuvaInmet.porDia[d]; origemDia[d] = 'inmet';
+      } else if (chuvaOm.porDia[d] != null) {
+        chuvaObservada[d] = chuvaOm.porDia[d]; origemDia[d] = 'om';
       }
     }
+    // Dias que de fato aparecem no gráfico (preenchido abaixo). A fonte
+    // exibida só cita quem forneceu algum desses dias.
+    const diasPlotados: string[] = [];
 
-    for (const p of precoHistoricoCompativel) precoPorDia.set(p.data, p.preco);
-
-    // Preenche HOJE com o preço ao vivo, e os próximos 16 dias com o
-    // preço do contrato futuro B3 mais próximo — a única referência de
-    // "preço futuro" real que existe (mercado futuro de verdade, não
-    // estimativa fabricada). Só preenche o que ainda não tinha vindo
-    // do histórico gravado, e só dentro do período que o usuário pediu.
-    if (hojeCompativel && !precoPorDia.has(hojeCompativel.data)) {
-      precoPorDia.set(hojeCompativel.data, hojeCompativel.preco);
+    // ---------- preço (só série oficial) ----------
+    let serie: SeriePreco | null = null;
+    if (historicoConab && historicoConab.pontos.length > 0) {
+      serie = {
+        pontos: historicoConab.pontos,
+        periodicidade: /semanal/i.test(historicoConab.urlUsada || '') ? 'pontual' : 'mensal',
+        periodicidadeTexto: /semanal/i.test(historicoConab.urlUsada || '') ? 'semanal' : 'mensal',
+        fonte: `CONAB — preços ${/semanal/i.test(historicoConab.urlUsada || '') ? 'semanais' : 'mensais'} em ${estado}${historicoConab.produtoEncontrado ? ` ("${historicoConab.produtoEncontrado}")` : ''}`,
+        unidade: historicoConab.unidade,
+        avisos: historicoConab.aviso ? [historicoConab.aviso] : [],
+      };
+    } else if (historicoIpea.pontos.length > 0 && historicoIpea.serie) {
+      serie = {
+        pontos: historicoIpea.pontos,
+        // O IPEADATA pode cair numa série diária ou anual: só a mensal é
+        // espalhada pelo mês; as outras ficam na data de cada valor.
+        periodicidade: /mensal/i.test(historicoIpea.serie.periodicidade || '') ? 'mensal' : 'pontual',
+        periodicidadeTexto: (historicoIpea.serie.periodicidade || 'não informada').toLowerCase(),
+        fonte: `${historicoIpea.serie.fonte} via IPEADATA ("${historicoIpea.serie.nome}")`,
+        unidade: historicoIpea.serie.unidade,
+        avisos: [
+          ...(historicoConab?.aviso ? [`CONAB: ${historicoConab.aviso}`] : []),
+          ...(historicoIpea.aviso ? [historicoIpea.aviso] : []),
+        ],
+      };
     }
-    // O contrato futuro B3 não informa unidade de forma confiável. Só entra
-    // se o valor for compatível com o último preço da série (±50%); uma
-    // diferença maior indica outra unidade (arroba x saca x kg, R$ x US$).
-    const ultimoPrecoSerie = [...precoPorDia.entries()].sort((a, b) => a[0].localeCompare(b[0])).pop()?.[1];
-    const futuroCompativel = precoAtualEFuturo.futuro
-      && (ultimoPrecoSerie == null || Math.abs(precoAtualEFuturo.futuro.preco / ultimoPrecoSerie - 1) <= 0.5)
-      ? precoAtualEFuturo.futuro : null;
-    if (futuroCompativel) {
-      for (let i = 1; i <= 16; i++) {
-        const dia = new Date(Date.now() + i * 86400000).toISOString().slice(0, 10);
-        if (dia >= dataInicio && dia <= dataFim && !precoPorDia.has(dia)) {
-          precoPorDia.set(dia, futuroCompativel.preco);
+    let unidadePreco: string | null = serie?.unidade ? unidadeCanonica(serie.unidade) : null;
+    if (unidadePreco?.endsWith('/?')) unidadePreco = null;
+
+    const precoPorDia = new Map<string, number>();
+    if (serie) {
+      for (const p of [...serie.pontos].sort((a, b) => a.data.localeCompare(b.data))) {
+        if (serie.periodicidade === 'mensal') {
+          // Média do mês: vale para os dias daquele mês (até hoje).
+          const [ano, mes] = p.data.split('-');
+          const diasNoMes = new Date(Date.UTC(Number(ano), Number(mes), 0)).getUTCDate();
+          for (let d = 1; d <= diasNoMes; d++) {
+            const dia = `${ano}-${mes}-${String(d).padStart(2, '0')}`;
+            if (dia >= dataInicio && dia <= dataFim && dia <= hoje) precoPorDia.set(dia, p.preco);
+          }
+        } else if (p.data >= dataInicio && p.data <= dataFim) {
+          precoPorDia.set(p.data, p.preco);
         }
       }
     }
 
+    // ---------- pontos ----------
     const todasDatas = gerarDatasNoIntervalo(dataInicio, dataFim);
-
-    // Decide granularidade: mais de 31 dias no período -> agrupa por
-    // mês; senão, mostra dia a dia (exatamente como pedido: "se
-    // selecionar só um mês, aparece por dia").
     const agruparPorMes = todasDatas.length > 31;
     const pontos: ChartPoint[] = [];
+    const mesesIncompletos: string[] = [];
 
     if (agruparPorMes) {
-      const porMes = new Map<string, { chuvas: number[]; precos: number[] }>();
+      const porMes = new Map<string, string[]>();
       for (const d of todasDatas) {
-        const chave = d.slice(0, 7); // "2026-01"
-        if (!porMes.has(chave)) porMes.set(chave, { chuvas: [], precos: [] });
-        const grupo = porMes.get(chave)!;
-        if (chuvaPorDia[d] != null) grupo.chuvas.push(chuvaPorDia[d]);
-        if (precoPorDia.has(d)) grupo.precos.push(precoPorDia.get(d)!);
+        const k = d.slice(0, 7);
+        if (!porMes.has(k)) porMes.set(k, []);
+        porMes.get(k)!.push(d);
       }
-      const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
-      for (const [chave, grupo] of Array.from(porMes.entries()).sort()) {
+      for (const [chave, dias] of [...porMes.entries()].sort()) {
         const [ano, mes] = chave.split('-');
+        const passados = dias.filter(d => d < hoje);
+        // Total do mês só com TODOS os dias passados cobertos. Previsão
+        // não entra no total mensal.
+        const cobertos = passados.filter(d => chuvaObservada[d] != null);
+        let chuvaMm: number | null = null;
+        if (passados.length > 0 && cobertos.length === passados.length) {
+          chuvaMm = Number(cobertos.reduce((s, d) => s + chuvaObservada[d], 0).toFixed(1));
+          diasPlotados.push(...cobertos);
+        } else if (passados.length > 0 && cobertos.length > 0) {
+          mesesIncompletos.push(`${MESES[Number(mes) - 1]}/${ano}`);
+        }
+        const precos = dias.filter(d => precoPorDia.has(d)).map(d => precoPorDia.get(d)!);
+        const parcial = dias[0] !== `${chave}-01` || passados.length < new Date(Date.UTC(Number(ano), Number(mes), 0)).getUTCDate();
         pontos.push({
-          label: `${MESES[Number(mes) - 1]}/${ano}`,
+          label: `${MESES[Number(mes) - 1]}/${ano}${parcial && passados.length > 0 ? '*' : ''}`,
           data: `${chave}-01`,
-          chuvaMm: grupo.chuvas.length > 0 ? Number(grupo.chuvas.reduce((a, b) => a + b, 0).toFixed(1)) : null,
-          preco: grupo.precos.length > 0 ? Number((grupo.precos.reduce((a, b) => a + b, 0) / grupo.precos.length).toFixed(2)) : null,
+          chuvaMm,
+          chuvaPrevistaMm: null,
+          preco: precos.length > 0 ? Number((precos.reduce((a, b) => a + b, 0) / precos.length).toFixed(2)) : null,
         });
       }
     } else {
       for (const d of todasDatas) {
+        if (origemDia[d]) diasPlotados.push(d);
         pontos.push({
           label: `${d.slice(8, 10)}/${d.slice(5, 7)}`,
           data: d,
-          chuvaMm: chuvaPorDia[d] != null ? Number(chuvaPorDia[d].toFixed(1)) : null,
+          chuvaMm: chuvaObservada[d] != null ? Number(chuvaObservada[d].toFixed(1)) : null,
+          chuvaPrevistaMm: chuvaPrevista[d] != null ? Number(chuvaPrevista[d].toFixed(1)) : null,
           preco: precoPorDia.has(d) ? precoPorDia.get(d)! : null,
         });
       }
     }
 
-    const totalComPreco = pontos.filter(p => p.preco != null).length;
-    const fontePrecoUsada = [
-      (historicoConab && historicoConab.pontos.length > 0)
-        ? `CONAB — pesquisa de preço em ${estado}${historicoConab.produtoEncontrado ? ` ("${historicoConab.produtoEncontrado}")` : ''}${historicoConab.unidade ? `, ${historicoConab.unidade}` : ''}`
-        : (historicoIpea.serie ? `${historicoIpea.serie.fonte} via IPEADATA ("${historicoIpea.serie.nome}", ${historicoIpea.serie.unidade})` : null),
-      hojeCompativel ? 'preço ao vivo (hoje)' : null,
-      futuroCompativel ? `contrato futuro B3 (${futuroCompativel.vencimento})` : null,
-    ].filter(Boolean).join(' + ') || undefined;
+    const contar = (o: string) => diasPlotados.filter(d => origemDia[d] === o).length;
+    const diasInmet = contar('inmet'), diasOpenMeteo = contar('om'), diasPrevisao = contar('prev');
+    const partesClima: string[] = [];
+    if (diasInmet > 0) partesClima.push(`INMET, estação ${chuvaInmet.estacao} — ${diasInmet} dia(s) observados`);
+    if (diasOpenMeteo > 0) partesClima.push(`Open-Meteo, reanálise ERA5/modelo (estimativa, não medição) — ${diasOpenMeteo} dia(s)`);
+    if (diasPrevisao > 0) partesClima.push(`previsão Open-Meteo — ${diasPrevisao} dia(s)`);
+    const fonteClima = partesClima.join(' · ') || 'sem dado de chuva disponível';
 
-    return new Response(JSON.stringify({
+    const avisos: string[] = [...(serie?.avisos || [])];
+    if (!serie) {
+      avisos.push([
+        'Sem série oficial de preço (CONAB ou IPEADATA) para esse produto e período — o gráfico mostra só a chuva.',
+        historicoConab?.aviso ? `CONAB: ${historicoConab.aviso}` : '',
+        historicoIpea.aviso ? `IPEADATA: ${historicoIpea.aviso}` : '',
+      ].filter(Boolean).join(' '));
+    }
+    if (mesesIncompletos.length) avisos.push(`Sem total de chuva em ${mesesIncompletos.join(', ')}: faltam dias na fonte, e um total parcial pareceria um mês seco.`);
+    if (agruparPorMes && pontos.some(p => p.label.endsWith('*'))) avisos.push('* Mês parcial: só os dias dentro do período escolhido e já passados.');
+    if (agruparPorMes && dataFim >= hoje) avisos.push('Com o período agrupado por mês, a previsão de chuva não entra nos totais. Escolha até 31 dias para ver a previsão dia a dia.');
+
+    return json(200, {
       produto, estado, cidade, local: local.nomeEncontrado,
-      fonteClima: fonteClimaUsada,
-      fontePreco: fontePrecoUsada,
-      unidadePreco: unidadeReferencia,
-      avisoIpea: (historicoConab && historicoConab.pontos.length > 0) ? undefined : historicoIpea.aviso,
-      avisoConab: historicoConab?.aviso,
-      ufDaSerieHistorica: historicoIpea.ufDaSerie || null,
+      fonteClima,
+      fontePreco: serie?.fonte,
+      periodicidadePreco: serie?.periodicidadeTexto ?? null,
+      precoAgregadoNoMes: agruparPorMes && serie?.periodicidade === 'pontual',
+      unidadePreco,
       granularidade: agruparPorMes ? 'mes' : 'dia',
       pontos,
-      avisoPreco: totalComPreco === 0
-        ? `Sem preço disponível pra esse período. ${historicoIpea.aviso || ''}`.trim()
-        : totalComPreco < pontos.length
-        ? `Preço disponível em ${totalComPreco} de ${pontos.length} pontos do período.`
-        : undefined,
+      avisos,
       fetchedAt: new Date().toISOString(),
-    }), {
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' },
-    });
+    }, true);
   } catch (error: any) {
     console.error('climate-price-chart error:', error);
-    return new Response(JSON.stringify({ error: 'Falha ao montar o gráfico: ' + (error.message || String(error)) }), {
-      status: 500, headers: { 'Content-Type': 'application/json' },
-    });
+    return json(500, { error: 'Falha ao montar o gráfico: ' + (error?.message || String(error)) });
   }
 };

@@ -143,3 +143,20 @@ describe('Unidade vinda do cabeçalho da coluna (é o que várias fontes entrega
     expect(unidadeSemMoeda('Tonelada')).toBe('Tonelada');
   });
 });
+
+import { parseValorBR } from './formatoPreco';
+describe('parseValorBR', () => {
+  it('lê milhar com ponto e decimal com vírgula', () => {
+    expect(parseValorBR('1.500')).toBe(1500);
+    expect(parseValorBR('1.500,50')).toBe(1500.5);
+    expect(parseValorBR('342,5')).toBe(342.5);
+    expect(parseValorBR('R$ 2.345.678,90')).toBe(2345678.9);
+    expect(parseValorBR('340')).toBe(340);
+    expect(parseValorBR('340.25')).toBe(340.25);
+  });
+  it('recusa texto que não é número', () => {
+    expect(parseValorBR('')).toBeNaN();
+    expect(parseValorBR('abc')).toBeNaN();
+    expect(parseValorBR('1,2,3')).toBeNaN();
+  });
+});

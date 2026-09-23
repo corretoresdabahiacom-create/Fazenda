@@ -17,7 +17,6 @@
 // ela é instruída a devolver null se não achar o valor, e o resultado
 // passa por validação de faixa antes de ser aceito.
 
-import { generateText } from './aiClient';
 
 interface Env {
   GEMINI_API_KEY?: string;
@@ -50,49 +49,21 @@ function stripTags(html: string): string {
 // Tenta primeiro uma extração simples por padrão de texto — se
 // funcionar, nem gasta chamada de IA (mais rápido e sem custo).
 function tentarExtracaoSimples(texto: string): { preco: number; metodo: string } | null {
-  const padroes = [
-    /arroba[^.]{0,80}?R\$\s*(\d{3})(?:,(\d{2}))?/i,
-    /R\$\s*(\d{3})(?:,(\d{2}))?[^.]{0,60}?(?:por\s+)?arroba/i,
-    /cotad[ao][^.]{0,40}?R\$\s*(\d{3})(?:,(\d{2}))?/i,
-  ];
-  for (const padrao of padroes) {
-    const m = texto.match(padrao);
-    if (m) {
-      const valor = Number(`${m[1]}.${m[2] || '00'}`);
-      if (valor >= MIN_PLAUSIVEL && valor <= MAX_PLAUSIVEL) {
-        return { preco: valor, metodo: 'padrão de texto' };
-      }
+  // Frase com mais de um valor em R$ ("a arroba, que era R$ 330, subiu
+  // para R$ 340") é ambígua: o padrão pegava o primeiro (o antigo).
+  // Só aceita a frase que cita a arroba e UM único valor.
+  const frases = texto.split(/(?<=[.!?])\s+/);
+  for (const frase of frases) {
+    if (!/arroba/i.test(frase)) continue;
+    // A frase tem que ser do BOI: "A arroba da vaca ficou em R$ 285" não
+    // pode virar o preço do boi gordo.
+    if (!/\bboi\b/i.test(frase) || /\bvaca|novilh|bezerr/i.test(frase)) continue;
+    const valores = [...frase.matchAll(/R\$\s*(\d{3})(?:,(\d{2}))?/g)].map(m => Number(`${m[1]}.${m[2] || '00'}`));
+    const distintos = [...new Set(valores)];
+    if (distintos.length === 1 && distintos[0] >= MIN_PLAUSIVEL && distintos[0] <= MAX_PLAUSIVEL) {
+      return { preco: distintos[0], metodo: 'padrão de texto' };
     }
-  }
-  return null;
-}
-
-async function extrairComIA(texto: string, env: Env): Promise<{ preco: number; metodo: string } | null> {
-  const temAlgumaChave = env.GEMINI_API_KEY || env.OPENAI_API_KEY || env.ANTHROPIC_API_KEY || env.DEEPSEEK_API_KEY || env.GROQ_API_KEY || env.MISTRAL_API_KEY;
-  if (!temAlgumaChave) return null;
-
-  const trecho = texto.slice(0, 4000); // só o começo da notícia basta
-  const prompt = `Você recebe o texto de uma notícia sobre o preço do boi gordo em Feira de Santana (Bahia), divulgado pela Cooperfeira.
-
-Extraia APENAS o valor atual da arroba do boi gordo mencionado no texto.
-
-REGRAS IMPORTANTES:
-- Responda SOMENTE com JSON, sem nenhum texto antes ou depois, sem marcação de código.
-- Formato exato: {"preco": 340.00} ou {"preco": null}
-- Se o texto citar vários valores (ex: histórico, "era R$ 310 em janeiro"), devolva o valor ATUAL/mais recente, não os históricos.
-- Se você NÃO tiver certeza de qual é o valor atual, devolva {"preco": null}. NUNCA invente ou estime um valor.
-
-TEXTO DA NOTÍCIA:
-${trecho}`;
-
-  try {
-    const resultado = await generateText(prompt, prompt, env as any);
-    const preco = Number(resultado?.preco);
-    if (!isNaN(preco) && preco >= MIN_PLAUSIVEL && preco <= MAX_PLAUSIVEL) {
-      return { preco, metodo: 'IA' };
-    }
-  } catch (e) {
-    console.error('Falha na extração por IA:', e);
+    if (distintos.length > 1) return null;
   }
   return null;
 }
@@ -136,7 +107,11 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     // primeiro (mais confiável), senão cai pro padrão /AAAA/MM/ da URL.
     const metaDateMatch = artigoHtml.match(/"datePublished"\s*:\s*"([^"]+)"/i);
     const urlDateMatch = artigoUrl.match(/\/(\d{4})\/(\d{2})\//);
-    const dataPublicacao = metaDateMatch?.[1] || (urlDateMatch ? `${urlDateMatch[1]}-${urlDateMatch[2]}-01` : null);
+    // O dia só é conhecido pelo metadado. A URL dá apenas ano/mês: serve
+    // para recusar notícia velha, mas não é exibida como data (antes o
+    // app inventava o dia 01).
+    const dataPublicacao = metaDateMatch?.[1] ? metaDateMatch[1].slice(0, 10) : null;
+    const dataParaIdade = dataPublicacao || (urlDateMatch ? `${urlDateMatch[1]}-${urlDateMatch[2]}-01` : null);
 
     // BUG REAL EVITADO: a busca por relevância do portal pode trazer uma
     // notícia ANTIGA que bate bem com os termos, não necessariamente a
@@ -145,28 +120,27 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     // é semanal, então isso dá uma margem generosa) — melhor avisar que
     // não achamos nada atual do que mostrar um preço de meses atrás como
     // se fosse de hoje.
-    if (dataPublicacao) {
-      const dataArtigo = new Date(dataPublicacao);
+    if (dataParaIdade) {
+      const dataArtigo = new Date(dataParaIdade);
       const diasDesdePublicacao = (Date.now() - dataArtigo.getTime()) / (1000 * 60 * 60 * 24);
       if (!isNaN(diasDesdePublicacao) && diasDesdePublicacao > 25) {
         return new Response(JSON.stringify({
           error: `A notícia mais relevante encontrada é de ${dataArtigo.toLocaleDateString('pt-BR')} — velha demais pra mostrar como cotação atual (a Cooperfeira divulga semanalmente). Preferimos avisar isso a mostrar um preço desatualizado.`,
           sourceUrl: artigoUrl,
-          dataEncontrada: dataPublicacao,
+          dataEncontrada: dataParaIdade,
         }), { status: 404, headers: { 'Content-Type': 'application/json' } });
       }
     }
 
-    // 1ª tentativa: padrão de texto (rápido, sem custo de IA).
-    let resultado = tentarExtracaoSimples(texto);
-    // 2ª tentativa: IA, que lida melhor com a variação de escrita.
-    if (!resultado) resultado = await extrairComIA(texto, context.env);
+    // Só extração por padrão de texto. A leitura por IA saiu: um modelo
+    // pode "ler" um número que não está na notícia, e esta tela só mostra
+    // preço conferível. Sem padrão claro, não mostra nada.
+    const resultado = tentarExtracaoSimples(texto);
 
     if (!resultado) {
       return new Response(JSON.stringify({
         error: 'Notícia encontrada, mas não foi possível extrair o valor com confiança — preferimos não mostrar nada a mostrar um número incerto.',
         sourceUrl: artigoUrl,
-        dica: 'Se as chaves de IA (GEMINI_API_KEY etc.) não estiverem configuradas no Cloudflare, só a extração por padrão de texto funciona, que é mais limitada.',
       }), { status: 404, headers: { 'Content-Type': 'application/json' } });
     }
 

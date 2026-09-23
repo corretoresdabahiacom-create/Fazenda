@@ -12,6 +12,7 @@
 import { useEffect, useState } from 'react';
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { hojeLocalISO } from '../lib/dataCotacao';
 import { Plus, Trash2, Edit3, X, Save } from 'lucide-react';
 
 export interface ProdutoManual {
@@ -293,7 +294,7 @@ function AbaPrecos({ precos, produtos, localizacoes }: { precos: PrecoManual[]; 
   const vazio = {
     produtoId: produtos[0]?.id || '', localizacaoId: localizacoes[0]?.id || '',
     preco: 0, unidade: 'R$/@', prazoDias: 0, tipoNegocio: 'nao_informado' as PrecoManual['tipoNegocio'],
-    dataCotacao: new Date().toISOString().slice(0, 10), observacao: '',
+    dataCotacao: hojeLocalISO(), observacao: '',
   };
   const [form, setForm] = useState(vazio);
 

@@ -41,7 +41,9 @@ const ESTADOS_REGEX: Record<string, RegExp> = {
   'Minas Gerais': /minas gerais/i,
   'Mato Grosso do Sul': /mato grosso do sul/i,
   'Mato Grosso': /mato grosso(?! do sul)/i,
-  'Pará': limitePalavra('par[áa]'),
+  // Só com acento: sem ele, a preposição "para" (comum em qualquer
+  // notícia) casava como o estado e o Pará recebia o preço de outro.
+  'Pará': limitePalavra('pará'),
   'Rondônia': /rond[ôo]nia/i,
   'Tocantins': /tocantins/i,
   'Rio Grande do Sul': limitePalavra('rio grande do sul'),
