@@ -254,7 +254,7 @@ export default function GraficoPrecoClima({ produto, produtoLabel, estado, cidad
             <input type="date" value={dataFim} max={dataFimMax} onChange={e => setDataFim(e.target.value)} className="w-full text-xs border border-theme rounded-lg px-2 py-1.5 bg-theme-card text-theme-primary" />
           </div>
         </div>
-        <p className="text-[10px] text-theme-secondary">Chuva: INMET (estação próxima, quando há leitura completa) e Open-Meteo; previsão até {dataFimMax.split('-').reverse().join('/')}. Preço: só série oficial (CONAB do estado; se não houver, IPEADATA). Escolha até 31 dias para ver dia a dia.</p>
+        <p className="text-[10px] text-theme-secondary">Chuva: INMET (estação a até 150 km, dados oficiais publicados com cerca de um mês de atraso) e, nos dias sem medição completa, Open-Meteo; previsão até {dataFimMax.split('-').reverse().join('/')}. Preço: só série oficial (CONAB do estado; se não houver, IPEADATA). Escolha até 31 dias para ver dia a dia.</p>
 
         <button
           onClick={() => { if (estadoEscolhido) setConfigConfirmada(true); else alert('Escolha um estado pra gerar o gráfico.'); }}

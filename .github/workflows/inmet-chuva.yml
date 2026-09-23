@@ -1,0 +1,106 @@
+name: Atualiza chuva observada do INMET
+
+# Baixa os arquivos anuais oficiais das estacoes automaticas do INMET
+# (https://portal.inmet.gov.br/dadoshistoricos) e gera a chuva diaria
+# por estacao usada no grafico Clima x Preco. Os arquivos sao publicos,
+# gratuitos e nao pedem token (a API de estacoes pede).
+#
+# O INMET atualiza o arquivo do ano corrente mais ou menos uma vez por
+# mes (em 23/09/2026 ia "Ate 31/08/2026"). Rodar toda segunda-feira pega
+# a atualizacao em ate uma semana.
+
+on:
+  schedule:
+    # 10:00 UTC = 07:00 em Brasilia, toda segunda-feira.
+    - cron: '0 10 * * 1'
+  workflow_dispatch:
+    inputs:
+      anos:
+        description: 'Anos a (re)processar, separados por espaco. Vazio = ano atual + anos anteriores que ainda faltam (ate 3).'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: inmet-chuva
+  cancel-in-progress: false
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    # Cada ano tem dezenas de MB compactados; o site pode estar lento.
+    timeout-minutes: 60
+
+    steps:
+      - name: Baixar o repositorio
+        uses: actions/checkout@v4
+
+      - name: Preparar o Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Escolher os anos
+        id: anos
+        # O texto digitado entra por variavel de ambiente e so passa se for
+        # ano de 4 digitos (evita injetar comando no shell).
+        env:
+          ANOS_PEDIDOS: ${{ github.event.inputs.anos }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANOS_PEDIDOS:-}" ]; then
+            if ! [[ "$ANOS_PEDIDOS" =~ ^[0-9]{4}([[:space:]]+[0-9]{4})*[[:space:]]*$ ]]; then
+              echo "Anos invalidos: use por exemplo: 2026 2025"; exit 1
+            fi
+            ANOS="$ANOS_PEDIDOS"
+          else
+            ATUAL=$(date -u +%Y)
+            ANOS="$ATUAL"
+            # Anos passados nao mudam: so baixa os que ainda nao estao no
+            # repositorio. O grafico compara com o ano anterior e aceita
+            # periodos de ate 3 anos.
+            for A in $((ATUAL-1)) $((ATUAL-2)) $((ATUAL-3)); do
+              [ -d "public/dados/inmet-chuva/$A" ] || ANOS="$ANOS $A"
+            done
+          fi
+          echo "anos=$ANOS" >> "$GITHUB_OUTPUT"
+          echo "Anos a processar: $ANOS"
+
+      - name: Baixar e extrair os arquivos do INMET
+        run: |
+          set -euo pipefail
+          for A in ${{ steps.anos.outputs.anos }}; do
+            mkdir -p "/tmp/inmet/$A"
+            curl -fSL --retry 3 --retry-delay 20 -o "/tmp/inmet/$A.zip" \
+              "https://portal.inmet.gov.br/uploads/dadoshistoricos/$A.zip"
+            ls -la "/tmp/inmet/$A.zip"
+            unzip -q -o "/tmp/inmet/$A.zip" -d "/tmp/inmet/$A"
+            rm "/tmp/inmet/$A.zip"
+            echo "$A: $(find "/tmp/inmet/$A" -iname '*.csv' | wc -l) arquivos CSV"
+          done
+
+      - name: Gerar a chuva diaria por estacao
+        run: npx tsx scripts/atualiza-inmet-chuva.ts /tmp/inmet ${{ steps.anos.outputs.anos }}
+
+      - name: Commitar se mudou
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/dados/inmet-chuva
+          if git diff --cached --quiet; then
+            echo "Nenhuma mudanca nos dados do INMET."
+            exit 0
+          fi
+          git commit -m "Atualiza chuva observada do INMET
+
+          Gerado automaticamente por scripts/atualiza-inmet-chuva.ts.
+          Fonte: https://portal.inmet.gov.br/dadoshistoricos"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

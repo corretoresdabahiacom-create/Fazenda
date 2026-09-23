@@ -3,8 +3,13 @@
 // O que entra no gráfico — e SÓ isso:
 //
 // CLIMA (chuva diária, mm)
-//   1. INMET — estação automática mais próxima (até 150 km), dado
-//      OBSERVADO. Um dia só é usado se a estação tiver as 24 leituras
+//   1. INMET — estação automática mais próxima (até 150 km) com dado,
+//      chuva OBSERVADA. Vem dos arquivos anuais oficiais do INMET
+//      (portal.inmet.gov.br/dadoshistoricos, sem token), resumidos por
+//      .github/workflows/inmet-chuva.yml em public/dados/inmet-chuva/.
+//      O INMET publica esses arquivos com cerca de um mês de atraso.
+//      Com INMET_TOKEN configurado, a API de estações completa os dias
+//      recentes da MESMA estação. Um dia só é usado com as 24 leituras
 //      horárias válidas; dia incompleto não vira total "baixo".
 //   2. Open-Meteo — reanálise ERA5 (archive-api) para dias antigos e
 //      modelo recente (forecast-api com past_days) para os últimos dias.
@@ -281,24 +286,23 @@ function partirEmJanelasDe180Dias(inicio: string, fim: string): { inicio: string
 // null ou vazio = sensor sem leitura) — dia incompleto fica para o
 // Open-Meteo, em vez de aparecer com chuva a menos.
 //
-// Acesso: o INMET passou a exigir token para dados de estação. Com a
-// variável INMET_TOKEN configurada no Cloudflare, usa a rota com token;
-// sem ela, tenta a rota pública. Se nenhuma responder, o gráfico fica
-// só com o Open-Meteo e a fonte exibida diz isso.
-async function buscarChuvaInmet(env: Env, lat: number, lon: number, dataInicio: string, dataFimPassado: string, utcOffsetSeg: number): Promise<{ porDia: Record<string, number>; estacao: string | null }> {
-  if (dataFimPassado < dataInicio) return { porDia: {}, estacao: null };
+// Só com a variável INMET_TOKEN configurada no Cloudflare (a API de
+// estações pede token). Serve para completar os dias recentes que os
+// arquivos anuais ainda não trazem.
+async function buscarChuvaInmet(env: Env, lat: number, lon: number, dataInicio: string, dataFimPassado: string, utcOffsetSeg: number): Promise<{ porDia: Record<string, number>; estacao: string | null; codigo: string | null }> {
+  const token = (env.INMET_TOKEN || '').trim();
+  // Sem token a API de estações não responde: nem tenta (economiza
+  // requisições). Os arquivos oficiais cobrem o histórico.
+  if (!token || dataFimPassado < dataInicio) return { porDia: {}, estacao: null, codigo: null };
   const estacao = await estacaoInmetMaisProxima(lat, lon);
-  if (!estacao) return { porDia: {}, estacao: null };
+  if (!estacao) return { porDia: {}, estacao: null, codigo: null };
 
   const soma: Record<string, number> = {};
   const leiturasValidas: Record<string, number> = {};
-  const token = (env.INMET_TOKEN || '').trim();
   // Janela de 1 dia a mais no fim: a última hora local do dia cai no dia
   // seguinte em UTC.
   for (const janela of partirEmJanelasDe180Dias(dataInicio, somarDias(dataFimPassado, 1))) {
-    const url = token
-      ? `https://apitempo.inmet.gov.br/token/estacao/${janela.inicio}/${janela.fim}/${estacao.codigo}/${encodeURIComponent(token)}`
-      : `https://apitempo.inmet.gov.br/estacao/${janela.inicio}/${janela.fim}/${estacao.codigo}`;
+    const url = `https://apitempo.inmet.gov.br/token/estacao/${janela.inicio}/${janela.fim}/${estacao.codigo}/${encodeURIComponent(token)}`;
     try {
       const res = await fetch(url, { headers: { Accept: 'application/json' } });
       if (!res.ok) continue;
@@ -327,7 +331,66 @@ async function buscarChuvaInmet(env: Env, lat: number, lon: number, dataInicio: 
   for (const [dia, n] of Object.entries(leiturasValidas)) {
     if (n >= 24 && dia >= dataInicio && dia <= dataFimPassado) porDia[dia] = soma[dia];
   }
-  return { porDia, estacao: `${estacao.nome} (a ${estacao.distanciaKm} km)` };
+  return { porDia, estacao: `${estacao.nome} (${estacao.codigo}, a ${estacao.distanciaKm} km)`, codigo: estacao.codigo };
+}
+
+// Lê um JSON publicado em public/. O _redirects do app devolve o
+// index.html com HTTP 200 para caminho inexistente — por isso confere o
+// tipo do conteúdo antes de confiar.
+async function lerJsonEstatico(origin: string, caminho: string): Promise<any | null> {
+  try {
+    const res = await fetch(new URL(caminho, origin).toString(), { headers: { Accept: 'application/json' } });
+    if (!res.ok || !/json/i.test(res.headers.get('content-type') || '')) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+interface ChuvaInmet { porDia: Record<string, number>; estacao: string | null; codigo: string | null; publicadoAte: string | null }
+
+// Chuva observada dos arquivos oficiais do INMET já resumidos no
+// repositório. Tenta a estação mais próxima (até 150 km) que tenha dado
+// no período; se ela não tiver nenhum dia completo, a segunda mais
+// próxima.
+async function buscarChuvaInmetArquivos(origin: string, lat: number, lon: number, dataInicio: string, dataFimPassado: string): Promise<ChuvaInmet> {
+  const vazio: ChuvaInmet = { porDia: {}, estacao: null, codigo: null, publicadoAte: null };
+  if (dataFimPassado < dataInicio) return vazio;
+  const indice = await lerJsonEstatico(origin, '/dados/inmet-chuva/estacoes.json');
+  if (!indice || !Array.isArray(indice.estacoes)) return vazio;
+
+  const anoIni = Number(dataInicio.slice(0, 4)), anoFim = Number(dataFimPassado.slice(0, 4));
+  const candidatas = (indice.estacoes as any[])
+    .filter(e => typeof e?.codigo === 'string' && isFinite(e.lat) && isFinite(e.lon) && Array.isArray(e.anos)
+      && e.anos.some((a: number) => a >= anoIni && a <= anoFim))
+    .map(e => ({ e, km: distanciaKm(lat, lon, e.lat, e.lon) }))
+    .filter(c => c.km <= 150)
+    .sort((a, b) => a.km - b.km)
+    .slice(0, 2);
+
+  for (const { e, km } of candidatas) {
+    const porDia: Record<string, number> = {};
+    for (let ano = anoIni; ano <= anoFim; ano++) {
+      if (!e.anos.includes(ano) || !/^[A-Z]\d{3}$/.test(e.codigo)) continue;
+      const arq = await lerJsonEstatico(origin, `/dados/inmet-chuva/${ano}/${e.codigo}.json`);
+      if (!arq || !Array.isArray(arq.chuva) || arq.inicio !== `${ano}-01-01`) continue;
+      arq.chuva.forEach((mm: unknown, i: number) => {
+        if (typeof mm !== 'number' || !isFinite(mm) || mm < 0) return;
+        const dia = somarDias(arq.inicio, i);
+        if (dia >= dataInicio && dia <= dataFimPassado) porDia[dia] = mm;
+      });
+    }
+    if (Object.keys(porDia).length > 0) {
+      const publicados = Object.values(indice.anos || {}).map((a: any) => a?.ultimoDiaComDado).filter(Boolean).sort();
+      return {
+        porDia,
+        estacao: `${e.nome}/${e.uf} (${e.codigo}, a ${Math.round(km)} km)`,
+        codigo: e.codigo,
+        publicadoAte: publicados.length ? publicados[publicados.length - 1] : null,
+      };
+    }
+  }
+  return vazio;
 }
 
 interface SeriePreco {
@@ -380,9 +443,15 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     const fimPassado = dataFim < hoje ? dataFim : ontem;
 
     const chuvaOmP = buscarChuvaOpenMeteo(local.lat, local.lon, dataInicio, dataFim, hoje);
-    const chuvaInmetP = chuvaOmP.then(om => dataInicio <= fimPassado
-      ? buscarChuvaInmet(context.env, local.lat, local.lon, dataInicio, fimPassado, om.utcOffsetSeg ?? OFFSET_SEG_POR_ESTADO[estado] ?? -3 * 3600)
-      : { porDia: {} as Record<string, number>, estacao: null });
+    const chuvaInmetP: Promise<ChuvaInmet> = chuvaOmP.then(async om => {
+      const arquivos = await buscarChuvaInmetArquivos(url.origin, local.lat, local.lon, dataInicio, fimPassado);
+      const api = await buscarChuvaInmet(context.env, local.lat, local.lon, dataInicio, fimPassado, om.utcOffsetSeg ?? OFFSET_SEG_POR_ESTADO[estado] ?? -3 * 3600);
+      if (!arquivos.codigo) return { ...api, publicadoAte: null };
+      // A API só completa dias da MESMA estação: misturar duas estações
+      // numa série daria saltos que não são do clima.
+      if (api.codigo === arquivos.codigo) return { ...arquivos, porDia: { ...api.porDia, ...arquivos.porDia } };
+      return arquivos;
+    });
 
     const [chuvaOm, chuvaInmet, historicoConab, historicoIpea] = await Promise.all([
       chuvaOmP,
@@ -506,7 +575,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     const contar = (o: string) => diasPlotados.filter(d => origemDia[d] === o).length;
     const diasInmet = contar('inmet'), diasOpenMeteo = contar('om'), diasPrevisao = contar('prev');
     const partesClima: string[] = [];
-    if (diasInmet > 0) partesClima.push(`INMET, estação ${chuvaInmet.estacao} — ${diasInmet} dia(s) observados`);
+    if (diasInmet > 0) partesClima.push(`INMET, estação ${chuvaInmet.estacao} — ${diasInmet} dia(s) observados${chuvaInmet.publicadoAte ? ` (arquivo oficial publicado até ${chuvaInmet.publicadoAte.split('-').reverse().join('/')})` : ''}`);
     if (diasOpenMeteo > 0) partesClima.push(`Open-Meteo, reanálise ERA5/modelo (estimativa, não medição) — ${diasOpenMeteo} dia(s)`);
     if (diasPrevisao > 0) partesClima.push(`previsão Open-Meteo — ${diasPrevisao} dia(s)`);
     const fonteClima = partesClima.join(' · ') || 'sem dado de chuva disponível';
