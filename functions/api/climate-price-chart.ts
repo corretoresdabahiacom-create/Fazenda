@@ -13,7 +13,8 @@
 //      horárias válidas; dia incompleto não vira total "baixo".
 //   2. Open-Meteo — reanálise ERA5 (archive-api) para dias antigos e
 //      modelo recente (forecast-api com past_days) para os últimos dias.
-//      Preenche os dias sem leitura completa do INMET.
+//      Vai LADO A LADO com o INMET (não preenche buraco dele): a pessoa
+//      vê a medição e a estimativa e compara.
 //   3. Dias de hoje em diante são PREVISÃO do Open-Meteo e saem num
 //      campo separado (chuvaPrevistaMm), nunca misturados com o
 //      observado.
@@ -42,8 +43,11 @@ interface Env { INMET_TOKEN?: string }
 interface ChartPoint {
   label: string;               // "Jan/2026" ou "09/09"
   data: string;                // ISO do dia (ou dia 1 do mês, se agregado)
-  chuvaMm: number | null;      // observado / reanálise (passado)
-  chuvaPrevistaMm: number | null; // previsão Open-Meteo (hoje em diante)
+  // As duas fontes vão LADO A LADO, sem uma preencher a outra: a pessoa
+  // compara a medição da estação com a estimativa do modelo.
+  chuvaInmetMm: number | null;     // medida em estação do INMET (passado)
+  chuvaOpenMeteoMm: number | null; // estimativa Open-Meteo, ERA5/modelo (passado)
+  chuvaPrevistaMm: number | null;  // previsão Open-Meteo (hoje em diante)
   preco: number | null;
 }
 
@@ -461,21 +465,21 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     ]);
 
     // ---------- clima ----------
-    const chuvaObservada: Record<string, number> = {};
+    // Passado: INMET e Open-Meteo separados. Hoje em diante: só previsão.
+    const chuvaInmetDia: Record<string, number> = {};
+    const chuvaOmDia: Record<string, number> = {};
     const chuvaPrevista: Record<string, number> = {};
-    const origemDia: Record<string, 'inmet' | 'om' | 'prev'> = {};
     for (const d of gerarDatasNoIntervalo(dataInicio, dataFim)) {
       if (d >= hoje) {
-        if (chuvaOm.porDia[d] != null) { chuvaPrevista[d] = chuvaOm.porDia[d]; origemDia[d] = 'prev'; }
-      } else if (chuvaInmet.porDia[d] != null) {
-        chuvaObservada[d] = chuvaInmet.porDia[d]; origemDia[d] = 'inmet';
-      } else if (chuvaOm.porDia[d] != null) {
-        chuvaObservada[d] = chuvaOm.porDia[d]; origemDia[d] = 'om';
+        if (chuvaOm.porDia[d] != null) chuvaPrevista[d] = chuvaOm.porDia[d];
+        continue;
       }
+      if (chuvaInmet.porDia[d] != null) chuvaInmetDia[d] = chuvaInmet.porDia[d];
+      if (chuvaOm.porDia[d] != null) chuvaOmDia[d] = chuvaOm.porDia[d];
     }
-    // Dias que de fato aparecem no gráfico (preenchido abaixo). A fonte
-    // exibida só cita quem forneceu algum desses dias.
-    const diasPlotados: string[] = [];
+    // Dias que de fato aparecem no gráfico, por fonte (preenchido abaixo).
+    // A legenda só cita a fonte que forneceu algum desses dias.
+    let diasInmet = 0, diasOpenMeteo = 0, diasPrevisao = 0;
 
     // ---------- preço (só série oficial) ----------
     let serie: SeriePreco | null = null;
@@ -529,6 +533,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     const pontos: ChartPoint[] = [];
     const mesesIncompletos: string[] = [];
 
+    const r1 = (v: number) => Number(v.toFixed(1));
     if (agruparPorMes) {
       const porMes = new Map<string, string[]>();
       for (const d of todasDatas) {
@@ -536,49 +541,60 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         if (!porMes.has(k)) porMes.set(k, []);
         porMes.get(k)!.push(d);
       }
+      // Total do mês de cada fonte só com TODOS os dias passados daquele
+      // mês cobertos POR ELA. Total parcial pareceria um mês seco.
+      // Previsão não entra no total mensal.
+      const totalDoMes = (passados: string[], fonte: Record<string, number>, nome: string, rotulo: string): number | null => {
+        const cobertos = passados.filter(d => fonte[d] != null);
+        if (passados.length > 0 && cobertos.length === passados.length) {
+          if (nome === 'INMET') diasInmet += cobertos.length; else diasOpenMeteo += cobertos.length;
+          return r1(cobertos.reduce((soma, d) => soma + fonte[d], 0));
+        }
+        if (cobertos.length > 0) mesesIncompletos.push(`${nome} em ${rotulo} (${cobertos.length} de ${passados.length} dias)`);
+        return null;
+      };
       for (const [chave, dias] of [...porMes.entries()].sort()) {
         const [ano, mes] = chave.split('-');
+        const rotulo = `${MESES[Number(mes) - 1]}/${ano}`;
         const passados = dias.filter(d => d < hoje);
-        // Total do mês só com TODOS os dias passados cobertos. Previsão
-        // não entra no total mensal.
-        const cobertos = passados.filter(d => chuvaObservada[d] != null);
-        let chuvaMm: number | null = null;
-        if (passados.length > 0 && cobertos.length === passados.length) {
-          chuvaMm = Number(cobertos.reduce((s, d) => s + chuvaObservada[d], 0).toFixed(1));
-          diasPlotados.push(...cobertos);
-        } else if (passados.length > 0 && cobertos.length > 0) {
-          mesesIncompletos.push(`${MESES[Number(mes) - 1]}/${ano}`);
-        }
         const precos = dias.filter(d => precoPorDia.has(d)).map(d => precoPorDia.get(d)!);
         const parcial = dias[0] !== `${chave}-01` || passados.length < new Date(Date.UTC(Number(ano), Number(mes), 0)).getUTCDate();
         pontos.push({
-          label: `${MESES[Number(mes) - 1]}/${ano}${parcial && passados.length > 0 ? '*' : ''}`,
+          label: `${rotulo}${parcial && passados.length > 0 ? '*' : ''}`,
           data: `${chave}-01`,
-          chuvaMm,
+          chuvaInmetMm: totalDoMes(passados, chuvaInmetDia, 'INMET', rotulo),
+          chuvaOpenMeteoMm: totalDoMes(passados, chuvaOmDia, 'Open-Meteo', rotulo),
           chuvaPrevistaMm: null,
           preco: precos.length > 0 ? Number((precos.reduce((a, b) => a + b, 0) / precos.length).toFixed(2)) : null,
         });
       }
     } else {
       for (const d of todasDatas) {
-        if (origemDia[d]) diasPlotados.push(d);
+        if (chuvaInmetDia[d] != null) diasInmet++;
+        if (chuvaOmDia[d] != null) diasOpenMeteo++;
+        if (chuvaPrevista[d] != null) diasPrevisao++;
         pontos.push({
           label: `${d.slice(8, 10)}/${d.slice(5, 7)}`,
           data: d,
-          chuvaMm: chuvaObservada[d] != null ? Number(chuvaObservada[d].toFixed(1)) : null,
-          chuvaPrevistaMm: chuvaPrevista[d] != null ? Number(chuvaPrevista[d].toFixed(1)) : null,
+          chuvaInmetMm: chuvaInmetDia[d] != null ? r1(chuvaInmetDia[d]) : null,
+          chuvaOpenMeteoMm: chuvaOmDia[d] != null ? r1(chuvaOmDia[d]) : null,
+          chuvaPrevistaMm: chuvaPrevista[d] != null ? r1(chuvaPrevista[d]) : null,
           preco: precoPorDia.has(d) ? precoPorDia.get(d)! : null,
         });
       }
     }
 
-    const contar = (o: string) => diasPlotados.filter(d => origemDia[d] === o).length;
-    const diasInmet = contar('inmet'), diasOpenMeteo = contar('om'), diasPrevisao = contar('prev');
-    const partesClima: string[] = [];
-    if (diasInmet > 0) partesClima.push(`INMET, estação ${chuvaInmet.estacao} — ${diasInmet} dia(s) observados${chuvaInmet.publicadoAte ? ` (arquivo oficial publicado até ${chuvaInmet.publicadoAte.split('-').reverse().join('/')})` : ''}`);
-    if (diasOpenMeteo > 0) partesClima.push(`Open-Meteo, reanálise ERA5/modelo (estimativa, não medição) — ${diasOpenMeteo} dia(s)`);
-    if (diasPrevisao > 0) partesClima.push(`previsão Open-Meteo — ${diasPrevisao} dia(s)`);
-    const fonteClima = partesClima.join(' · ') || 'sem dado de chuva disponível';
+    const publicadoAte = chuvaInmet.publicadoAte ? chuvaInmet.publicadoAte.split('-').reverse().join('/') : null;
+    const fonteInmet = diasInmet > 0
+      ? `INMET, estação ${chuvaInmet.estacao} — medição, ${diasInmet} dia(s)${publicadoAte ? `; arquivo oficial publicado até ${publicadoAte}` : ''}`
+      : chuvaInmet.estacao
+        ? `INMET, estação ${chuvaInmet.estacao} — sem medição completa no período${publicadoAte ? ` (arquivo oficial publicado até ${publicadoAte})` : ''}`
+        : 'INMET — nenhuma estação com dado a até 150 km neste período';
+    const fonteOpenMeteo = [
+      diasOpenMeteo > 0 ? `Open-Meteo, reanálise ERA5/modelo — estimativa, ${diasOpenMeteo} dia(s)` : 'Open-Meteo — sem dado no período',
+      diasPrevisao > 0 ? `previsão ${diasPrevisao} dia(s)` : '',
+    ].filter(Boolean).join('; ');
+    const fonteClima = `${fonteInmet} · ${fonteOpenMeteo}`;
 
     const avisos: string[] = [...(serie?.avisos || [])];
     if (!serie) {
@@ -588,13 +604,15 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         historicoIpea.aviso ? `IPEADATA: ${historicoIpea.aviso}` : '',
       ].filter(Boolean).join(' '));
     }
-    if (mesesIncompletos.length) avisos.push(`Sem total de chuva em ${mesesIncompletos.join(', ')}: faltam dias na fonte, e um total parcial pareceria um mês seco.`);
+    if (mesesIncompletos.length) avisos.push(`Sem total de chuva para: ${mesesIncompletos.join('; ')}. Faltam dias nessa fonte, e um total parcial pareceria um mês seco.`);
     if (agruparPorMes && pontos.some(p => p.label.endsWith('*'))) avisos.push('* Mês parcial: só os dias dentro do período escolhido e já passados.');
     if (agruparPorMes && dataFim >= hoje) avisos.push('Com o período agrupado por mês, a previsão de chuva não entra nos totais. Escolha até 31 dias para ver a previsão dia a dia.');
 
     return json(200, {
       produto, estado, cidade, local: local.nomeEncontrado,
       fonteClima,
+      fonteInmet,
+      fonteOpenMeteo,
       fontePreco: serie?.fonte,
       periodicidadePreco: serie?.periodicidadeTexto ?? null,
       precoAgregadoNoMes: agruparPorMes && serie?.periodicidade === 'pontual',

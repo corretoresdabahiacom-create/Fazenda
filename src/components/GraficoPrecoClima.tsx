@@ -9,10 +9,10 @@ import { AlertTriangle, Settings2 } from 'lucide-react';
 import HistoricoPrecoPessoal from './HistoricoPrecoPessoal';
 import { hojeLocalISO } from '../lib/dataCotacao';
 
-interface ChartPoint { label: string; data: string; chuvaMm: number | null; chuvaPrevistaMm: number | null; preco: number | null }
+interface ChartPoint { label: string; data: string; chuvaInmetMm: number | null; chuvaOpenMeteoMm: number | null; chuvaPrevistaMm: number | null; preco: number | null }
 interface ChartResponse {
   local: string; granularidade: 'mes' | 'dia'; pontos: ChartPoint[]; error?: string;
-  fonteClima?: string; fontePreco?: string; periodicidadePreco?: string | null; precoAgregadoNoMes?: boolean;
+  fonteClima?: string; fonteInmet?: string; fonteOpenMeteo?: string; fontePreco?: string; periodicidadePreco?: string | null; precoAgregadoNoMes?: boolean;
   unidadePreco?: string | null; avisos?: string[];
 }
 
@@ -138,13 +138,20 @@ function GraficoIndividual({ titulo, dados }: { titulo: string; dados: ChartResp
   if (!dados || dados.pontos.length === 0) return null;
   const unidade = rotuloUnidade(dados.unidadePreco);
   const temPrevisao = dados.pontos.some(p => p.chuvaPrevistaMm != null);
+  const temInmet = dados.pontos.some(p => p.chuvaInmetMm != null);
+  const temOpenMeteo = dados.pontos.some(p => p.chuvaOpenMeteoMm != null);
   const temPreco = dados.pontos.some(p => p.preco != null);
 
   return (
     <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme">
       <p className="text-xs font-bold text-theme-primary mb-1">{titulo}</p>
       <p className="text-[10px] text-theme-secondary">{dados.local} · {dados.granularidade === 'mes' ? 'por mês' : 'por dia'}</p>
-      <p className="text-[10px] text-theme-secondary">Chuva: {dados.fonteClima || 'sem dado'}</p>
+      {dados.fonteInmet
+        ? <>
+            <p className="text-[10px] text-theme-secondary"><span className="inline-block w-2 h-2 rounded-sm align-middle mr-1" style={{ background: '#1d4ed8' }} />Chuva medida: {dados.fonteInmet}</p>
+            <p className="text-[10px] text-theme-secondary"><span className="inline-block w-2 h-2 rounded-sm align-middle mr-1" style={{ background: '#38bdf8' }} />Chuva estimada: {dados.fonteOpenMeteo}</p>
+          </>
+        : <p className="text-[10px] text-theme-secondary">Chuva: {dados.fonteClima || 'sem dado'}</p>}
       <p className="text-[10px] text-theme-secondary mb-3">
         Preço: {dados.fontePreco
           ? `${dados.fontePreco} — série ${dados.periodicidadePreco || 'de periodicidade não informada'}${dados.precoAgregadoNoMes ? '; cada mês mostra a média dos valores publicados nele' : dados.periodicidadePreco === 'mensal' ? '; o valor do mês vale para todos os dias dele' : '; pontos só nas datas publicadas'}`
@@ -177,8 +184,12 @@ function GraficoIndividual({ titulo, dados }: { titulo: string; dados: ChartResp
             }}
           />
           <Legend wrapperStyle={{ fontSize: 10 }} />
-          <Bar yAxisId="chuva" dataKey="chuvaMm" stackId="chuva" name="Chuva (mm)" fill="#60a5fa" maxBarSize={28} />
-          {temPrevisao && <Bar yAxisId="chuva" dataKey="chuvaPrevistaMm" stackId="chuva" name="Chuva prevista (mm)" fill="#bfdbfe" stroke="#60a5fa" strokeDasharray="3 2" maxBarSize={28} />}
+          {/* Duas barras por data: medição do INMET e estimativa do
+              Open-Meteo, lado a lado. A previsão ocupa a coluna do
+              Open-Meteo nos dias futuros (é do mesmo provedor). */}
+          {temInmet && <Bar yAxisId="chuva" dataKey="chuvaInmetMm" name="Chuva INMET — medida (mm)" fill="#1d4ed8" maxBarSize={18} />}
+          {temOpenMeteo && <Bar yAxisId="chuva" dataKey="chuvaOpenMeteoMm" stackId="om" name="Chuva Open-Meteo — estimada (mm)" fill="#38bdf8" maxBarSize={18} />}
+          {temPrevisao && <Bar yAxisId="chuva" dataKey="chuvaPrevistaMm" stackId="om" name="Chuva prevista — Open-Meteo (mm)" fill="#bae6fd" stroke="#38bdf8" strokeDasharray="3 2" maxBarSize={18} />}
           {temPreco && <Line yAxisId="preco" type="linear" dataKey="preco" name={`Preço (${unidade})`} stroke="#047857" strokeWidth={2} dot={{ r: 3 }} connectNulls isAnimationActive={false} />}
         </ComposedChart>
       </ResponsiveContainer>
@@ -254,7 +265,7 @@ export default function GraficoPrecoClima({ produto, produtoLabel, estado, cidad
             <input type="date" value={dataFim} max={dataFimMax} onChange={e => setDataFim(e.target.value)} className="w-full text-xs border border-theme rounded-lg px-2 py-1.5 bg-theme-card text-theme-primary" />
           </div>
         </div>
-        <p className="text-[10px] text-theme-secondary">Chuva: INMET (estação a até 150 km, dados oficiais publicados com cerca de um mês de atraso) e, nos dias sem medição completa, Open-Meteo; previsão até {dataFimMax.split('-').reverse().join('/')}. Preço: só série oficial (CONAB do estado; se não houver, IPEADATA). Escolha até 31 dias para ver dia a dia.</p>
+        <p className="text-[10px] text-theme-secondary">Chuva em duas fontes, lado a lado: INMET (medida na estação a até 150 km; o INMET publica com cerca de um mês de atraso) e Open-Meteo (estimativa por modelo, com previsão até {dataFimMax.split('-').reverse().join('/')}). Preço: só série oficial (CONAB do estado; se não houver, IPEADATA). Escolha até 31 dias para ver dia a dia.</p>
 
         <button
           onClick={() => { if (estadoEscolhido) setConfigConfirmada(true); else alert('Escolha um estado pra gerar o gráfico.'); }}
