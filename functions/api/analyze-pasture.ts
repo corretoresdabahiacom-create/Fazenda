@@ -1,7 +1,9 @@
+import { respostaSeLimiteIA } from './_limiteIA';
 import { requireUser } from './_googleAuth';
 import { analyzeImage, AIUnavailableError } from "./aiClient";
 
 interface Env {
+  AI_LIMITE_DIARIO?: string;
   FIREBASE_PROJECT_ID?: string;
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
@@ -46,6 +48,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         headers: { "Content-Type": "application/json" }
       });
     }
+
+    // Limite diário por usuário (cota paga da IA): ver _limiteIA.ts.
+    // Contado só depois de validar o pedido: pedido recusado não gasta uso.
+    const excesso = await respostaSeLimiteIA(auth, env);
+    if (excesso) return excesso;
 
     const prompt = `Perform a high-precision, surgical agrostological analysis of the pasture image.
 1. Identify specific grass species (e.g., Brachiaria brizantha cv. Marandu, Panicum maximum cv. Mombaça, Cynodon dactylon).

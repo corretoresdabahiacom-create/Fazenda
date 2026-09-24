@@ -330,6 +330,12 @@ export interface WeighingRow {
   weight: number; // in kg (per animal)
   arrobaValue: number; // in R$
   divisionBy15?: number; // in @ (per animal, editable)
+  /** Lote (Animal.id) de onde a linha veio em "Carregar de Lotes"; linhas
+   *  digitadas à mão não têm. */
+  animalId?: string;
+  // Peso por animal que veio do cadastro ao carregar a linha: se continuar
+  // igual, ninguém digitou o peso da balança.
+  pesoCarregado?: number;
 }
 
 export interface WeighingSheet {
@@ -339,6 +345,9 @@ export interface WeighingSheet {
   date: string;
   rows: WeighingRow[];
   notes?: string;
+  /** ISO de quando o botão "Registrar no histórico dos lotes" gravou as
+   *  pesagens desta planilha nos lotes. */
+  registradoNoHistoricoEm?: string;
 }
 
 // =====================================================================

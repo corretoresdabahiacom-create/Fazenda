@@ -1,7 +1,9 @@
+import { respostaSeLimiteIA } from './_limiteIA';
 import { requireUser } from './_googleAuth';
 import { generateText } from "./aiClient";
 
 interface Env {
+  AI_LIMITE_DIARIO?: string;
   FIREBASE_PROJECT_ID?: string;
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
@@ -36,6 +38,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         headers: { "Content-Type": "application/json" }
       });
     }
+
+    // Limite diário por usuário (cota paga da IA): ver _limiteIA.ts.
+    // Contado só depois de validar o pedido: pedido recusado não gasta uso.
+    const excesso = await respostaSeLimiteIA(auth, env);
+    if (excesso) return excesso;
 
     const payloadPrompt = `As a specialist agronomist and livestock carrying capacity consultant, calculate the carrying capacity (lotação em cabeças) for a pasture with the following characteristics:
 - Total Size: ${size} hectares

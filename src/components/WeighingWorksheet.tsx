@@ -4,10 +4,11 @@
  */
 
 import { ehBovino } from '../lib/bovinos';
-import { dataLocal } from '../lib/datas';
-import React, { useState, useEffect } from 'react';
+import { dataLocal, isoLocal, hojeISO } from '../lib/datas';
+import { mensagemDeErro } from '../lib/mensagemErro';
+import React, { useState, useEffect, useRef } from 'react';
 import { useFirebase } from '../contexts/FirebaseContext';
-import { WeighingSheet, WeighingRow } from '../types';
+import { Animal, WeighingSheet, WeighingRow } from '../types';
 import { 
   Plus, 
   Trash2, 
@@ -22,7 +23,8 @@ import {
   Calendar,
   Layers,
   Sparkles,
-  ClipboardList
+  ClipboardList,
+  Scale
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -52,7 +54,7 @@ function mensagemErroSalvar(err: unknown, acao: 'salvar' | 'excluir' = 'salvar')
 }
 
 export default function WeighingWorksheet() {
-  const { weighingSheets, saveWeighingSheet, deleteWeighingSheet, animals, pastures } = useFirebase();
+  const { weighingSheets, saveWeighingSheet, deleteWeighingSheet, animals, pastures, saveAnimal } = useFirebase();
   const [activeSheetId, setActiveSheetId] = useState<string | null>(null);
   
   // Sheet state
@@ -72,6 +74,14 @@ export default function WeighingWorksheet() {
   // Planilha aberta já existe no servidor? (uma nova, ainda não salva, não
   // tem o que excluir).
   const activeSheetSaved = !!activeSheetId && weighingSheets.some(s => s.id === activeSheetId);
+  const planilhaAtiva = activeSheetId ? weighingSheets.find(s => s.id === activeSheetId) : undefined;
+  const [registrando, setRegistrando] = useState(false);
+  // Data da pesagem para o histórico ('' = a data da planilha). A planilha
+  // pode ter sido criada antes do dia em que o gado foi pesado.
+  const [dataPesagemInput, setDataPesagemInput] = useState('');
+  // Outra planilha aberta: volta para a data dela.
+  useEffect(() => { setDataPesagemInput(''); }, [activeSheetId]);
+  const registrandoRef = useRef(false); // trava o clique duplo antes de a tela atualizar
 
   // Load selected sheet
   useEffect(() => {
@@ -139,7 +149,10 @@ export default function WeighingWorksheet() {
       id: `anim_${idx}_${Date.now()}`,
       quantity: animal.quantity || 0,
       weight: (animal.averageWeight || 0) * (animal.quantity || 0),
-      arrobaValue: animal.arrobaValue || 0
+      arrobaValue: animal.arrobaValue || 0,
+      // Liga a linha ao lote para "Registrar no histórico dos lotes".
+      animalId: animal.id,
+      pesoCarregado: animal.averageWeight || 0,
     }));
 
     setSheetRows(newRows);
@@ -221,7 +234,9 @@ export default function WeighingWorksheet() {
       name: sheetName,
       date: activeSheetId ? (weighingSheets.find(s => s.id === activeSheetId)?.date || new Date().toISOString()) : new Date().toISOString(),
       rows: sheetRows,
-      notes: sheetNotes
+      notes: sheetNotes,
+      // Salvar de novo não apaga a marca de "registrada no histórico".
+      registradoNoHistoricoEm: planilhaAtiva?.registradoNoHistoricoEm
     };
 
     try {
@@ -236,6 +251,125 @@ export default function WeighingWorksheet() {
       console.error("Erro ao salvar planilha:", err);
       setSaveStatus('idle');
       alert(mensagemErroSalvar(err));
+    }
+  };
+
+  // ---- Registrar no histórico dos lotes ----
+  // Linha que veio de um lote e tem peso e quantidade para dar peso/animal.
+  const linhaDeLoteComPeso = (r: WeighingRow) => !!r.animalId && (r.quantity || 0) > 0 && (r.weight || 0) > 0;
+  // Compara só o que importa (sem depender da ordem das chaves do Firestore).
+  const assinaturaPlanilha = (nome: string, notas: string, rows: WeighingRow[]) =>
+    JSON.stringify([nome, notas, rows.map(r => [r.id, r.quantity || 0, r.weight || 0, r.arrobaValue || 0, r.animalId || ''])]);
+  const alteracoesNaoSalvas = !!planilhaAtiva &&
+    assinaturaPlanilha(sheetName, sheetNotes, sheetRows) !== assinaturaPlanilha(planilhaAtiva.name, planilhaAtiva.notes || '', planilhaAtiva.rows || []);
+  const motivoSemRegistro = !sheetRows.some(linhaDeLoteComPeso)
+    ? 'Nenhuma linha ligada a um lote com peso. Use "Carregar de Lotes de Animais" e preencha os pesos da balança.'
+    : alteracoesNaoSalvas
+      ? 'Há alterações não salvas: salve a planilha antes de registrar no histórico dos lotes.'
+      : null;
+  const kg = (v: number) => v.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+  const handleRegistrarNoHistorico = async () => {
+    // Usa a planilha SALVA (a tela precisa estar igual a ela).
+    if (!planilhaAtiva || registrandoRef.current || planilhaAtiva.registradoNoHistoricoEm) return;
+    if (alteracoesNaoSalvas) {
+      alert('Salve a planilha antes de registrar no histórico dos lotes.');
+      return;
+    }
+    const dataPlanilha = dataLocal(planilhaAtiva.date);
+    if (isNaN(dataPlanilha.getTime())) {
+      alert('A planilha está sem uma data válida; não dá para registrar a pesagem.');
+      return;
+    }
+    const dataPesagem = dataPesagemInput || isoLocal(dataPlanilha); // "AAAA-MM-DD" no fuso do aparelho
+    if (dataPesagem > hojeISO()) {
+      alert('A data da pesagem não pode ser no futuro.');
+      return;
+    }
+    const dataTela = dataLocal(dataPesagem).toLocaleDateString('pt-BR');
+
+    const aGravar: { lote: Animal; peso: number }[] = [];
+    let jaNoHistorico = 0;
+    let lotesFora = 0;     // lote excluído ou vendido
+    let linhasSemPeso = 0; // linha de lote sem quantidade ou peso
+    let naoAlteradas = 0;  // peso igual ao já cadastrado no lote (não veio da balança)
+    for (const row of planilhaAtiva.rows || []) {
+      if (!row.animalId) continue;
+      // O peso da linha é o TOTAL; no histórico vai o peso por animal (0,1 kg).
+      const peso = (row.quantity || 0) > 0 ? Math.round(((row.weight || 0) / row.quantity) * 10) / 10 : 0;
+      if (peso <= 0) { linhasSemPeso++; continue; }
+      const lote = animals.find(a => a.id === row.animalId);
+      if (!lote || lote.isSold) { lotesFora++; continue; }
+      const repetida = (lote.weightHistory || []).some(h =>
+        isoLocal(dataLocal(h.date)) === dataPesagem && Math.round((h.weight || 0) * 10) === Math.round(peso * 10));
+      if (repetida) { jaNoHistorico++; continue; }
+      // "Carregar de Lotes" traz o peso já cadastrado do lote. Se ninguém o
+      // trocou pelo da balança, gravá-lo seria registrar uma pesagem que
+      // não aconteceu (e, se era estimativa da IA, ela viraria "pesagem").
+      // Compara com o peso que veio ao carregar (ou, em planilha antiga sem
+      // esse dado, com o peso atual do lote).
+      const referencia = typeof row.pesoCarregado === 'number' ? row.pesoCarregado : (lote.averageWeight || 0);
+      if (Math.round(referencia * 10) === Math.round(peso * 10)) { naoAlteradas++; continue; }
+      aGravar.push({ lote, peso });
+    }
+
+    const detalhes = [
+      jaNoHistorico > 0 ? `${jaNoHistorico} lote(s) já têm essa pesagem no histórico e ficam como estão.` : '',
+      lotesFora > 0 ? `${lotesFora} linha(s) são de lotes excluídos ou vendidos e ficam de fora.` : '',
+      linhasSemPeso > 0 ? `${linhasSemPeso} linha(s) de lote sem quantidade ou peso ficam de fora.` : '',
+      naoAlteradas > 0 ? `${naoAlteradas} linha(s) estão com o mesmo peso já cadastrado no lote (não foram trocadas pelo peso da balança) e ficam de fora.` : '',
+    ].filter(Boolean);
+
+    if (aGravar.length === 0 && jaNoHistorico === 0) {
+      alert(['Nenhum lote para atualizar.', ...detalhes].join('\n\n'));
+      return;
+    }
+
+    const lista = aGravar.map(({ lote, peso }) => `• ${lote.lotName || 'sem nome'}: ${kg(peso)} kg por animal`);
+    const mensagem = [
+      aGravar.length > 0
+        ? `${aGravar.length} lote(s) vão receber uma pesagem com a data de ${dataTela}:\n${lista.join('\n')}`
+        : `Nenhum lote novo para receber a pesagem de ${dataTela}.`,
+      ...detalhes,
+      aGravar.length > 0 ? 'O peso médio de cada lote passa a ser o da pesagem mais recente do histórico.' : '',
+      'Depois disso a planilha fica marcada como registrada. Continuar?',
+    ].filter(Boolean).join('\n\n');
+    if (!confirm(mensagem)) return;
+
+    registrandoRef.current = true;
+    setRegistrando(true);
+    try {
+      let feitos = 0;
+      for (const { lote, peso } of aGravar) {
+        // Igual ao WeightHistoryPanel: acrescenta, ordena por data e o peso
+        // médio vira o da pesagem mais recente. O peso de entrada não muda.
+        const historico = [...(lote.weightHistory || []), { date: dataPesagem, weight: peso }];
+        historico.sort((a, b) => dataLocal(a.date).getTime() - dataLocal(b.date).getTime());
+        try {
+          await saveAnimal({ ...lote, averageWeight: historico[historico.length - 1].weight, weightHistory: historico });
+        } catch (err) {
+          console.error('Erro ao registrar pesagem no lote:', err);
+          alert(`${mensagemDeErro(err, `Não foi possível gravar a pesagem no lote ${lote.lotName || 'sem nome'}. Verifique a internet e tente de novo.`)}\n\n${feitos} lote(s) já tinham sido atualizados antes do erro${feitos > 0 ? ' (ao tentar de novo, eles são pulados)' : ''}.`);
+          return;
+        }
+        feitos++;
+      }
+
+      try {
+        await saveWeighingSheet({ ...planilhaAtiva, registradoNoHistoricoEm: new Date().toISOString() });
+      } catch (err) {
+        console.error('Erro ao marcar planilha como registrada:', err);
+        alert(`Pesagem gravada em ${feitos} lote(s), mas a planilha não ficou marcada como registrada: ${mensagemDeErro(err, 'verifique a internet e tente de novo.')}\n\nAo tentar de novo, os lotes que já têm essa pesagem são pulados.`);
+        return;
+      }
+
+      alert([
+        feitos > 0 ? `Pesagem de ${dataTela} registrada no histórico de ${feitos} lote(s).` : 'Nenhum lote precisou ser atualizado.',
+        ...detalhes,
+      ].join('\n\n'));
+    } finally {
+      registrandoRef.current = false;
+      setRegistrando(false);
     }
   };
 
@@ -898,6 +1032,40 @@ export default function WeighingWorksheet() {
             </div>
           </div>
 
+          {/* Levar as pesagens da planilha salva para o histórico de peso dos lotes */}
+          {planilhaAtiva && (
+            <div className="bg-theme-card border border-theme rounded-3xl p-4 px-6 shadow-xs text-theme-primary flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              {planilhaAtiva.registradoNoHistoricoEm ? (
+                <p className="text-xs font-bold text-green-700 dark:text-green-300 flex items-center gap-1.5">
+                  <Check size={14} /> Registrada no histórico dos lotes em {dataLocal(planilhaAtiva.registradoNoHistoricoEm).toLocaleDateString('pt-BR')}
+                </p>
+              ) : (
+                <>
+                  <p className="text-xs text-theme-secondary leading-snug font-medium">
+                    {motivoSemRegistro ?? 'Grava o peso por animal das linhas carregadas de lotes (só as que tiveram o peso trocado pelo da balança) no histórico de peso de cada lote.'}
+                  </p>
+                  <label className="text-[11px] font-semibold text-theme-secondary shrink-0">
+                    Data da pesagem
+                    <input
+                      type="date"
+                      max={hojeISO()}
+                      value={dataPesagemInput || (isNaN(dataLocal(planilhaAtiva.date).getTime()) ? '' : isoLocal(dataLocal(planilhaAtiva.date)))}
+                      onChange={(e) => setDataPesagemInput(e.target.value)}
+                      className="block mt-1 border border-theme rounded-xl px-3 py-1.5 text-xs bg-theme-card text-theme-primary"
+                    />
+                  </label>
+                  <button
+                    onClick={handleRegistrarNoHistorico}
+                    disabled={!!motivoSemRegistro || registrando}
+                    className="btn-primary px-4 py-2.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                  >
+                    <Scale size={14} /> {registrando ? 'Registrando...' : 'Registrar no histórico dos lotes'}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
           {/* Notes and description */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-theme-card p-6 rounded-3xl border border-theme text-theme-primary">
             <div className="md:col-span-2 space-y-2">
@@ -920,6 +1088,7 @@ export default function WeighingWorksheet() {
                 <li><strong>Valor parcial/ animal</strong> = Média @/Animal × Valor da Arroba.</li>
                 <li><strong>Total Geral</strong> da linha = Valor parcial/ animal × quantidade (o mesmo que arrobas × valor da arroba).</li>
                 <li>No rodapé, o <strong>Valor da Arroba</strong> é a média ponderada pelas arrobas de cada linha, e o <strong>Valor parcial/ animal</strong> é o Total Geral ÷ total de cabeças.</li>
+                <li><strong>Registrar no histórico dos lotes</strong> (planilha salva): nas linhas vindas de "Carregar de Lotes de Animais", grava o peso por animal (arredondado a 0,1 kg) no histórico de peso do lote, na data da pesagem escolhida (de início, a data da planilha), e o peso médio do lote passa a ser o da pesagem mais recente. Ao carregar, a linha vem com o peso já cadastrado do lote: troque pelo peso da balança — linha com o peso igual ao cadastrado é pulada. Lotes vendidos ou excluídos e pesagens já registradas também são pulados. Isso é feito uma vez por planilha; mudanças depois não vão para o histórico.</li>
               </ul>
             </div>
           </div>

@@ -4,15 +4,22 @@
  */
 
 import { dataLocal, hojeISO } from '../lib/datas';
-import React, { useState } from 'react';
+import { calcularFluxoRealizado, MAX_MESES_FLUXO, MesFluxo } from '../lib/fluxoCaixa';
+import React, { useMemo, useState } from 'react';
 import { Plus, Trash2, X, ArrowDownCircle, ArrowUpCircle, Tags, TrendingUp, Pencil, CheckCircle2 } from 'lucide-react';
 import {
   AccountPayable, AccountReceivable, AccountStatus,
   CostCenter, CostCenterType,
+  Expense, EmployeePayment, Animal,
 } from '../types';
 import { format } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
 
 interface Props {
+  // Só leitura, para o fluxo realizado (já filtrados pela propriedade ativa).
+  expenses: Expense[];
+  payments: EmployeePayment[];
+  animals: Animal[];
   accountsPayable: AccountPayable[];
   saveAccountPayable: (a: AccountPayable) => Promise<void>;
   deleteAccountPayable: (id: string) => Promise<void>;
@@ -95,7 +102,13 @@ export default function Financeiro(props: Props) {
         <CentrosTab costCenters={props.costCenters} onSave={props.saveCostCenter} onDelete={props.deleteCostCenter} />
       )}
       {tab === 'fluxo' && (
-        <FluxoTab payable={props.accountsPayable} receivable={props.accountsReceivable} />
+        <FluxoTab
+          payable={props.accountsPayable}
+          receivable={props.accountsReceivable}
+          expenses={props.expenses}
+          payments={props.payments}
+          animals={props.animals}
+        />
       )}
     </div>
   );
@@ -355,33 +368,145 @@ function CentrosTab({ costCenters, onSave, onDelete }: {
 
 // ---------- Fluxo de Caixa ----------
 
-function FluxoTab({ payable, receivable }: { payable: AccountPayable[]; receivable: AccountReceivable[] }) {
+function FluxoTab({ payable, receivable, expenses, payments, animals }: {
+  payable: AccountPayable[];
+  receivable: AccountReceivable[];
+  expenses: Expense[];
+  payments: EmployeePayment[];
+  animals: Animal[];
+}) {
   const soma = (l: { value?: number }[]) => l.reduce((s, i) => s + (i.value ?? 0), 0);
   const totalPagar = soma(payable.filter(i => !quitada(i)));
   const totalReceber = soma(receivable.filter(i => !quitada(i)));
   const saldo = totalReceber - totalPagar;
   const realizado = soma(receivable.filter(quitada)) - soma(payable.filter(quitada));
 
+  const fluxo = useMemo(
+    () => calcularFluxoRealizado({ accountsPayable: payable, accountsReceivable: receivable, expenses, payments, animals }),
+    [payable, receivable, expenses, payments, animals],
+  );
+  const { avisos } = fluxo;
+  const temPorVencimento = avisos.contasPorVencimento + avisos.despesasPorVencimento > 0;
+  const corSaldo = (v: number) => (v >= 0 ? 'text-green-600' : 'text-red-500');
+
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-      <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
-        <p className="text-xs text-theme-secondary uppercase font-bold">A receber (em aberto)</p>
-        <p className="text-2xl font-bold text-green-600">{brl(totalReceber)}</p>
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
+          <p className="text-xs text-theme-secondary uppercase font-bold">A receber (em aberto)</p>
+          <p className="text-2xl font-bold text-green-600">{brl(totalReceber)}</p>
+        </div>
+        <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
+          <p className="text-xs text-theme-secondary uppercase font-bold">A pagar (em aberto)</p>
+          <p className="text-2xl font-bold text-red-500">{brl(totalPagar)}</p>
+        </div>
+        <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
+          <p className="text-xs text-theme-secondary uppercase font-bold">Saldo projetado (em aberto)</p>
+          <p className={`text-2xl font-bold ${corSaldo(saldo)}`}>{brl(saldo)}</p>
+          <p className="text-[10px] text-theme-secondary">Só Contas, já recebido − já pago: {brl(realizado)}</p>
+        </div>
+        <p className="text-xs text-theme-secondary col-span-full">
+          Projeção = contas a receber em aberto menos contas a pagar em aberto, de qualquer data (só Contas). Não é um extrato bancário.
+        </p>
       </div>
-      <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
-        <p className="text-xs text-theme-secondary uppercase font-bold">A pagar (em aberto)</p>
-        <p className="text-2xl font-bold text-red-500">{brl(totalPagar)}</p>
+
+      <div className="bg-theme-card rounded-2xl border border-theme shadow-theme text-theme-primary overflow-hidden">
+        <div className="p-4 pb-3">
+          <h2 className="font-bold text-theme-primary">Fluxo realizado por mês</h2>
+          <p className="text-xs text-theme-secondary">
+            O que já entrou e o que já saiu, mês a mês (até {MAX_MESES_FLUXO} meses mais recentes com movimento).
+          </p>
+        </div>
+
+        {fluxo.meses.length === 0 ? (
+          <p className="px-4 pb-4 text-sm text-theme-secondary">
+            Ainda não há nada pago ou recebido lançado em Contas, Despesas, Pagamentos de funcionários ou nos lotes de Animais (compras e vendas).
+          </p>
+        ) : (
+          <div className="overflow-x-auto border-t border-theme">
+            <table className="w-full text-xs sm:text-sm">
+              <thead className="bg-theme-secondary text-theme-secondary text-[10px] sm:text-xs uppercase">
+                <tr>
+                  <th className="text-left p-2 sm:p-3">Mês</th>
+                  <th className="text-right p-2 sm:p-3">Entradas</th>
+                  <th className="text-right p-2 sm:p-3">Saídas</th>
+                  <th className="text-right p-2 sm:p-3">Saldo</th>
+                </tr>
+              </thead>
+              {fluxo.meses.map((m) => (
+                <tbody key={m.mes} className="border-b border-theme">
+                  <tr>
+                    <td className="px-2 sm:px-3 pt-2 font-bold text-theme-primary whitespace-nowrap">
+                      {rotuloMes(m.mes)}{m.contasPorVencimento + m.despesasPorVencimento > 0 ? ' *' : ''}
+                    </td>
+                    <td className="px-2 sm:px-3 pt-2 text-right whitespace-nowrap text-green-600">{brl(m.entradas.total)}</td>
+                    <td className="px-2 sm:px-3 pt-2 text-right whitespace-nowrap text-red-500">{brl(m.saidas.total)}</td>
+                    <td className={`px-2 sm:px-3 pt-2 text-right whitespace-nowrap font-bold ${corSaldo(m.saldo)}`}>{brl(m.saldo)}</td>
+                  </tr>
+                  <tr>
+                    <td colSpan={4} className="px-2 sm:px-3 pb-2 pt-0.5 text-[11px] leading-snug text-theme-secondary">
+                      {detalheMes(m)}
+                    </td>
+                  </tr>
+                </tbody>
+              ))}
+              <tfoot className="bg-theme-secondary font-bold">
+                <tr>
+                  <td className="p-2 sm:p-3 text-theme-primary">Total</td>
+                  <td className="p-2 sm:p-3 text-right whitespace-nowrap text-green-600">{brl(fluxo.totais.entradas.total)}</td>
+                  <td className="p-2 sm:p-3 text-right whitespace-nowrap text-red-500">{brl(fluxo.totais.saidas.total)}</td>
+                  <td className={`p-2 sm:p-3 text-right whitespace-nowrap ${corSaldo(fluxo.totais.saldo)}`}>{brl(fluxo.totais.saldo)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+
+        <div className="px-4 py-3 space-y-1.5 text-xs text-theme-secondary border-t border-theme">
+          <p className="font-semibold">
+            Soma o que está lançado em Contas, Despesas, Pagamentos de funcionários e nos lotes de Animais (compras e vendas). Se o mesmo gasto foi lançado em dois lugares (ex.: em Despesas e em Contas a Pagar), ele aparece duas vezes.
+          </p>
+          <p>
+            Contas: só as marcadas como pagas/recebidas, no dia do pagamento/recebimento. Despesas: as sem vencimento entram no dia do lançamento; as com vencimento só depois de marcadas como pagas na Central de Obrigações, no mês do vencimento (o app não guarda o dia em que foram pagas). Vendas de gado: valor bruto da venda dos lotes Próprios e a parte da fazenda nos lotes a Meia, no dia da venda; frete, Funrural, impostos e outros custos da venda entram como saída. Aluguel de pasto: o valor calculado na saída do lote de aluguel. Compras de gado: valor de compra por cabeça × cabeças dos lotes Próprios, na data de entrada. Lançamento com data depois de hoje não entra.
+          </p>
+          <p>
+            Não entram aqui: os custos fixos da aba Fixas, em Despesas, e a venda de lotes de Terceiros/Outro (gado de outra pessoa). Para ver um custo fixo no fluxo, lance o pagamento em Contas a Pagar.
+          </p>
+          {temPorVencimento && (
+            <p>* Mês com conta paga/recebida sem a data do pagamento, ou despesa paga com vencimento: contada pela data de vencimento.</p>
+          )}
+          {fluxo.mesesOmitidos > 0 && (
+            <p>{fluxo.mesesOmitidos} mês(es) mais antigo(s) com movimento não aparece(m) na tabela nem no total.</p>
+          )}
+          {avisos.despesasEmAberto > 0 && (
+            <p>{avisos.despesasEmAberto} despesa(s) com vencimento ainda não marcada(s) como paga(s) ficaram de fora.</p>
+          )}
+          {avisos.vendasDeTerceiros > 0 && (
+            <p>{avisos.vendasDeTerceiros} venda(s) de lotes de Terceiros/Outro ficaram de fora (o gado não é da fazenda).</p>
+          )}
+          {avisos.futuros > 0 && (
+            <p>{avisos.futuros} lançamento(s) com data depois de hoje ficaram de fora (ainda não aconteceram — confira se a data está certa).</p>
+          )}
+          {avisos.semData > 0 && (
+            <p>{avisos.semData} lançamento(s) pago(s) sem data válida ficaram de fora.</p>
+          )}
+        </div>
       </div>
-      <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
-        <p className="text-xs text-theme-secondary uppercase font-bold">Saldo projetado (em aberto)</p>
-        <p className={`text-2xl font-bold ${saldo >= 0 ? 'text-green-600' : 'text-red-500'}`}>{brl(saldo)}</p>
-        <p className="text-[10px] text-theme-secondary">Já realizado (recebido − pago): {brl(realizado)}</p>
-      </div>
-      <p className="text-xs text-theme-secondary col-span-full">
-        Projeção = contas a receber em aberto menos contas a pagar em aberto, de qualquer data. O realizado soma só as contas marcadas como pagas/recebidas. Não é um extrato bancário.
-      </p>
     </div>
   );
+}
+
+function rotuloMes(mes: string) {
+  return format(dataLocal(`${mes}-01`), 'MMM/yyyy', { locale: ptBR });
+}
+
+// Linha curta com o que compõe as entradas e saídas do mês (só o que tem valor).
+function detalheMes(m: MesFluxo) {
+  const partes = (itens: [string, number][]) =>
+    itens.filter(([, v]) => v !== 0).map(([rotulo, v]) => `${rotulo} ${brl(v)}`).join(' · ');
+  const entrou = partes([['Contas recebidas', m.entradas.contasReceber], ['Vendas de gado', m.entradas.vendasGado], ['Aluguel de pasto', m.entradas.aluguelPasto]]);
+  const saiu = partes([['Contas pagas', m.saidas.contasPagar], ['Despesas', m.saidas.despesas], ['Funcionários', m.saidas.funcionarios], ['Custos de venda', m.saidas.custosVenda], ['Compras de gado', m.saidas.comprasGado]]);
+  return [entrou && `Entrou: ${entrou}`, saiu && `Saiu: ${saiu}`].filter(Boolean).join(' — ') || 'Lançamentos sem valor.';
 }
 
 // ---------- Shared UI helpers ----------

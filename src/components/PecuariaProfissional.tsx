@@ -5,7 +5,7 @@
 
 import { mensagemDeErro } from '../lib/mensagemErro';
 import { dataLocal } from '../lib/datas';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Plus, Edit3, Trash2, X, Tag, Heart, Syringe, Milk, Users, CalendarRange } from 'lucide-react';
 import {
   IndividualAnimal, AnimalSex, LotGroup,
@@ -145,6 +145,7 @@ function AnimaisTab({ animals, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const { salvando, salvar } = useSalvarOuAvisar();
   const [editing, setEditing] = useState<IndividualAnimal | null>(null);
   const [form, setForm] = useState<Partial<IndividualAnimal>>({ sex: AnimalSex.FEMALE, status: 'active' });
 
@@ -178,7 +179,7 @@ function AnimaisTab({ animals, onSave, onDelete }: {
       notes: form.notes,
       createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   return (
@@ -287,7 +288,7 @@ function AnimaisTab({ animals, onSave, onDelete }: {
                 <option value="dead" style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>Morto</option>
               </select>
             </Field>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow salvando={salvando} onCancel={() => setIsOpen(false)} />
           </form>
         </Modal>
       )}
@@ -304,6 +305,7 @@ function ReproducaoTab({ events, animals, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const { salvando, salvar } = useSalvarOuAvisar();
   const [form, setForm] = useState<Partial<ReproductionEvent>>({ type: ReproductionEventType.COBERTURA });
 
   function openNew() {
@@ -332,7 +334,7 @@ function ReproducaoTab({ events, animals, onSave, onDelete }: {
       weaningWeight: form.weaningWeight,
       notes: form.notes,
     };
-    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   const needsSire = [ReproductionEventType.COBERTURA, ReproductionEventType.INSEMINACAO, ReproductionEventType.IATF].includes(form.type as ReproductionEventType);
@@ -437,7 +439,7 @@ function ReproducaoTab({ events, animals, onSave, onDelete }: {
               <p className="text-xs text-theme-secondary">A previsão de parto é calculada automaticamente ({GESTACAO_BOVINA_DIAS} dias de gestação bovina).</p>
             )}
 
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow salvando={salvando} onCancel={() => setIsOpen(false)} />
           </form>
         </Modal>
       )}
@@ -454,6 +456,7 @@ function EstacaoMontaTab({ seasons, reproductionEvents, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const { salvando, salvar } = useSalvarOuAvisar();
   const [editing, setEditing] = useState<BreedingSeason | null>(null);
   const [form, setForm] = useState<Partial<BreedingSeason>>({ method: BreedingMethod.MONTA_NATURAL, status: BreedingSeasonStatus.PLANEJADA, durationDays: 90 });
 
@@ -490,7 +493,7 @@ function EstacaoMontaTab({ seasons, reproductionEvents, onSave, onDelete }: {
       notes: form.notes,
       createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   // Taxa de prenhez calculada automaticamente: entre os diagnósticos de
@@ -596,7 +599,7 @@ function EstacaoMontaTab({ seasons, reproductionEvents, onSave, onDelete }: {
                 {Object.values(BreedingSeasonStatus).map(s => <option key={s} value={s} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>{s}</option>)}
               </select>
             </Field>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow salvando={salvando} onCancel={() => setIsOpen(false)} />
           </form>
         </Modal>
       )}
@@ -613,6 +616,7 @@ function SanidadeTab({ events, animals, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const { salvando, salvar } = useSalvarOuAvisar();
   const [form, setForm] = useState<Partial<HealthEvent>>({ type: HealthEventType.VACINACAO });
 
   function openNew() {
@@ -634,7 +638,7 @@ function SanidadeTab({ events, animals, onSave, onDelete }: {
       cost: form.cost,
       notes: form.notes,
     };
-    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   const today = format(new Date(), 'yyyy-MM-dd');
@@ -727,7 +731,7 @@ function SanidadeTab({ events, animals, onSave, onDelete }: {
                 <input type="number" step="0.01" min="0" value={form.cost ?? ''} onChange={e => setForm({ ...form, cost: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
               </Field>
             </div>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow salvando={salvando} onCancel={() => setIsOpen(false)} />
           </form>
         </Modal>
       )}
@@ -744,6 +748,7 @@ function LeiteTab({ records, animals, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const { salvando, salvar } = useSalvarOuAvisar();
   const [form, setForm] = useState<Partial<MilkProductionRecord>>({ period: 'dia' });
 
   function openNew() {
@@ -764,7 +769,7 @@ function LeiteTab({ records, animals, onSave, onDelete }: {
       cbt: form.cbt,
       notes: form.notes,
     };
-    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   const totalMes = records
@@ -850,7 +855,7 @@ function LeiteTab({ records, animals, onSave, onDelete }: {
                 <input type="number" min="0" value={form.cbt ?? ''} onChange={e => setForm({ ...form, cbt: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
               </Field>
             </div>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow salvando={salvando} onCancel={() => setIsOpen(false)} />
           </form>
         </Modal>
       )}
@@ -887,26 +892,32 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 
 // Salva e só fecha o formulário se deu certo; senão avisa (antes fechava
 // como se tivesse salvo, mesmo com a gravação recusada).
-// Um formulário aberto por vez: a trava impede o toque duplo (criava dois
-// registros com códigos diferentes).
-let salvandoAgora = false;
-async function salvarOuAvisar(salvar: () => Promise<void>, fechar: () => void) {
-  if (salvandoAgora) return;
-  salvandoAgora = true;
-  try {
-    await salvar();
-    fechar();
-  } catch (err) {
-    alert(mensagemDeErro(err, 'Não foi possível salvar. Verifique a internet e tente de novo.'));
-  } finally {
-    salvandoAgora = false;
+// A trava (ref) barra o toque duplo antes de a tela atualizar (criava dois
+// registros com códigos diferentes); "salvando" mostra o progresso no botão.
+function useSalvarOuAvisar() {
+  const [salvando, setSalvando] = useState(false);
+  const travado = useRef(false);
+  async function salvar(gravar: () => Promise<void>, fechar: () => void) {
+    if (travado.current) return;
+    travado.current = true;
+    setSalvando(true);
+    try {
+      await gravar();
+      fechar();
+    } catch (err) {
+      alert(mensagemDeErro(err, 'Não foi possível salvar. Verifique a internet e tente de novo.'));
+    } finally {
+      travado.current = false;
+      setSalvando(false);
+    }
   }
+  return { salvando, salvar };
 }
 
-function SubmitRow({ onCancel }: { onCancel: () => void }) {
+function SubmitRow({ onCancel, salvando }: { onCancel: () => void; salvando: boolean }) {
   return (
     <div className="flex gap-2 pt-2">
-      <button type="submit" className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm">Salvar</button>
+      <button type="submit" disabled={salvando} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed">{salvando ? 'Salvando...' : 'Salvar'}</button>
       <button type="button" onClick={onCancel} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary bg-theme-card text-theme-primary">Cancelar</button>
     </div>
   );

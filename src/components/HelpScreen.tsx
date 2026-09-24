@@ -85,7 +85,7 @@ const SECTIONS: Section[] = [
     content: [
       '"Contas a Pagar" e "Contas a Receber" — cadastre com descrição, valor, vencimento e centro de custo. Vencimentos próximos avisam na Central de Obrigações.',
       '"Centros de Custo" agrupa despesas/receitas por safra ou por lote de animal, para saber onde o dinheiro está sendo gasto ou ganho.',
-      '"Fluxo de Caixa" mostra o saldo projetado: total a receber menos total a pagar — é uma projeção simples, não um extrato bancário.',
+      '"Fluxo de Caixa" mostra o saldo projetado (contas a receber em aberto menos contas a pagar em aberto) e, abaixo, o realizado por mês: contas pagas/recebidas, Despesas, pagamentos de funcionários, compras e vendas de gado dos lotes (com os custos da venda) e aluguel de pasto calculado na saída do lote. Vendas de lotes de Terceiros/Outro e lançamentos com data futura ficam de fora. Não é um extrato bancário, e um gasto lançado em dois lugares aparece duas vezes.',
     ],
   },
   {
@@ -124,6 +124,7 @@ const SECTIONS: Section[] = [
       'Pergunte em português sobre clima, financeiro, talhões, rebanho, reprodução, vacinas, produção de leite, documentos, máquinas ou estoque.',
       'A pergunta e os dados já cadastrados (sem arquivos nem fotos) são enviados a um serviço de inteligência artificial externo, que responde cruzando esses dados. Cada resposta mostra se veio da IA ou do próprio aplicativo.',
       'Se a IA não responder, o aplicativo responde pelas próprias regras (por palavra-chave). Se a pergunta não for reconhecida, ele avisa e sugere os temas que consegue responder.',
+      'Cada conta tem um limite diário de usos da IA (somando Consultor, análise de foto e sugestão de capacidade). Ao chegar nele, o aplicativo avisa; o limite volta no dia seguinte (horário de Brasília).',
     ],
   },
   {
@@ -132,6 +133,7 @@ const SECTIONS: Section[] = [
     content: [
       'Cadastro de funcionários com cargo, data de admissão, férias e aviso prévio.',
       'Registro de pagamentos (salário e outros) por funcionário, com histórico.',
+      'Na ficha do funcionário, a "Calculadora de encargos" mostra, para o salário digitado: INSS descontado (tabela oficial de 2026), FGTS de 8%, 13º proporcional e férias com 1/3. São valores brutos de conferência — não inclui IRRF nem INSS patronal/RAT/SENAR.',
     ],
   },
   {

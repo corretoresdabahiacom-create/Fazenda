@@ -16,6 +16,7 @@ import { ptBR } from 'date-fns/locale';
 import { motion, AnimatePresence } from 'motion/react';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { mensagemDeErro } from '../lib/mensagemErro';
+import CalculadoraEncargos from './CalculadoraEncargos';
 
 const brl = (v: number) => (v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
@@ -428,6 +429,11 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
                     )}
                   </div>
                 </div>
+
+                {/* key no Fragment: trocar de funcionário zera o salário digitado. */}
+                <React.Fragment key={selectedEmployee.id}>
+                  <CalculadoraEncargos admissao={selectedEmployee.admissionDate || undefined} />
+                </React.Fragment>
 
                 {/* Payment summary inside card */}
                 <div className="space-y-3 pt-4 border-t border-theme bg-theme-card text-theme-primary">

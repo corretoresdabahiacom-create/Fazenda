@@ -120,6 +120,9 @@ export default function ConsultorRuralIA({
       let respostaIA: string | null = null;
       let respostaUsouDadosReais = false;
       let aviso: string | undefined;
+      // Motivo dito pelo servidor quando a IA não foi usada (ex.: limite
+      // diário atingido, assinatura vencida).
+      let motivoSemIA: string | undefined;
       // Para a IA vão só os dados (sem arquivos/fotos), dentro do limite
       // de tamanho do servidor; se precisar encurtar, o produtor é avisado.
       const paraIA = prepararContextoIA(contextoFazenda as unknown as Record<string, unknown>);
@@ -145,6 +148,9 @@ export default function ConsultorRuralIA({
             respostaUsouDadosReais = json?.basedOnRealData === true;
             if (paraIA?.cortado) aviso = 'Sua fazenda tem muitos registros: a IA recebeu só parte de cada lista (os últimos cadastrados).';
           }
+        } else if (res.status === 429 || res.status === 402) {
+          const corpo = await res.json().catch(() => ({} as any));
+          if (typeof corpo?.error === 'string') motivoSemIA = corpo.error;
         }
       } catch {
         // IA indisponível — segue pro caminho local, sem alarde.
@@ -158,7 +164,9 @@ export default function ConsultorRuralIA({
         const result = await answerRuralQuestion(q, { ...contextoFazenda, cidadeReferencia: settings?.city || null });
         setMessages(prev => [...prev, {
           role: 'assistant', text: result.answer, basedOnRealData: result.basedOnRealData, origem: 'local',
-          aviso: paraIA ? 'A IA não respondeu agora; esta resposta veio das regras do próprio aplicativo.' : 'Seus dados são grandes demais para enviar à IA; esta resposta veio das regras do próprio aplicativo.',
+          aviso: motivoSemIA
+            ? `${motivoSemIA} Esta resposta veio das regras do próprio aplicativo.`
+            : paraIA ? 'A IA não respondeu agora; esta resposta veio das regras do próprio aplicativo.' : 'Seus dados são grandes demais para enviar à IA; esta resposta veio das regras do próprio aplicativo.',
         }]);
       }
     } finally {

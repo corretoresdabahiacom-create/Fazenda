@@ -1,9 +1,11 @@
+import { respostaSeLimiteIA } from './_limiteIA';
 import { requireUser, firestoreGetDoc } from './_googleAuth';
 import { isAdminEmail } from '../../shared/adminEmails';
 import { modoDeAcesso, type AssinaturaParaAcesso } from '../../shared/acessoAssinatura';
 import { generateText } from "./aiClient";
 
 interface Env {
+  AI_LIMITE_DIARIO?: string;
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_CLIENT_EMAIL?: string;
   FIREBASE_PRIVATE_KEY?: string;
@@ -80,6 +82,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         headers: { "Content-Type": "application/json" },
       });
     }
+
+    // Limite diário por usuário (cota paga da IA): ver _limiteIA.ts.
+    // Contado só depois de validar o pedido: pedido recusado não gasta uso.
+    const excesso = await respostaSeLimiteIA(auth, env);
+    if (excesso) return excesso;
 
     const prompt = `Você é um consultor rural experiente — engenheiro agrônomo e zootecnista — respondendo diretamente ao produtor de uma fazenda real, em português brasileiro, de forma direta e prática (sem enrolação, sem jargão desnecessário).
 
