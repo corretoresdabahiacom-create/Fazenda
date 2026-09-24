@@ -1,0 +1,595 @@
+// Testes dos endpoints de Fontes Verificadas de Cotação, com um Firestore
+// e um Firebase Authentication falsos em memória (fetch simulado).
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const sessao = vi.hoisted(() => ({ atual: null as null | { uid: string; email?: string; email_verified?: boolean } }));
+
+vi.mock('./_googleAuth', async (original) => {
+  const real = await original<typeof import('./_googleAuth')>();
+  const { isAdminEmail } = await import('../../shared/adminEmails');
+  const erro = (s: number, m: string) => new Response(JSON.stringify({ error: m }), { status: s });
+  return {
+    ...real,
+    getGoogleAccessToken: vi.fn(async () => 'token-google'),
+    requireUser: vi.fn(async () => sessao.atual ?? erro(401, 'Faça login.')),
+    requireAdmin: vi.fn(async () => {
+      if (!sessao.atual) return erro(401, 'Faça login.');
+      return isAdminEmail(sessao.atual.email, sessao.atual.email_verified) ? sessao.atual : erro(403, 'Não autorizado.');
+    }),
+    // "idtoken:<uid>:<email>" é aceito como login válido.
+    verifyFirebaseIdToken: vi.fn(async (t: string) => {
+      const [p, uid, email] = t.split(':');
+      return p === 'idtoken' ? { uid, email, email_verified: true } : null;
+    }),
+  };
+});
+
+import { DATABASE_ID, getGoogleAccessToken } from './_googleAuth';
+import { paraCampos, deCampos, sha256Hex } from './_fontesFirestore';
+import { onRequestPost as cotacoesPost } from './fonte-cotacoes';
+import { onRequestPost as convitePost } from './fonte-convite';
+import { onRequestPost as adminPost } from './admin-fontes';
+import { TERMO_FONTE_VERSAO, TERMO_FONTE_TEXTO } from '../../shared/fontesCotacao';
+
+const BASE = `projects/p/databases/${DATABASE_ID}/documents`;
+const env = { FIREBASE_PROJECT_ID: 'p', FIREBASE_CLIENT_EMAIL: 'e', FIREBASE_PRIVATE_KEY: 'k' };
+const ADMIN = { uid: 'adm', email: 'admmeuarmazem@gmail.com', email_verified: true };
+const AGORA = new Date().toISOString();
+const DIAS = (n: number) => new Date(Date.now() + n * 86400_000).toISOString();
+
+// ---------- Firestore falso ----------
+interface D { fields: Record<string, any>; updateTime: string }
+let docs: Map<string, D>;
+let contas: Map<string, { localId: string; senha?: string; disabled?: boolean }>;
+let commits: any[][];
+let chamadasAuth: any[];
+let relogio = 0;
+let antesDoCommit: (() => void) | null;
+
+const novoTempo = () => `2026-09-24T00:00:00.${String(++relogio).padStart(6, '0')}Z`;
+const ler = (caminho: string) => { const d = docs.get(`${BASE}/${caminho}`); return d ? deCampos(d.fields) : null; };
+const semear = (caminho: string, dados: Record<string, any>) => docs.set(`${BASE}/${caminho}`, { fields: paraCampos(dados), updateTime: novoTempo() });
+const eventos = () => [...docs.entries()].filter(([n]) => n.startsWith(`${BASE}/auditoriaFonte/`)).map(([, d]) => deCampos(d.fields));
+const tipos = () => eventos().map(e => e.evento);
+const negados = () => [...docs.entries()].filter(([n]) => n.startsWith(`${BASE}/auditoriaFonteNegados/`)).map(([, d]) => deCampos(d.fields));
+const tocar = (caminho: string) => { docs.get(`${BASE}/${caminho}`)!.updateTime = `mudou-${caminho}-${++relogio}`; };
+
+function casa(filtro: any, dados: Record<string, any>): boolean {
+  if (!filtro) return true;
+  if (filtro.compositeFilter) return filtro.compositeFilter.filters.every((f: any) => casa(f, dados));
+  const f = filtro.fieldFilter;
+  return f.op === 'EQUAL' && JSON.stringify(dados[f.field.fieldPath]) === JSON.stringify(deCampos({ v: f.value }).v);
+}
+
+function resposta(status: number, corpo: unknown) { return new Response(JSON.stringify(corpo), { status }); }
+
+async function fetchFalso(url: string, init: any = {}): Promise<Response> {
+  const corpo = init.body ? JSON.parse(init.body) : {};
+  if (url.endsWith(':batchGet')) {
+    return resposta(200, corpo.documents.map((n: string) => {
+      const d = docs.get(n);
+      return d ? { found: { name: n, fields: d.fields, updateTime: d.updateTime } } : { missing: n };
+    }));
+  }
+  if (url.endsWith(':runQuery')) {
+    const q = corpo.structuredQuery;
+    const col = q.from[0].collectionId;
+    let lista = [...docs.entries()]
+      .filter(([n]) => n.startsWith(`${BASE}/${col}/`) && !n.slice(`${BASE}/${col}/`.length).includes('/'))
+      .filter(([, d]) => casa(q.where, deCampos(d.fields)));
+    if (q.orderBy?.[0]) {
+      const campo = q.orderBy[0].field.fieldPath, dir = q.orderBy[0].direction === 'DESCENDING' ? -1 : 1;
+      lista.sort((a, b) => String(deCampos(a[1].fields)[campo]).localeCompare(String(deCampos(b[1].fields)[campo])) * dir);
+    }
+    if (q.limit) lista = lista.slice(0, q.limit);
+    return resposta(200, lista.map(([n, d]) => ({ document: { name: n, fields: d.fields, updateTime: d.updateTime } })));
+  }
+  if (url.endsWith(':commit')) {
+    antesDoCommit?.(); antesDoCommit = null;
+    const copia = new Map(docs);
+    for (const w of corpo.writes) {
+      const n = w.update.name, atual = copia.get(n), pre = w.currentDocument;
+      if (pre?.exists === false && atual) return resposta(409, { error: { status: 'ALREADY_EXISTS' } });
+      if (pre?.exists === true && !atual) return resposta(404, { error: { status: 'NOT_FOUND' } });
+      if (pre?.updateTime && atual?.updateTime !== pre.updateTime) return resposta(400, { error: { status: 'FAILED_PRECONDITION' } });
+      let fields: Record<string, any>;
+      if (w.updateMask) {
+        fields = { ...(atual?.fields || {}) };
+        for (const c of w.updateMask.fieldPaths) { if (c in w.update.fields) fields[c] = w.update.fields[c]; else delete fields[c]; }
+      } else fields = w.update.fields;
+      // Como no Firestore: escrita que não muda nada mantém o updateTime.
+      const mudou = !atual || JSON.stringify(atual.fields) !== JSON.stringify(fields);
+      copia.set(n, { fields, updateTime: mudou ? novoTempo() : atual!.updateTime });
+    }
+    docs = copia;
+    commits.push(corpo.writes);
+    return resposta(200, { writeResults: corpo.writes.map(() => ({})) });
+  }
+  if (url.includes('identitytoolkit') && url.endsWith(':lookup')) {
+    chamadasAuth.push({ tipo: 'lookup', corpo });
+    const users = (corpo.email || []).filter((e: string) => contas.has(e)).map((e: string) => ({ email: e, localId: contas.get(e)!.localId, disabled: contas.get(e)!.disabled }));
+    return resposta(200, users.length ? { users } : {});
+  }
+  if (url.includes('identitytoolkit') && url.endsWith('/accounts')) {
+    chamadasAuth.push({ tipo: 'criar', corpo });
+    if (contas.has(corpo.email)) return resposta(400, { error: { message: 'EMAIL_EXISTS' } });
+    const localId = `novo_${contas.size + 1}`;
+    contas.set(corpo.email, { localId, senha: corpo.password });
+    return resposta(200, { localId, email: corpo.email });
+  }
+  throw new Error('fetch inesperado: ' + url);
+}
+
+const chamar = (fn: any, corpo: unknown, opcoes: { headers?: Record<string, string>; bruto?: string } = {}) => fn({
+  request: new Request('https://agro.example/api/x', {
+    method: 'POST', body: opcoes.bruto ?? JSON.stringify(corpo),
+    headers: { 'CF-Connecting-IP': '203.0.113.9', 'User-Agent': 'teste/1.0', ...(opcoes.headers || {}) },
+  }),
+  env,
+});
+const comoUsuario = (uid: string, email = `${uid}@x.com`) => { sessao.atual = { uid, email, email_verified: true }; };
+const comoAdmin = () => { sessao.atual = ADMIN; };
+
+// ---------- Cenário ----------
+const empresaBase = (id: string, extra: Record<string, any> = {}) => ({
+  razaoSocial: `${id} Ltda`, nomeFantasia: `Frigorífico ${id}`, cnpj: '11222333000181', cnpjValido: true, estado: 'BA', cidade: 'Feira de Santana',
+  tipo: 'FRIGORIFICO', produtosAutorizados: ['p1'], pracasAutorizadas: ['l1'], status: 'VERIFIED',
+  responsavel: { nome: 'Resp', email: `resp@${id}.com` }, criadoPorUid: 'adm', criadoEm: AGORA, ...extra,
+});
+const usuarioBase = (uid: string, empresaId: string, extra: Record<string, any> = {}) => ({
+  uid, empresaId, papel: 'SOURCE_USER', ativo: true, email: `${uid}@x.com`, nome: uid, termoVersao: TERMO_FONTE_VERSAO, criadoEm: AGORA, ...extra,
+});
+const dadosOk = { produtoId: 'p1', localizacaoId: 'l1', unidade: 'R$/@', precoVista: 300, precoPrazo: 310, prazoDias: 30, fobCif: 'FOB', inspecao: 'SIF' };
+
+beforeEach(() => {
+  docs = new Map(); contas = new Map(); commits = []; chamadasAuth = []; antesDoCommit = null; sessao.atual = null;
+  vi.stubGlobal('fetch', vi.fn(fetchFalso));
+  semear('cotacoesManuais_produtos/p1', { nome: 'Boi gordo', categoria: 'Pecuária', icone: 'x' });
+  semear('cotacoesManuais_produtos/p2', { nome: 'Vaca gorda', categoria: 'Pecuária', icone: 'x' });
+  semear('cotacoesManuais_localizacoes/l1', { pais: 'Brasil', estado: 'Bahia', local: 'Feira de Santana', tipoLocal: 'cidade' });
+  semear('cotacoesManuais_localizacoes/l2', { pais: 'Brasil', estado: 'Bahia', local: 'Itapetinga', tipoLocal: 'cidade' });
+  semear('fontesCotacao/A', empresaBase('A'));
+  semear('fontesCotacao/B', empresaBase('B', { cnpj: '11444777000161' }));
+  semear('fontesCotacao/S', empresaBase('S', { status: 'SUSPENDED', cnpj: '00000000000191' }));
+  semear('usuariosFonte/uA', usuarioBase('uA', 'A'));
+  semear('usuariosFonte/uA2', usuarioBase('uA2', 'A'));
+  semear('usuariosFonte/uGer', usuarioBase('uGer', 'A', { papel: 'SOURCE_MANAGER' }));
+  semear('usuariosFonte/uB', usuarioBase('uB', 'B'));
+  semear('usuariosFonte/uSemTermo', usuarioBase('uSemTermo', 'A', { termoVersao: undefined }));
+  semear('usuariosFonte/uS', usuarioBase('uS', 'S'));
+});
+afterEach(() => vi.unstubAllGlobals());
+
+async function criarComo(uid: string, dados: Record<string, any> = dadosOk, extra: Record<string, any> = {}) {
+  comoUsuario(uid);
+  const res = await chamar(cotacoesPost, { acao: 'criar', dados, ...extra });
+  return { res, corpo: await res.json() as any };
+}
+
+// ====================================================================
+describe('fonte-cotacoes: criar', () => {
+  it('guarda os dois preços na MESMA cotação e ignora autoria/empresa/data mandadas pelo app', async () => {
+    const { res, corpo } = await criarComo('uA', { ...dadosOk, criadoPorUid: 'hacker', empresaId: 'B', criadoEm: '2000-01-01', empresaNome: 'Falsa', versao: 99 });
+    expect(res.status).toBe(200);
+    const c = ler(`cotacoesFonte/${corpo.cotacao.id}`)!;
+    expect(c).toMatchObject({
+      precoVista: 300, precoPrazo: 310, prazoDias: 30, criadoPorUid: 'uA', empresaId: 'A', empresaNome: 'Frigorífico A', versao: 1,
+      produtoNome: 'Boi gordo', estado: 'Bahia', praca: 'Feira de Santana',
+    });
+    expect(c.criadoEm).not.toBe('2000-01-01');
+    expect(ler(`cotacoesFonte/${corpo.cotacao.id}/versoes/1`)).toMatchObject({ operacao: 'CRIACAO', precoVista: 300, precoPrazo: 310, alteracoes: [] });
+    expect(tipos()).toEqual(['PRICE_CREATED']);
+    expect(eventos()[0]).toMatchObject({ ip: '203.0.113.9', userAgent: 'teste/1.0', porUid: 'uA' });
+  });
+
+  it.each([
+    ['produto não autorizado', 'uA', { ...dadosOk, produtoId: 'p2' }, /Produto não autorizado/],
+    ['praça não autorizada', 'uA', { ...dadosOk, localizacaoId: 'l2' }, /Praça não autorizada/],
+    ['sem termo aceito', 'uSemTermo', dadosOk, /Termo/],
+    ['empresa suspensa', 'uS', dadosOk, /não está autorizada/],
+  ])('%s → 403 e ACCESS_DENIED (fora da auditoria principal)', async (_n, uid, dados, msg) => {
+    const { res, corpo } = await criarComo(uid, dados);
+    expect(res.status).toBe(403);
+    expect(corpo.error).toMatch(msg);
+    expect(eventos()).toEqual([]);
+    expect(negados()).toHaveLength(1);
+    expect(negados()[0]).toMatchObject({ evento: 'ACCESS_DENIED', porUid: uid, motivo: corpo.error });
+    expect([...docs.keys()].some(k => k.includes('/cotacoesFonte/'))).toBe(false);
+  });
+
+  it('sem vínculo ativo de fonte: só 403, nada gravado (não enche a auditoria)', async () => {
+    const { res } = await criarComo('qualquer');
+    expect(res.status).toBe(403);
+    semear('usuariosFonte/uRev', usuarioBase('uRev', 'A', { ativo: false }));
+    expect((await criarComo('uRev')).res.status).toBe(403);
+    expect(negados()).toEqual([]);
+    expect(commits).toHaveLength(0);
+  });
+
+  it('no máximo um ACCESS_DENIED por usuário por minuto', async () => {
+    for (let i = 0; i < 5; i++) expect((await criarComo('uA', { ...dadosOk, produtoId: 'p2' })).res.status).toBe(403);
+    expect(negados()).toHaveLength(1);
+  });
+
+  it('vínculo revogado entre a leitura e a gravação → 409, nada publicado', async () => {
+    antesDoCommit = () => tocar('usuariosFonte/uA');
+    const { res, corpo } = await criarComo('uA');
+    expect(res.status).toBe(409);
+    expect(corpo.error).toBe('Suas permissões mudaram; tente de novo.');
+    expect([...docs.keys()].some(k => k.includes('/cotacoesFonte/'))).toBe(false);
+  });
+
+  it('admin não publica em nome de ninguém', async () => {
+    comoAdmin();
+    const res = await chamar(cotacoesPost, { acao: 'criar', dados: dadosOk });
+    expect(res.status).toBe(403);
+  });
+
+  it('dados inválidos → 400 sem gravar', async () => {
+    const { res } = await criarComo('uA', { ...dadosOk, precoVista: null, precoPrazo: null, prazoDias: null });
+    expect(res.status).toBe(400);
+    const r2 = await criarComo('uA', { ...dadosOk, fobCif: 'constructor' });
+    expect(r2.res.status).toBe(400);
+    expect(commits).toHaveLength(0);
+  });
+
+  it('preço fora do padrão exige confirmação; confirmado, grava com alerta', async () => {
+    for (const [i, v] of [300, 305, 298].entries()) {
+      semear(`cotacoesFonte/r${i}`, { produtoId: 'p1', localizacaoId: 'l1', precoVista: v, precoPrazo: null, atualizadoEm: AGORA, empresaId: 'B' });
+    }
+    const primeiro = await criarComo('uA', { ...dadosOk, precoVista: 3000 });
+    expect(primeiro.res.status).toBe(200);
+    expect(primeiro.corpo).toMatchObject({ precisaConfirmar: true });
+    expect(primeiro.corpo.aviso).toMatch(/acima/);
+    expect(commits).toHaveLength(0);
+    const segundo = await criarComo('uA', { ...dadosOk, precoVista: 3000 }, { confirmarAnomalia: true });
+    expect(segundo.corpo.ok).toBe(true);
+    expect(ler(`cotacoesFonte/${segundo.corpo.cotacao.id}`)!.alertaAnomalia).toMatch(/acima/);
+  });
+});
+
+// ====================================================================
+describe('fonte-cotacoes: atualizar / excluir / restaurar', () => {
+  let id: string;
+  beforeEach(async () => { id = (await criarComo('uA')).corpo.cotacao.id; commits = []; });
+  const atualizarComo = async (uid: string | null, corpo: Record<string, any>) => {
+    if (uid) comoUsuario(uid); else comoAdmin();
+    const res = await chamar(cotacoesPost, { acao: 'atualizar', cotacaoId: id, ...corpo });
+    return { res, corpo: await res.json() as any };
+  };
+
+  it('usuário de OUTRA empresa não altera nem exclui (403 + ACCESS_DENIED)', async () => {
+    const a = await atualizarComo('uB', { dados: { precoVista: 1 } });
+    expect(a.res.status).toBe(403);
+    expect(a.corpo.error).toMatch(/outra empresa/);
+    comoUsuario('uB');
+    const e = await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'teste' });
+    expect(e.status).toBe(403);
+    expect(negados()).toHaveLength(1); // duas recusas no mesmo minuto → um registro
+    expect(ler(`cotacoesFonte/${id}`)).toMatchObject({ precoVista: 300, versao: 1 });
+  });
+
+  it('colega comum da mesma empresa não altera cotação alheia; gerente altera', async () => {
+    expect((await atualizarComo('uA2', { dados: { precoVista: 301 } })).res.status).toBe(403);
+    expect((await atualizarComo('uGer', { dados: { precoVista: 301 } })).res.status).toBe(200);
+  });
+
+  it('não dá para trocar produto/praça nem enganar com empresaId do corpo', async () => {
+    const r = await atualizarComo('uA', { dados: { produtoId: 'p2', precoVista: 301 } });
+    expect(r.res.status).toBe(400);
+    const r2 = await atualizarComo('uB', { dados: { precoVista: 301, empresaId: 'B', criadoPorUid: 'uB' } });
+    expect(r2.res.status).toBe(403);
+  });
+
+  it('alterar só o preço a prazo mantém o à vista; versão registra só precoPrazo', async () => {
+    const r = await atualizarComo('uA', { dados: { precoPrazo: 320 } });
+    expect(r.res.status).toBe(200);
+    expect(ler(`cotacoesFonte/${id}`)).toMatchObject({ precoVista: 300, precoPrazo: 320, prazoDias: 30, versao: 2 });
+    const v2 = ler(`cotacoesFonte/${id}/versoes/2`)!;
+    expect(v2.alteracoes).toEqual([{ campo: 'precoPrazo', antes: 310, depois: 320 }]);
+    expect(v2.operacao).toBe('ALTERACAO');
+    const escritaCotacao = commits[0].find((w: any) => w.update.name.endsWith(`/cotacoesFonte/${id}`));
+    expect(escritaCotacao.updateMask.fieldPaths).not.toContain('precoVista');
+    expect(escritaCotacao.currentDocument.updateTime).toBeTruthy();
+    const ev = eventos().find(e => e.evento === 'PRICE_UPDATED')!;
+    expect(ev).toMatchObject({ antes: { precoPrazo: 310 }, depois: { precoPrazo: 320 } });
+  });
+
+  it('alterar só o preço à vista mantém o a prazo', async () => {
+    await atualizarComo('uA', { dados: { precoVista: 305 } });
+    expect(ler(`cotacoesFonte/${id}`)).toMatchObject({ precoVista: 305, precoPrazo: 310, prazoDias: 30 });
+    expect(ler(`cotacoesFonte/${id}/versoes/2`)!.alteracoes).toEqual([{ campo: 'precoVista', antes: 300, depois: 305 }]);
+  });
+
+  it('remover o preço a prazo é uma alteração; o histórico guarda o valor antigo', async () => {
+    const r = await atualizarComo('uA', { dados: { precoPrazo: null } });
+    expect(r.res.status).toBe(200);
+    expect(ler(`cotacoesFonte/${id}`)).toMatchObject({ precoVista: 300, precoPrazo: null, prazoDias: null });
+    const v2 = ler(`cotacoesFonte/${id}/versoes/2`)!;
+    expect(v2.alteracoes).toEqual([{ campo: 'precoPrazo', antes: 310, depois: null }, { campo: 'prazoDias', antes: 30, depois: null }]);
+    expect(ler(`cotacoesFonte/${id}/versoes/1`)).toMatchObject({ precoPrazo: 310, prazoDias: 30 });
+  });
+
+  it('sem mudança → semAlteracao, nada gravado', async () => {
+    const r = await atualizarComo('uA', { dados: { precoVista: 300 } });
+    expect(r.corpo.semAlteracao).toBe(true);
+    expect(commits).toHaveLength(0);
+  });
+
+  it('admin: exige motivo e registra ADMIN_OVERRIDE', async () => {
+    const sem = await atualizarComo(null, { dados: { precoVista: 299 } });
+    expect(sem.res.status).toBe(400);
+    const com = await atualizarComo(null, { dados: { precoVista: 299 }, motivo: 'Correção pedida pela empresa' });
+    expect(com.res.status).toBe(200);
+    expect(tipos()).toEqual(expect.arrayContaining(['PRICE_UPDATED', 'ADMIN_OVERRIDE']));
+    expect(ler(`cotacoesFonte/${id}/versoes/2`)).toMatchObject({ adminOverride: true, motivo: 'Correção pedida pela empresa', porUid: 'adm' });
+  });
+
+  it('alteração concorrente → 409', async () => {
+    antesDoCommit = () => { const d = docs.get(`${BASE}/cotacoesFonte/${id}`)!; d.updateTime = 'mudou-por-outro'; };
+    const r = await atualizarComo('uA', { dados: { precoVista: 301 } });
+    expect(r.res.status).toBe(409);
+    expect(r.corpo.error).toMatch(/alterada por outra pessoa/);
+    expect(ler(`cotacoesFonte/${id}/versoes/2`)).toBeNull();
+  });
+
+  it('empresa suspensa ou produto desautorizado depois: autor ainda EXCLUI, mas não altera', async () => {
+    const emp = ler('fontesCotacao/A')!;
+    semear('fontesCotacao/A', { ...emp, status: 'SUSPENDED', produtosAutorizados: [] });
+    expect((await atualizarComo('uA', { dados: { precoVista: 301 } })).res.status).toBe(403);
+    comoUsuario('uA');
+    expect((await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Tirando do ar' })).status).toBe(200);
+    comoUsuario('uB');
+    expect((await chamar(cotacoesPost, { acao: 'restaurar', cotacaoId: id, motivo: 'tentativa' })).status).toBe(403);
+  });
+
+  it('empresa muda entre a leitura e a gravação → 409 "permissões mudaram"', async () => {
+    antesDoCommit = () => tocar('fontesCotacao/A');
+    const r = await atualizarComo('uA', { dados: { precoVista: 301 } });
+    expect(r.res.status).toBe(409);
+    expect(r.corpo.error).toBe('Suas permissões mudaram; tente de novo.');
+  });
+
+  it('exclusão lógica com motivo; excluída não altera; restaurar volta', async () => {
+    comoUsuario('uA');
+    expect((await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id })).status).toBe(400);
+    expect((await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Preço errado' })).status).toBe(200);
+    expect(ler(`cotacoesFonte/${id}`)).toMatchObject({ excluidoPorUid: 'uA', motivoExclusao: 'Preço errado', versao: 2, precoVista: 300 });
+    expect(ler(`cotacoesFonte/${id}/versoes/2`)!.operacao).toBe('EXCLUSAO');
+    expect((await atualizarComo('uA', { dados: { precoVista: 1 } })).res.status).toBe(409);
+    comoUsuario('uA');
+    expect((await chamar(cotacoesPost, { acao: 'restaurar', cotacaoId: id, motivo: 'Estava certo' })).status).toBe(200);
+    const c = ler(`cotacoesFonte/${id}`)!;
+    expect(c.excluidoEm).toBeUndefined();
+    expect(c.versao).toBe(3);
+    expect(tipos()).toEqual(expect.arrayContaining(['PRICE_DELETED', 'PRICE_RESTORED']));
+  });
+});
+
+describe('fonte-cotacoes: minhaEmpresa', () => {
+  it('devolve só nome, status e listas autorizadas da própria empresa', async () => {
+    comoUsuario('uA');
+    const r = await (await chamar(cotacoesPost, { acao: 'minhaEmpresa' })).json() as any;
+    expect(r.empresa).toEqual({ id: 'A', nomeFantasia: 'Frigorífico A', status: 'VERIFIED', produtosAutorizados: ['p1'], pracasAutorizadas: ['l1'] });
+    expect(r.usuario).toMatchObject({ uid: 'uA', empresaId: 'A' });
+    comoUsuario('ninguem');
+    expect((await chamar(cotacoesPost, { acao: 'minhaEmpresa' })).status).toBe(404);
+  });
+});
+
+// ====================================================================
+describe('fonte-convite', () => {
+  async function gerar(email = 'nova@frig.com') {
+    comoAdmin();
+    const res = await chamar(adminPost, { acao: 'gerarConvite', empresaId: 'A', email, nome: 'Nova Pessoa', papel: 'SOURCE_USER' });
+    const corpo = await res.json() as any;
+    sessao.atual = null;
+    return { res, corpo, token: new URL(corpo.link).searchParams.get('convite')! };
+  }
+  const ativar = (token: string, extra: Record<string, any> = {}, headers?: Record<string, string>) =>
+    chamar(convitePost, { acao: 'ativar', token, senha: 'segura123', aceitoTermo: true, termoVersao: TERMO_FONTE_VERSAO, ...extra }, { headers });
+
+  it('o token nunca é gravado em texto puro; só o hash', async () => {
+    const { res, corpo, token } = await gerar();
+    expect(res.status).toBe(200);
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const tudo = JSON.stringify([...docs.values()]);
+    expect(tudo).not.toContain(token);
+    expect(ler(`convitesFonte/${corpo.conviteId}`)).toMatchObject({ tokenHash: await sha256Hex(token), status: 'ENVIADO', email: 'nova@frig.com' });
+    expect(tipos()).toContain('INVITE_CREATED');
+  });
+
+  it('novo convite para o mesmo e-mail cancela o anterior', async () => {
+    const a = await gerar();
+    await gerar();
+    expect(ler(`convitesFonte/${a.corpo.conviteId}`)!.status).toBe('CANCELADO');
+  });
+
+  it('verificar devolve só o necessário', async () => {
+    const { token } = await gerar();
+    const r = await (await chamar(convitePost, { acao: 'verificar', token })).json() as any;
+    expect(r).toEqual({
+      valido: true, empresaNome: 'Frigorífico A', emailMascarado: 'no***@frig.com', nome: 'Nova Pessoa', contaExistente: false,
+      termoVersao: TERMO_FONTE_VERSAO, termoTexto: TERMO_FONTE_TEXTO,
+    });
+    const falso = await (await chamar(convitePost, { acao: 'verificar', token: 'x'.repeat(43) })).json() as any;
+    expect(falso).toEqual({ valido: false, motivo: expect.any(String) });
+  });
+
+  it('ativa: cria a conta (senha só vai ao Authentication), vínculo, termo e auditoria; uso único', async () => {
+    const { token, corpo: conv } = await gerar();
+    const res = await ativar(token);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, email: 'nova@frig.com', contaCriada: true });
+    const criada = chamadasAuth.find(c => c.tipo === 'criar')!.corpo;
+    // Ninguém provou ser dono do e-mail (link vai por WhatsApp).
+    expect(criada).toMatchObject({ email: 'nova@frig.com', emailVerified: false, displayName: 'Nova Pessoa' });
+    expect(JSON.stringify([...docs.values()])).not.toContain('segura123');
+    const uid = contas.get('nova@frig.com')!.localId;
+    expect(ler(`usuariosFonte/${uid}`)).toMatchObject({
+      empresaId: 'A', papel: 'SOURCE_USER', ativo: true, termoVersao: TERMO_FONTE_VERSAO, termoHash: await sha256Hex(TERMO_FONTE_TEXTO),
+    });
+    expect(ler(`convitesFonte/${conv.conviteId}`)).toMatchObject({ status: 'UTILIZADO', usadoPorUid: uid });
+    expect(ler('fontesCotacaoPublico/A')).toMatchObject({ verificada: true, nomeFantasia: 'Frigorífico A', status: 'VERIFIED' });
+    expect(tipos()).toEqual(expect.arrayContaining(['INVITE_ACCEPTED', 'PASSWORD_CREATED', 'TERM_ACCEPTED', 'USER_CREATED']));
+    expect(eventos().find(e => e.evento === 'TERM_ACCEPTED')).toMatchObject({ ip: '203.0.113.9', userAgent: 'teste/1.0' });
+
+    const segunda = await ativar(token);
+    expect(segunda.status).toBe(409);
+    expect(((await segunda.json()) as any).error).toMatch(/já foi utilizado/);
+  });
+
+  it('duas ativações simultâneas: a pré-condição do commit deixa só uma passar', async () => {
+    const { token, corpo: conv } = await gerar();
+    antesDoCommit = () => { docs.get(`${BASE}/convitesFonte/${conv.conviteId}`)!.updateTime = 'usado-por-outro'; };
+    const res = await ativar(token);
+    expect(res.status).toBe(409);
+    expect([...docs.keys()].some(k => k.includes('/usuariosFonte/novo_'))).toBe(false);
+  });
+
+  it('ativação e suspensão da empresa ao mesmo tempo → 409, sem selo velho', async () => {
+    const { token } = await gerar();
+    antesDoCommit = () => tocar('fontesCotacao/A');
+    expect((await ativar(token)).status).toBe(409);
+    expect(ler('fontesCotacaoPublico/A')).toBeNull();
+  });
+
+  it('token com formato inválido ou ação desconhecida: recusa sem gerar token do Google', async () => {
+    vi.mocked(getGoogleAccessToken).mockClear();
+    const v = await (await chamar(convitePost, { acao: 'verificar', token: 'lixo' })).json() as any;
+    expect(v.valido).toBe(false);
+    expect((await chamar(convitePost, { acao: 'ativar', token: 'lixo', aceitoTermo: true, termoVersao: TERMO_FONTE_VERSAO })).status).toBe(404);
+    expect((await chamar(convitePost, { acao: 'outra', token: 'x'.repeat(43) })).status).toBe(400);
+    expect(getGoogleAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('convite expirado é recusado', async () => {
+    const { token, corpo: conv } = await gerar();
+    const d = docs.get(`${BASE}/convitesFonte/${conv.conviteId}`)!;
+    d.fields.expiraEm = { stringValue: DIAS(-1) };
+    expect((await ativar(token)).status).toBe(409);
+    expect(chamadasAuth.some(c => c.tipo === 'criar')).toBe(false);
+  });
+
+  it('termo de outra versão, termo não aceito ou senha fraca → 400', async () => {
+    const { token } = await gerar();
+    expect((await ativar(token, { termoVersao: '1999-01-01' })).status).toBe(400);
+    expect((await ativar(token, { aceitoTermo: false })).status).toBe(400);
+    expect((await ativar(token, { senha: 'abcdefgh' })).status).toBe(400);
+    expect(chamadasAuth.some(c => c.tipo === 'criar')).toBe(false);
+  });
+
+  it('e-mail com conta existente: exige login da própria conta e não mexe na senha', async () => {
+    contas.set('nova@frig.com', { localId: 'antigo' });
+    const { token } = await gerar();
+    const semLogin = await ativar(token);
+    expect(semLogin.status).toBe(409);
+    expect(((await semLogin.json()) as any).precisaLogin).toBe(true);
+    const outraConta = await ativar(token, {}, { Authorization: 'Bearer idtoken:outro:outro@x.com' });
+    expect(outraConta.status).toBe(409);
+    const ok = await ativar(token, {}, { Authorization: 'Bearer idtoken:antigo:nova@frig.com' });
+    expect(ok.status).toBe(200);
+    expect(chamadasAuth.some(c => c.tipo === 'criar')).toBe(false);
+    expect(tipos()).not.toContain('PASSWORD_CREATED');
+    expect(ler('usuariosFonte/antigo')).toMatchObject({ empresaId: 'A', ativo: true });
+  });
+
+  it('corpo maior que 10 KB → 413', async () => {
+    const res = await chamar(convitePost, null, { bruto: JSON.stringify({ acao: 'verificar', token: 'x'.repeat(11_000) }) });
+    expect(res.status).toBe(413);
+  });
+});
+
+// ====================================================================
+describe('admin-fontes', () => {
+  const empresaNova = {
+    razaoSocial: 'Nova Carnes Ltda', nomeFantasia: 'Nova Carnes', cnpj: '11.444.777/0001-61', estado: 'ba', cidade: 'Jequié', tipo: 'FRIGORIFICO',
+    produtosAutorizados: ['p1'], pracasAutorizadas: ['l1'], responsavel: { nome: 'Carlos', email: 'Carlos@Nova.com' },
+  };
+
+  it('só admin entra', async () => {
+    comoUsuario('uA');
+    expect((await chamar(adminPost, { acao: 'listar' })).status).toBe(403);
+  });
+
+  it('cria empresa PENDING com autoria do servidor, projeção pública e auditoria', async () => {
+    comoAdmin();
+    docs.delete(`${BASE}/fontesCotacao/B`); // libera o CNPJ usado no teste
+    const res = await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...empresaNova, status: 'VERIFIED', criadoPorUid: 'x' } });
+    expect(res.status).toBe(200);
+    const { empresa } = await res.json() as any;
+    expect(ler(`fontesCotacao/${empresa.id}`)).toMatchObject({
+      status: 'PENDING', criadoPorUid: 'adm', cnpj: '11444777000161', cnpjValido: true, estado: 'BA', responsavel: { email: 'carlos@nova.com' },
+    });
+    expect(ler(`fontesCotacaoPublico/${empresa.id}`)).toEqual({
+      id: empresa.id, nomeFantasia: 'Nova Carnes', tipo: 'FRIGORIFICO', estado: 'BA', cidade: 'Jequié', verificada: false, status: 'PENDING',
+    });
+    expect(tipos()).toEqual(expect.arrayContaining(['COMPANY_CREATED', 'PERMISSION_CHANGED']));
+  });
+
+  it('recusa produto/praça fora do catálogo e CNPJ repetido', async () => {
+    comoAdmin();
+    expect((await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...empresaNova, produtosAutorizados: ['naoexiste'] } })).status).toBe(400);
+    expect((await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...empresaNova, pracasAutorizadas: ['naoexiste'] } })).status).toBe(400);
+    expect((await chamar(adminPost, { acao: 'salvarEmpresa', empresa: empresaNova })).status).toBe(409); // CNPJ da empresa B
+  });
+
+  it('mudança de permissões registra antes/depois', async () => {
+    comoAdmin();
+    const atual = ler('fontesCotacao/A')!;
+    const res = await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...atual, id: 'A', produtosAutorizados: ['p1', 'p2'] } });
+    expect(res.status).toBe(200);
+    const ev = eventos().find(e => e.evento === 'PERMISSION_CHANGED')!;
+    expect(ev.antes).toEqual({ produtosAutorizados: ['p1'], pracasAutorizadas: ['l1'] });
+    expect(ev.depois).toEqual({ produtosAutorizados: ['p1', 'p2'], pracasAutorizadas: ['l1'] });
+  });
+
+  it('suspender: auditoria e projeção pública; a fonte perde a publicação', async () => {
+    comoAdmin();
+    const res = await chamar(adminPost, { acao: 'alterarStatusEmpresa', empresaId: 'A', status: 'SUSPENDED', motivo: 'Denúncia' });
+    expect(res.status).toBe(200);
+    expect(ler('fontesCotacaoPublico/A')).toMatchObject({ status: 'SUSPENDED', verificada: false });
+    expect(tipos()).toContain('COMPANY_SUSPENDED');
+    expect((await criarComo('uA')).res.status).toBe(403);
+  });
+
+  it('mudança de status concorrente com ativação/revogação → 409', async () => {
+    comoAdmin();
+    antesDoCommit = () => tocar('fontesCotacao/A');
+    expect((await chamar(adminPost, { acao: 'alterarStatusEmpresa', empresaId: 'A', status: 'SUSPENDED', motivo: 'Denúncia' })).status).toBe(409);
+    antesDoCommit = () => tocar('fontesCotacao/A');
+    expect((await chamar(adminPost, { acao: 'revogarUsuario', uid: 'uA', motivo: 'Saiu' })).status).toBe(409);
+    expect(ler('usuariosFonte/uA')!.ativo).toBe(true);
+  });
+
+  it('revogar usuário recalcula o selo', async () => {
+    comoAdmin();
+    for (const u of ['uA2', 'uGer', 'uSemTermo']) docs.delete(`${BASE}/usuariosFonte/${u}`);
+    const res = await chamar(adminPost, { acao: 'revogarUsuario', uid: 'uA', motivo: 'Saiu da empresa' });
+    expect(res.status).toBe(200);
+    expect(ler('usuariosFonte/uA')).toMatchObject({ ativo: false, revogadoPorUid: 'adm' });
+    expect(ler('fontesCotacaoPublico/A')).toMatchObject({ verificada: false });
+    expect(tipos()).toContain('USER_DISABLED');
+  });
+
+  it('listar: convite vencido aparece como EXPIRADO e sem tokenHash', async () => {
+    semear('convitesFonte/c1', { empresaId: 'A', email: 'a@a.com', nome: 'A', papel: 'SOURCE_USER', tokenHash: 'h', status: 'ENVIADO', expiraEm: DIAS(-1), criadoPorUid: 'adm', criadoEm: AGORA });
+    comoAdmin();
+    const r = await (await chamar(adminPost, { acao: 'listar' })).json() as any;
+    expect(r.convites[0]).toMatchObject({ id: 'c1', status: 'EXPIRADO' });
+    expect(r.convites[0].tokenHash).toBeUndefined();
+    expect(r.empresas.map((e: any) => e.id)).toEqual(expect.arrayContaining(['A', 'B', 'S']));
+    expect(r.usuarios.length).toBeGreaterThan(0);
+    expect(Array.isArray(r.auditoria)).toBe(true);
+    expect(Array.isArray(r.auditoriaNegados)).toBe(true);
+  });
+
+  it('listar: recusas vêm à parte e não empurram eventos reais', async () => {
+    semear('auditoriaFonte/e1', { evento: 'PRICE_CREATED', porUid: 'uA', requestId: 'r', em: AGORA });
+    for (let i = 0; i < 60; i++) semear(`auditoriaFonteNegados/n${i}`, { evento: 'ACCESS_DENIED', porUid: `u${i}`, requestId: 'r', em: AGORA });
+    comoAdmin();
+    const r = await (await chamar(adminPost, { acao: 'listar' })).json() as any;
+    expect(r.auditoria.map((e: any) => e.id)).toEqual(['e1']);
+    expect(r.auditoriaNegados).toHaveLength(50);
+  });
+});

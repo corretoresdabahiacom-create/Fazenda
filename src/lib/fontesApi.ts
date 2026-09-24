@@ -1,0 +1,138 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Cliente dos endpoints de "Fontes Verificadas de Cotação".
+// Os formatos de pedido e resposta ficam TODOS aqui, num lugar só; os
+// tipos de dados vêm do contrato (shared/fontesCotacao.ts).
+//
+// Nunca registrar senha nem token em log: estas funções não fazem
+// console.* com o corpo do pedido.
+
+import { authFetch } from './authFetch';
+import type {
+  EmpresaFonte, ConviteFonte, UsuarioFonte, RegistroAuditoria, StatusEmpresa, PapelFonte,
+  DadosCotacaoEntrada, CotacaoFonte,
+} from '../../shared/fontesCotacao';
+
+/** Erro de endpoint com o status HTTP e o corpo (para campos como precisaLogin). */
+export class ErroFontesApi extends Error {
+  status: number;
+  corpo: Record<string, unknown>;
+  constructor(mensagem: string, status: number, corpo: Record<string, unknown>) {
+    super(mensagem);
+    this.name = 'ErroFontesApi';
+    this.status = status;
+    this.corpo = corpo;
+  }
+}
+
+async function postar<T>(url: string, corpo: unknown, comLogin: boolean): Promise<T> {
+  const init: RequestInit = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(corpo),
+  };
+  let resp: Response;
+  try {
+    resp = comLogin ? await authFetch(url, init) : await fetch(url, init);
+  } catch {
+    throw new ErroFontesApi('Sem conexão com o servidor. Verifique a internet e tente de novo.', 0, {});
+  }
+  let json: Record<string, unknown> = {};
+  try { json = await resp.json(); } catch { /* resposta sem JSON */ }
+  if (!resp.ok) {
+    const msg = typeof json.error === 'string' && json.error ? json.error : `O servidor recusou o pedido (erro ${resp.status}).`;
+    throw new ErroFontesApi(msg, resp.status, json);
+  }
+  return json as T;
+}
+
+// ---------- Admin ----------
+
+export interface ListaAdminFontes {
+  empresas: EmpresaFonte[];
+  convites: ConviteFonte[];
+  usuarios: UsuarioFonte[];
+  auditoria: RegistroAuditoria[];
+  /** Eventos ACCESS_DENIED (tentativas negadas), separados. Pode não vir. */
+  auditoriaNegados?: RegistroAuditoria[];
+}
+
+const ADMIN = '/api/admin-fontes';
+
+export const adminFontes = {
+  listar: () => postar<ListaAdminFontes>(ADMIN, { acao: 'listar' }, true),
+  salvarEmpresa: (empresa: Partial<EmpresaFonte>) =>
+    postar<{ empresa: EmpresaFonte }>(ADMIN, { acao: 'salvarEmpresa', empresa }, true),
+  alterarStatusEmpresa: (empresaId: string, status: StatusEmpresa, motivo: string) =>
+    postar<{ ok: true }>(ADMIN, { acao: 'alterarStatusEmpresa', empresaId, status, motivo }, true),
+  gerarConvite: (empresaId: string, email: string, nome: string, papel: PapelFonte) =>
+    postar<{ conviteId: string; link: string }>(ADMIN, { acao: 'gerarConvite', empresaId, email, nome, papel }, true),
+  cancelarConvite: (conviteId: string) =>
+    postar<{ ok: true }>(ADMIN, { acao: 'cancelarConvite', conviteId }, true),
+  revogarUsuario: (uid: string, motivo: string) =>
+    postar<{ ok: true }>(ADMIN, { acao: 'revogarUsuario', uid, motivo }, true),
+};
+
+// ---------- Convite (sem login) ----------
+
+export interface VerificacaoConvite {
+  valido: boolean;
+  motivo?: string;
+  empresaNome: string;
+  emailMascarado: string;
+  nome: string;
+  termoVersao: string;
+  termoTexto: string;
+  /** O e-mail do convite já tem conta: a pessoa entra com a senha dela em vez de criar outra. */
+  contaExistente?: boolean;
+}
+
+const CONVITE = '/api/fonte-convite';
+
+export const conviteFonte = {
+  verificar: (token: string) => postar<VerificacaoConvite>(CONVITE, { acao: 'verificar', token }, false),
+  /**
+   * Ativa o convite. comLogin=true quando o e-mail já tinha conta: a
+   * pessoa entrou antes e o servidor usa o ID token (a senha é ignorada).
+   * Resposta 409 com precisaLogin=true vira ErroFontesApi (corpo.precisaLogin).
+   */
+  ativar: (token: string, senha: string, termoVersao: string, comLogin = false) =>
+    postar<{ ok: true; email: string }>(CONVITE, { acao: 'ativar', token, senha, aceitoTermo: true, termoVersao }, comLogin),
+};
+
+// ---------- Cotações da fonte (com login) ----------
+
+/** O que a fonte pode ver da própria empresa (sem dados privados). */
+export interface MinhaEmpresaFonte {
+  id: string;
+  nomeFantasia: string;
+  status: StatusEmpresa;
+  produtosAutorizados: string[];
+  pracasAutorizadas: string[];
+}
+
+/** Uma das três: {cotacao} | {precisaConfirmar:true, aviso} | {semAlteracao:true}. */
+export interface RespostaGravarCotacao {
+  cotacao?: CotacaoFonte;
+  precisaConfirmar?: boolean;
+  aviso?: string;
+  semAlteracao?: boolean;
+}
+
+const COTACOES = '/api/fonte-cotacoes';
+
+export const fonteCotacoes = {
+  /** EXTRA pedido ao servidor: dados da empresa do usuário logado. */
+  minhaEmpresa: () => postar<{ empresa: MinhaEmpresaFonte; usuario: UsuarioFonte }>(COTACOES, { acao: 'minhaEmpresa' }, true),
+  criar: (dados: DadosCotacaoEntrada, confirmarAnomalia = false) =>
+    postar<RespostaGravarCotacao>(COTACOES, { acao: 'criar', dados, confirmarAnomalia }, true),
+  atualizar: (cotacaoId: string, dados: DadosCotacaoEntrada, motivo?: string, confirmarAnomalia = false) =>
+    postar<RespostaGravarCotacao>(COTACOES, { acao: 'atualizar', cotacaoId, dados, motivo, confirmarAnomalia }, true),
+  excluir: (cotacaoId: string, motivo: string) =>
+    postar<{ ok: true }>(COTACOES, { acao: 'excluir', cotacaoId, motivo }, true),
+  restaurar: (cotacaoId: string, motivo: string) =>
+    postar<{ ok: true }>(COTACOES, { acao: 'restaurar', cotacaoId, motivo }, true),
+};

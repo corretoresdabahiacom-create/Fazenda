@@ -824,6 +824,60 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // FONTES VERIFICADAS DE COTAÇÃO — tudo é gravado SÓ pelo servidor
+    // (functions/api/admin-fontes, fonte-convite, fonte-cotacoes, com a
+    // conta de serviço, que ignora estas regras). Pelo app: só leitura.
+    // Nem o admin grava direto: assim nenhuma mudança escapa da auditoria.
+    // -------------------------------------------------------------------------
+
+    // Dados completos da empresa (CNPJ, responsável): só o admin lê.
+    match /fontesCotacao/{id} {
+      allow get, list: if isBootstrapAdminEmail();
+      allow write: if false;
+    }
+
+    // Projeção pública da empresa (nome fantasia, tipo, cidade, selo).
+    match /fontesCotacaoPublico/{id} {
+      allow get, list: if isSignedIn();
+      allow write: if false;
+    }
+
+    // Vínculo usuário→empresa: o próprio usuário e o admin leem.
+    match /usuariosFonte/{uid} {
+      allow get: if (isSignedIn() && request.auth.uid == uid) || isBootstrapAdminEmail();
+      allow list: if isBootstrapAdminEmail();
+      allow write: if false;
+    }
+
+    // Convites (só o hash do token) e trilha de auditoria: só o admin lê.
+    match /convitesFonte/{id} {
+      allow get, list: if isBootstrapAdminEmail();
+      allow write: if false;
+    }
+
+    match /auditoriaFonte/{id} {
+      allow get, list: if isBootstrapAdminEmail();
+      allow write: if false;
+    }
+
+    // Só as recusas (ACCESS_DENIED), à parte para não esconder os eventos reais.
+    match /auditoriaFonteNegados/{id} {
+      allow get, list: if isBootstrapAdminEmail();
+      allow write: if false;
+    }
+
+    // Cotações publicadas e o histórico de versões: qualquer logado lê.
+    match /cotacoesFonte/{id} {
+      allow get, list: if isSignedIn();
+      allow write: if false;
+
+      match /versoes/{v} {
+        allow get, list: if isSignedIn();
+        allow write: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
     // HISTÓRICO DE PREÇO PESSOAL — cada usuário guarda o histórico de UM
     // produto, numa praça só, 100% privado (só ele lê/escreve o próprio).
     // Diferente das coleções acima: aqui é o usuário comum criando os

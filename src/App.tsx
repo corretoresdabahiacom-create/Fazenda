@@ -29,7 +29,7 @@ import {
   Moon,
   Leaf,
   LogIn
-, Building2 , Stethoscope , Wheat , Wallet, Tractor, UserCog , FileText , Sparkles, CloudSun, HelpCircle, ShieldAlert, CreditCard, DollarSign } from 'lucide-react';
+, Building2 , Stethoscope , Wheat , Wallet, Tractor, UserCog , FileText , Sparkles, CloudSun, HelpCircle, ShieldAlert, CreditCard, DollarSign, BadgeCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   EmployeePayment, 
@@ -80,6 +80,9 @@ import AvisoLegalCotacoes from './components/AvisoLegalCotacoes';
 import { enablePushNotifications } from './lib/pushNotifications';
 import MinhaAssinatura from './components/MinhaAssinatura';
 import SalesPage from './components/SalesPage';
+import AtivarConviteFonte from './components/AtivarConviteFonte';
+import PainelFonteCotacao from './components/PainelFonteCotacao';
+import { useUsuarioFonte } from './lib/useUsuarioFonte';
 import { db } from './lib/firebase';
 import { doc, onSnapshot, setDoc, collection, query as fsQuery, where } from 'firebase/firestore';
 
@@ -220,6 +223,25 @@ export default function App() {
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isPlansOpen, setIsPlansOpen] = useState(false);
   const [mySubscription, setMySubscription] = useState<Subscription | null>(null);
+
+  // Link de convite de fonte de cotação (?convite=TOKEN): a tela de
+  // ativação aparece ANTES do login (quem foi convidado ainda não tem
+  // conta). Ao terminar, o parâmetro sai da URL.
+  const [conviteToken, setConviteToken] = useState<string | null>(() => {
+    try { return new URLSearchParams(window.location.search).get('convite'); } catch { return null; }
+  });
+  const sairDoConvite = () => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('convite');
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    } catch { /* sem history: segue */ }
+    setConviteToken(null);
+  };
+
+  // Vínculo com empresa-fonte de cotação: mostra "Minhas cotações (fonte)"
+  // no menu só para quem tem vínculo ativo.
+  const usuarioFonte = useUsuarioFonte(user?.uid);
 
   useEffect(() => {
     if (!user?.uid) {
@@ -510,6 +532,10 @@ export default function App() {
       console.error("Logout failed", error);
     }
   };
+
+  if (conviteToken) {
+    return <AtivarConviteFonte token={conviteToken} onConcluir={sairDoConvite} onIrParaLogin={sairDoConvite} />;
+  }
 
   if (loading) {
     return (
@@ -849,6 +875,10 @@ export default function App() {
     { id: 'minha-assinatura', label: 'Minha Assinatura', icon: CreditCard },
   ];
 
+  if (usuarioFonte && usuarioFonte.ativo) {
+    todosNavItems.splice(2, 0, { id: 'fonte-cotacoes', label: 'Minhas cotações (fonte)', icon: BadgeCheck });
+  }
+
   const isBootstrapAdmin = isAdminEmail(user?.email, user?.emailVerified);
   if (isBootstrapAdmin) {
     todosNavItems.push({ id: 'admin-panel', label: 'Painel Admin', icon: ShieldAlert });
@@ -942,6 +972,9 @@ export default function App() {
         return <AdminPanel adminEmail={user?.email || ''} />;
       case 'minha-assinatura':
         return <MinhaAssinatura uid={user?.uid || ''} />;
+      case 'fonte-cotacoes':
+        if (!usuarioFonte || !usuarioFonte.ativo) return <div className="p-6 text-sm text-theme-secondary">Seu acesso de fonte de cotação não está ativo.</div>;
+        return <PainelFonteCotacao uid={user?.uid || ''} usuario={usuarioFonte} />;
       case 'dashboard': 
         return (
           <Dashboard 

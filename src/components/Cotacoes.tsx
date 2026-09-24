@@ -20,6 +20,7 @@ import { dataDaTabela, dataParaIso, formatarDataBR, isLinhaRodape, resumirAtuali
 import { formatarPreco, precoComUnidade, precoTextoComMoeda, unidadeSemMoeda } from '../lib/formatoPreco';
 import AdCarousel from './AdCarousel';
 import { authFetch } from '../lib/authFetch';
+import CotacoesFontesVerificadas from './CotacoesFontesVerificadas';
 
 interface ProductDef { id: string; label: string; backendKey: string; filter?: RegExp }
 
@@ -994,6 +995,11 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
           </div>
         </div>
       )}
+
+      {/* Cotações publicadas pelas próprias empresas (Fontes Verificadas).
+          Fica fora do bloco de busca: não depende da consulta às fontes
+          públicas e não aparece enquanto nenhuma empresa publicou. */}
+      <CotacoesFontesVerificadas />
 
       {loading && <p className="text-sm text-theme-secondary text-center py-8">Buscando cotações...</p>}
 

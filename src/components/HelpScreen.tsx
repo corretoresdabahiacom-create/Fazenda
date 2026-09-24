@@ -8,7 +8,7 @@ import {
   X, ChevronDown, HelpCircle, LayoutDashboard, Building2, Beef, Wheat, Wallet,
   Tractor, UserCog, FileText, Sparkles, Users, Receipt, Package, PawPrint,
   Scale, MapIcon, Calendar, BarChart3, Leaf, Settings, CloudSun, Bell, Moon,
-  CreditCard, Image as ImageIcon, Smartphone, ShieldAlert, DollarSign, AlertCircle, Megaphone, MapPin,
+  CreditCard, Image as ImageIcon, Smartphone, ShieldAlert, DollarSign, AlertCircle, Megaphone, MapPin, BadgeCheck,
 } from 'lucide-react';
 import { APP_VERSAO, EMAIL_SUPORTE, EM_BETA } from '../lib/versao';
 
@@ -41,6 +41,19 @@ const SECTIONS: Section[] = [
       'Os resultados aparecem em 3 blocos, sempre nessa ordem: 🇧🇷 Preço Atual no Brasil, depois 📈 Futuro B3, e por fim 🌍 Mercado Internacional (com o preço equivalente nos Estados Unidos via CBOT/ICE/CME — Europa e China ainda não têm fonte gratuita confiável disponível).',
       'Quando você digita uma cidade específica (com o estado selecionado), aparece também um bloco "📍 Cotações em [cidade] (Agrolink)" — uma fonte com cobertura por município exato, que complementa os dados principais.',
       'Os dados vêm de fontes públicas do mercado (CEPEA/ESALQ, B3, Scot Consultoria, Datagro, IMEA, Agrolink), consolidadas principalmente pelo Notícias Agrícolas — os links para as fontes completas ficam no fim da tela.',
+    ],
+  },
+  {
+    icon: BadgeCheck,
+    title: 'Fontes Verificadas de Cotação',
+    content: [
+      'Na tela de Cotações, o bloco "Cotações de fontes cadastradas" mostra preços publicados pelas próprias empresas (frigoríficos, cooperativas, compradores), cada um com o nome da empresa, a praça e a data e hora da última atualização.',
+      'O selo "✓ Fonte verificada" segue só critérios objetivos: a empresa foi cadastrada pelo administrador, tem CNPJ com dígitos válidos, tem um responsável identificado, pelo menos um usuário ativo da empresa aceitou a versão atual do Termo de Responsabilidade, e a empresa não está suspensa. O selo NÃO garante o preço: é a empresa quem responde pelo que publica.',
+      'Preço à vista e preço a prazo são mostrados separados, e as médias também são calculadas separadas — um nunca entra na conta do outro. O preço a prazo sempre vem com o prazo em dias.',
+      'A média só aparece depois que você escolhe um produto (misturar produtos daria um número sem sentido); com várias praças, a tela avisa de quantas praças é a média. Empresas suspensas ou ainda não verificadas ficam escondidas e fora da média — a caixa "Mostrar também fontes suspensas/não verificadas" nos filtros as mostra, com aviso em cada cartão.',
+      'FOB/CIF (quem paga o frete) e a inspeção (SIF, SIE, SIM, SISBI) são informações à parte, dadas pela empresa: use os filtros para comparar só cotações nas mesmas condições.',
+      'Toda alteração fica guardada: toque em "Ver histórico" numa cotação para ver o gráfico com as duas linhas (à vista e a prazo).',
+      'Se você representa uma empresa e recebeu um convite, abra o link, crie a senha e aceite o termo. Depois aparece no menu a opção "Minhas cotações (fonte)", onde você publica, altera e exclui as cotações (sempre com confirmação).',
     ],
   },
   {

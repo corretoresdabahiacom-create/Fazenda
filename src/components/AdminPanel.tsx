@@ -11,7 +11,7 @@ import {
 import { db } from '../lib/firebase';
 import {
   Users, DollarSign, TrendingDown, Bell, Image as ImageIcon, Receipt,
-  Trash2, Plus, X, ShieldOff, ShieldAlert, Ban, CheckCircle2, Search, Database, Edit3, AlertCircle,
+  Trash2, Plus, X, ShieldOff, ShieldAlert, Ban, CheckCircle2, Search, Database, Edit3, AlertCircle, BadgeCheck,
 } from 'lucide-react';
 import {
   UserDirectoryEntry, Subscription, SubscriptionStatus, PlanTier, PLAN_PRICES,
@@ -25,6 +25,7 @@ import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { compressImageIfNeeded, fileToDataUrl } from '../lib/imageCompression';
 import CotacoesManuais from './CotacoesManuais';
+import AdminFontesVerificadas from './AdminFontesVerificadas';
 import { authFetch } from '../lib/authFetch';
 import { testeVencido } from '../../shared/acessoAssinatura';
 import { correspondeAoFiltro, ufDeTexto } from './AdminNotificationsBanner';
@@ -45,7 +46,7 @@ function nomeDoMes(m: number) {
   return nome.charAt(0).toUpperCase() + nome.slice(1);
 }
 
-type Tab = 'visao_geral' | 'usuarios' | 'notificacoes' | 'anuncios' | 'avisos_erro' | 'despesas' | 'fontes_cotacoes' | 'cotacoes_manuais';
+type Tab = 'visao_geral' | 'usuarios' | 'notificacoes' | 'anuncios' | 'avisos_erro' | 'despesas' | 'fontes_cotacoes' | 'cotacoes_manuais' | 'fontes_verificadas';
 
 // Remove campos com valor undefined antes de gravar no Firestore — ele
 // recusa a gravação inteira se qualquer campo vier como undefined.
@@ -69,6 +70,7 @@ const TABS: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'despesas', label: 'Despesas do App', icon: Receipt },
   { id: 'fontes_cotacoes', label: 'Fontes de Cotações', icon: Database },
   { id: 'cotacoes_manuais', label: 'Cotações Manuais', icon: Edit3 },
+  { id: 'fontes_verificadas', label: 'Fontes Verificadas', icon: BadgeCheck },
 ];
 
 export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
@@ -169,7 +171,7 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
           celular, 4 no tablet e 7 no desktop (uma única fileira). O
           ícone fica acima do rótulo, então cabe texto longo sem cortar
           e sem apertar. */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1 bg-theme-secondary p-1 rounded-xl">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-9 gap-1 bg-theme-secondary p-1 rounded-xl">
         {TABS.map((t) => {
           const ativa = tab === t.id;
           return (
@@ -209,6 +211,7 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
       {tab === 'despesas' && <DespesasTab expenses={appExpenses} erroDeLeitura={erroLeitura.despesas} />}
       {tab === 'fontes_cotacoes' && <FontesCotacoesTab />}
       {tab === 'cotacoes_manuais' && <CotacoesManuais />}
+      {tab === 'fontes_verificadas' && <AdminFontesVerificadas />}
     </div>
   );
 }

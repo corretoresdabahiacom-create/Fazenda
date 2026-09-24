@@ -1,0 +1,262 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Funções puras das "Fontes Verificadas de Cotação" usadas pelas telas:
+// filtros, médias (à vista e a prazo SEMPRE separadas), série do
+// histórico e formatação. Sem Firebase aqui — tudo testável.
+
+import { format } from 'date-fns';
+import { dataLocal } from './datas';
+import {
+  ROTULO_FOB_CIF, ROTULO_INSPECAO, TIPOS_EMPRESA,
+  type CotacaoFonte, type EmpresaFontePublica, type RegimeInspecao, type VersaoCotacao, type FobCif,
+} from '../../shared/fontesCotacao';
+
+export const PRAZOS_RAPIDOS = [7, 15, 30, 45] as const;
+
+export function brl(v: number): string {
+  return v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+/** "dd/MM/yyyy HH:mm" (ou só a data) no fuso do aparelho; '' se inválida. */
+export function dataHoraBR(iso: string | undefined | null, comHora = true): string {
+  if (!iso) return '';
+  const d = dataLocal(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return format(d, comHora ? 'dd/MM/yyyy HH:mm' : 'dd/MM/yyyy');
+}
+
+/**
+ * Lê um preço digitado no jeito brasileiro ("350", "350,5", "1.234,56",
+ * "R$ 350,00"). Vazio → null; texto que não é número → NaN (a validação
+ * do contrato recusa).
+ */
+export function lerPreco(texto: string): number | null {
+  const t = String(texto ?? '').replace(/R\$/gi, '').replace(/\s/g, '');
+  if (!t) return null;
+  let normal = t;
+  if (t.includes(',')) normal = t.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) normal = t.replace(/\./g, '');
+  if (!/^\d+(\.\d+)?$/.test(normal)) return NaN;
+  return Math.round(Number(normal) * 100) / 100;
+}
+
+/** Preço para o campo do formulário ("350,00"). */
+export function precoParaTexto(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '';
+  return v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** Unidade sugerida pela categoria do produto (o usuário pode trocar). */
+export function unidadePadrao(categoria: string | undefined): string {
+  const c = String(categoria ?? '').toLowerCase();
+  if (/pecu|bovin|gado/.test(c)) return 'R$/@';
+  if (/gr[aã]o|gr[aã]os|soja|milho/.test(c)) return 'R$/sc 60kg';
+  return 'R$/@';
+}
+
+/** "/@" a partir de "R$/@" — para escrever "R$ 350,00/@". */
+export function sufixoUnidade(unidade: string): string {
+  const u = String(unidade ?? '').trim().replace(/^R\$\s*/i, '');
+  if (!u) return '';
+  return u.startsWith('/') ? u : `/${u}`;
+}
+
+export function textoVista(c: Pick<CotacaoFonte, 'precoVista' | 'unidade'>): string | null {
+  return c.precoVista === null ? null : `À vista ${brl(c.precoVista)}${sufixoUnidade(c.unidade)}`;
+}
+
+export function textoPrazo(c: Pick<CotacaoFonte, 'precoPrazo' | 'prazoDias' | 'unidade'>): string | null {
+  if (c.precoPrazo === null) return null;
+  return `A prazo ${brl(c.precoPrazo)}${sufixoUnidade(c.unidade)}${c.prazoDias ? ` · ${c.prazoDias} dias` : ''}`;
+}
+
+export function rotuloTipo(tipo: string | undefined): string {
+  return (tipo && (TIPOS_EMPRESA as Record<string, string>)[tipo]) || 'Outra instituição';
+}
+
+// ---------- Filtros ----------
+
+export type CondicaoFiltro = 'todas' | 'vista' | 'prazo' | 'ambos';
+export type PrazoFiltro = '' | '7' | '15' | '30' | '45' | 'outros';
+
+export interface FiltrosCotacaoFonte {
+  produtoId: string;       // '' = todos
+  estado: string;          // UF; '' = todos
+  localizacaoId: string;   // '' = todas
+  empresaId: string;       // '' = todas
+  soVerificadas: boolean;
+  /** false (padrão) = esconde empresas cuja projeção pública não está VERIFIED (suspensas, inativas, pendentes ou sem projeção). */
+  incluirNaoVerificadas: boolean;
+  condicao: CondicaoFiltro;
+  prazo: PrazoFiltro;
+  fob: boolean;            // FOB e CIF desmarcados = qualquer condição
+  cif: boolean;
+  inspecao: '' | RegimeInspecao;
+  dias: 0 | 7 | 30 | 90;   // 0 = qualquer data
+}
+
+export const FILTROS_VAZIOS: FiltrosCotacaoFonte = {
+  produtoId: '', estado: '', localizacaoId: '', empresaId: '', soVerificadas: false, incluirNaoVerificadas: false,
+  condicao: 'todas', prazo: '', fob: false, cif: false, inspecao: '', dias: 0,
+};
+
+function publicaDe(empresaId: string, publicas: Map<string, EmpresaFontePublica> | Record<string, EmpresaFontePublica>) {
+  return publicas instanceof Map ? publicas.get(empresaId) : publicas[empresaId];
+}
+
+/** A empresa está com status VERIFIED na projeção pública? Sem projeção = não. */
+export function empresaAtiva(empresaId: string, publicas: Map<string, EmpresaFontePublica> | Record<string, EmpresaFontePublica>): boolean {
+  return publicaDe(empresaId, publicas)?.status === 'VERIFIED';
+}
+
+/** A empresa está verificada? Só o que a projeção pública diz — nunca presume. */
+export function empresaVerificada(empresaId: string, publicas: Map<string, EmpresaFontePublica> | Record<string, EmpresaFontePublica>): boolean {
+  const e = publicas instanceof Map ? publicas.get(empresaId) : publicas[empresaId];
+  return e?.verificada === true;
+}
+
+export function filtrarCotacoesFonte(
+  cotacoes: CotacaoFonte[],
+  f: FiltrosCotacaoFonte,
+  publicas: Map<string, EmpresaFontePublica> | Record<string, EmpresaFontePublica>,
+  agora: Date = new Date(),
+): CotacaoFonte[] {
+  const limite = f.dias > 0 ? agora.getTime() - f.dias * 24 * 60 * 60 * 1000 : null;
+  return cotacoes.filter(c => {
+    if (c.excluidoEm) return false;
+    if (f.produtoId && c.produtoId !== f.produtoId) return false;
+    if (f.estado && c.estado !== f.estado) return false;
+    if (f.localizacaoId && c.localizacaoId !== f.localizacaoId) return false;
+    if (f.empresaId && c.empresaId !== f.empresaId) return false;
+    if (!f.incluirNaoVerificadas && !empresaAtiva(c.empresaId, publicas)) return false;
+    if (f.soVerificadas && !empresaVerificada(c.empresaId, publicas)) return false;
+    const temVista = c.precoVista !== null, temPrazo = c.precoPrazo !== null;
+    if (f.condicao === 'vista' && !temVista) return false;
+    if (f.condicao === 'prazo' && !temPrazo) return false;
+    if (f.condicao === 'ambos' && !(temVista && temPrazo)) return false;
+    if (f.prazo) {
+      if (!temPrazo || c.prazoDias === null) return false;
+      if (f.prazo === 'outros') {
+        if ((PRAZOS_RAPIDOS as readonly number[]).includes(c.prazoDias)) return false;
+      } else if (c.prazoDias !== Number(f.prazo)) return false;
+    }
+    if (f.fob || f.cif) {
+      const aceitas: FobCif[] = [];
+      if (f.fob) aceitas.push('FOB');
+      if (f.cif) aceitas.push('CIF');
+      if (!aceitas.includes(c.fobCif)) return false;
+    }
+    if (f.inspecao && c.inspecao !== f.inspecao) return false;
+    if (limite !== null) {
+      const t = dataLocal(c.atualizadoEm).getTime();
+      if (!(t >= limite)) return false;
+    }
+    return true;
+  });
+}
+
+// ---------- Médias (à vista e a prazo NUNCA se misturam) ----------
+
+export interface ResumoPreco { media: number; min: number; max: number; n: number }
+
+function resumir(valores: number[]): ResumoPreco | null {
+  const v = valores.filter(x => typeof x === 'number' && Number.isFinite(x) && x > 0);
+  if (!v.length) return null;
+  const soma = v.reduce((a, b) => a + b, 0);
+  return { media: Math.round((soma / v.length) * 100) / 100, min: Math.min(...v), max: Math.max(...v), n: v.length };
+}
+
+export interface MediasSeparadas {
+  vista: ResumoPreco | null;
+  prazo: ResumoPreco | null;
+  /** Prazos (dias) que entraram na média a prazo — mais de um = prazos diferentes misturados. */
+  prazosDias: number[];
+  /** Unidades presentes — mais de uma = médias não comparáveis. */
+  unidades: string[];
+}
+
+export function mediasSeparadas(cotacoes: Pick<CotacaoFonte, 'precoVista' | 'precoPrazo' | 'prazoDias' | 'unidade'>[]): MediasSeparadas {
+  const vista = resumir(cotacoes.map(c => c.precoVista).filter((v): v is number => v !== null));
+  const comPrazo = cotacoes.filter(c => c.precoPrazo !== null);
+  const prazo = resumir(comPrazo.map(c => c.precoPrazo as number));
+  const prazosDias = Array.from(new Set(comPrazo.map(c => c.prazoDias).filter((d): d is number => typeof d === 'number'))).sort((a, b) => a - b);
+  const unidades = Array.from(new Set(cotacoes.map(c => c.unidade).filter(Boolean)));
+  return { vista, prazo, prazosDias, unidades };
+}
+
+/**
+ * Médias para a tela pública: só fazem sentido com UM produto escolhido
+ * (misturar boi e vaca, ou R$/@ com R$/sc, daria um número sem sentido).
+ * À vista e a prazo continuam separadas.
+ */
+export type ResumoMediasPublico =
+  | { disponivel: false; motivo: string }
+  | { disponivel: true; medias: MediasSeparadas; nPracas: number };
+
+export function mediasParaPublico(filtradas: CotacaoFonte[], f: Pick<FiltrosCotacaoFonte, 'produtoId'>): ResumoMediasPublico {
+  if (!f.produtoId) return { disponivel: false, motivo: 'Escolha um produto para ver a média.' };
+  const doProduto = filtradas.filter(c => c.produtoId === f.produtoId);
+  const nPracas = new Set(doProduto.map(c => c.localizacaoId)).size;
+  return { disponivel: true, medias: mediasSeparadas(doProduto), nPracas };
+}
+
+// ---------- Histórico ----------
+
+export interface PontoHistorico { versao: number; em: string; rotulo: string; vista: number | null; prazo: number | null; prazoDias: number | null }
+
+/** Série do gráfico: uma linha por versão com preço (exclusões ficam de fora). */
+export function serieHistorico(versoes: VersaoCotacao[]): PontoHistorico[] {
+  return [...versoes]
+    .filter(v => v.operacao !== 'EXCLUSAO')
+    .sort((a, b) => a.versao - b.versao)
+    .map(v => ({
+      versao: v.versao,
+      em: v.em,
+      rotulo: dataHoraBR(v.em, false) || `v${v.versao}`,
+      vista: v.precoVista ?? null,
+      prazo: v.precoPrazo ?? null,
+      prazoDias: v.prazoDias ?? null,
+    }));
+}
+
+const ROTULO_CAMPO: Record<string, string> = {
+  unidade: 'Unidade', precoVista: 'Preço à vista', precoPrazo: 'Preço a prazo', prazoDias: 'Prazo (dias)',
+  fobCif: 'Condição', inspecao: 'Inspeção', observacao: 'Observação',
+};
+
+export function rotuloCampo(campo: string): string {
+  return ROTULO_CAMPO[campo] || campo;
+}
+
+export function valorCampoTexto(campo: string, v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—';
+  if ((campo === 'precoVista' || campo === 'precoPrazo') && typeof v === 'number') return brl(v);
+  if (campo === 'prazoDias' && typeof v === 'number') return `${v} dias`;
+  if (campo === 'fobCif') return (ROTULO_FOB_CIF as Record<string, string>)[String(v)] || String(v);
+  if (campo === 'inspecao') return (ROTULO_INSPECAO as Record<string, string>)[String(v)] || String(v);
+  return String(v);
+}
+
+export const ROTULO_OPERACAO: Record<VersaoCotacao['operacao'], string> = {
+  CRIACAO: 'Criada', ALTERACAO: 'Alterada', EXCLUSAO: 'Excluída', RESTAURACAO: 'Restaurada',
+};
+
+/** JSON curto para a auditoria (antes → depois). */
+export function jsonCurto(v: unknown, max = 160): string {
+  if (v === undefined) return '';
+  let s: string;
+  try { s = JSON.stringify(v); } catch { s = String(v); }
+  if (s === undefined) return '';
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** Senha do convite: 8+ caracteres, com letras e números. null = ok. */
+export function problemaSenha(senha: string, confirmar: string): string | null {
+  if (senha.length < 8) return 'A senha precisa ter pelo menos 8 caracteres.';
+  if (!/[A-Za-zÀ-ÿ]/.test(senha) || !/\d/.test(senha)) return 'Use letras e números na senha.';
+  if (senha !== confirmar) return 'As duas senhas não são iguais.';
+  return null;
+}
