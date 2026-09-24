@@ -3,10 +3,15 @@
 // dashboard de estado em Cotações, sem nunca inventar um produto que
 // não tenha dado de verdade por trás.
 //
-// Verifica, na ordem: cotações manuais (Admin), Scot por praça (boi
-// gordo/vaca, 20 estados), Datagro via Giro do Boi (boi gordo, 10
-// estados), IEA-SP (só SP), Incaper (só ES), Epagri (só SC), AIBA (só
-// Bahia, grãos).
+// Verifica, na ordem: Scot por praça (boi gordo/vaca), Datagro via Giro
+// do Boi (boi gordo), IEA-SP (só SP), Incaper (só ES), Epagri (só SC),
+// AIBA (só Bahia, grãos). As cotações manuais (Admin) são lidas no
+// frontend.
+//
+// A resposta diz quais fontes foram consultadas e quais FALHARAM. Antes
+// uma fonte fora do ar virava "lista vazia" e ficava 30 min em cache: a
+// tela afirmava "nenhuma fonte publica cotação" quando a verdade era
+// "a fonte não respondeu". Resposta com falha não vai para o cache.
 
 import { firestoreGetDoc, GoogleServiceAccountEnv } from './_googleAuth';
 
@@ -28,15 +33,37 @@ const PRODUTO_ICONE: Record<string, { label: string; icone: string }> = {
   feijao: { label: 'Feijão', icone: '🫘' },
 };
 
-async function fetchJson(origin: string, path: string): Promise<any | null> {
+// "falhou" = não respondeu (rede, erro 4xx/5xx); "semDado" = respondeu,
+// mas sem dado atual (ex.: boletim da Datagro velho demais). São coisas
+// diferentes para o usuário e para o cache.
+async function fetchJson(origin: string, path: string): Promise<{ estado: 'ok' | 'semDado' | 'falhou'; json: any | null }> {
   try {
     const res = await fetch(`${origin}${path}`);
-    if (!res.ok) return null;
-    const json: any = await res.json();
-    return json?.error ? null : json;
+    const json: any = await res.json().catch(() => null);
+    // Só conta como "sem dado atual" quando a própria fonte diz isso
+    // (semDadoAtual: true, ex.: boletim da Datagro velho demais). Qualquer
+    // outro erro — inclusive 404 de tabela não encontrada — é falha.
+    if (json?.semDadoAtual === true) return { estado: 'semDado', json: null };
+    if (!res.ok || !json || json.error) return { estado: 'falhou', json: null };
+    return { estado: 'ok', json };
   } catch {
-    return null;
+    return { estado: 'falhou', json: null };
   }
+}
+
+// Consulta uma fonte e anota o resultado. null = sem dado para usar.
+function registrador() {
+  const consultadas: string[] = [];
+  const comFalha: string[] = [];
+  const semDadoAtual: string[] = [];
+  async function consultar(nome: string, origin: string, path: string): Promise<any | null> {
+    consultadas.push(nome);
+    const r = await fetchJson(origin, path);
+    if (r.estado === 'falhou') comFalha.push(nome);
+    else if (r.estado === 'semDado') semDadoAtual.push(nome);
+    return r.json;
+  }
+  return { consultadas, comFalha, semDadoAtual, consultar };
 }
 
 export const onRequestGet: PagesFunction<Env> = async (context) => {
@@ -51,26 +78,27 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     }
 
     const produtosEncontrados = new Set<string>();
+    const fontes = registrador();
 
     // Cotações manuais (Admin) são verificadas separadamente no
     // frontend (via Firestore direto, mesmo padrão do Painel Admin) —
     // não duplicamos aqui pra não precisar de um endpoint extra só pra
     // listar coleção, que ainda não existe nesse projeto.
-    // 2. Scot por praça — Boi Gordo e Vaca, 20 estados.
-    const scotData = await fetchJson(origin, '/api/scot-pracas');
+    // 2. Scot por praça — Boi Gordo e Vaca.
+    const scotData = await fontes.consultar('Scot Consultoria', origin, '/api/scot-pracas');
     if (scotData?.pracas?.some((p: any) => p.estado === estado)) {
       produtosEncontrados.add('boi_gordo');
       const pracasDoEstado = scotData.pracas.filter((p: any) => p.estado === estado);
       if (pracasDoEstado.some((p: any) => p.vacaGorda)) produtosEncontrados.add('vaca');
     }
 
-    // Datagro via Giro do Boi — Boi Gordo, 10 estados.
-    const datagroData = await fetchJson(origin, '/api/datagro-girodoboi');
+    // Datagro via Giro do Boi — Boi Gordo.
+    const datagroData = await fontes.consultar('Datagro (Giro do Boi)', origin, '/api/datagro-girodoboi');
     if (datagroData?.precos?.[estado]) produtosEncontrados.add('boi_gordo');
 
     // 4. IEA-SP — só São Paulo, vários produtos.
     if (estado === 'São Paulo') {
-      const ieaData = await fetchJson(origin, '/api/iea-sp');
+      const ieaData = await fontes.consultar('IEA-SP', origin, '/api/iea-sp');
       for (const row of (ieaData?.recebidosPelosProdutores || [])) {
         const nome = String(row.produto || '').toLowerCase();
         if (/boi gordo(?!\s*\(china\))/.test(nome)) produtosEncontrados.add('boi_gordo');
@@ -84,7 +112,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
     // 5. Incaper — só Espírito Santo.
     if (estado === 'Espírito Santo') {
-      const incaperData = await fetchJson(origin, '/api/incaper-es');
+      const incaperData = await fontes.consultar('Incaper', origin, '/api/incaper-es');
       for (const row of (incaperData?.precos || [])) {
         const nome = String(row.produto || '').toLowerCase();
         if (/boi gordo/.test(nome)) produtosEncontrados.add('boi_gordo');
@@ -94,14 +122,14 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
     // 6. Epagri — só Santa Catarina.
     if (estado === 'Santa Catarina') {
-      const epagriData = await fetchJson(origin, '/api/epagri-sc');
+      const epagriData = await fontes.consultar('Epagri/Cepa', origin, '/api/epagri-sc');
       if (epagriData?.boiGordo) produtosEncontrados.add('boi_gordo');
       if (epagriData?.vacaGorda) produtosEncontrados.add('vaca');
     }
 
     // 7. AIBA — só Bahia, grãos.
     if (estado === 'Bahia') {
-      const aibaData = await fetchJson(origin, '/api/aiba-ba');
+      const aibaData = await fontes.consultar('AIBA', origin, '/api/aiba-ba');
       for (const row of (aibaData?.rows || [])) {
         const nome = String(row.produto || '').toLowerCase();
         if (/soja/.test(nome)) produtosEncontrados.add('soja');
@@ -119,8 +147,19 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       return { id, label: info.label, icone: info.icone };
     });
 
-    return new Response(JSON.stringify({ estado, produtos, total: produtos.length }), {
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=1800' },
+    const fontesComFalha = fontes.comFalha;
+    return new Response(JSON.stringify({
+      estado, produtos, total: produtos.length,
+      fontesConsultadas: fontes.consultadas,
+      fontesComFalha,
+      fontesSemDadoAtual: fontes.semDadoAtual,
+    }), {
+      headers: {
+        'Content-Type': 'application/json',
+        // Com fonte que não respondeu, a lista pode estar incompleta: não
+        // guarda. Fonte que respondeu "sem dado atual" não impede o cache.
+        'Cache-Control': fontesComFalha.length > 0 ? 'no-store' : 'public, max-age=1800',
+      },
     });
   } catch (error: any) {
     console.error('products-by-state error:', error);

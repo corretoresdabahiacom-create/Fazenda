@@ -57,7 +57,7 @@ export function aceitouNestaSessao(uid: string, versao: string): boolean {
 export function TextoDosTermos() {
   return (
     <>
-      <p className="font-bold text-sm text-theme-primary">TERMOS DE USO — FAZENDA ONLINE</p>
+      <p className="font-bold text-sm text-theme-primary">TERMOS DE USO — AGRO GESTÃO</p>
 
       {/* A cláusula do beta vem ANTES da numeração e em
           destaque: quem aceita os Termos precisa saber que

@@ -81,15 +81,34 @@ function geminiUrl(env: AIEnv): string {
 }
 
 /**
+ * Tipo da imagem para as APIs de visão. Antes era sempre "image/jpeg",
+ * mesmo para PNG/WebP — alguns provedores recusam a foto quando o tipo
+ * declarado não bate com o conteúdo. Lê do data URL ("data:image/png;
+ * base64,...") e, se vier só o base64, pelos primeiros bytes do arquivo.
+ */
+export function separarImagem(entrada: string): { mimeType: string; data: string } {
+  const m = /^data:(image\/[\w.+-]+);base64,/i.exec(entrada);
+  const data = m ? entrada.slice(m[0].length) : entrada;
+  if (m) return { mimeType: m[1].toLowerCase().replace('image/jpg', 'image/jpeg'), data };
+  if (data.startsWith('iVBORw0KGgo')) return { mimeType: 'image/png', data };
+  if (data.startsWith('R0lGOD')) return { mimeType: 'image/gif', data };
+  if (data.startsWith('UklGR')) return { mimeType: 'image/webp', data };
+  return { mimeType: 'image/jpeg', data }; // "/9j/" — JPEG, o que o app envia
+}
+
+/**
  * Perform Vision/Image Analysis with fallback chain
+ * `imagem`: data URL ("data:image/...;base64,...") ou base64 puro.
  */
 export async function analyzeImage(
-  base64Image: string,
+  imagem: string,
   prompt: string,
   fallbackPromptWithSchema: string,
   env: AIEnv
 ): Promise<any> {
   const errors: string[] = [];
+  const { mimeType, data: base64Image } = separarImagem(imagem);
+  const dataUrl = `data:${mimeType};base64,${base64Image}`;
 
   // 1. Gemini
   if (env.GEMINI_API_KEY) {
@@ -103,7 +122,7 @@ export async function analyzeImage(
           contents: [
             {
               parts: [
-                { inlineData: { mimeType: "image/jpeg", data: base64Image } },
+                { inlineData: { mimeType, data: base64Image } },
                 { text: `${prompt}\n\nReturn strictly valid JSON adhering to instructions.` }
               ]
             }
@@ -141,7 +160,7 @@ export async function analyzeImage(
               role: "user",
               content: [
                 { type: "text", text: `${prompt}\n\nReturn ONLY a JSON block.` },
-                { type: "image_url", image_url: { url: `data:image/jpeg;base64,${base64Image}` } }
+                { type: "image_url", image_url: { url: dataUrl } }
               ]
             }
           ],
@@ -181,7 +200,7 @@ export async function analyzeImage(
                   type: "image",
                   source: {
                     type: "base64",
-                    media_type: "image/jpeg",
+                    media_type: mimeType,
                     data: base64Image
                   }
                 },
@@ -220,7 +239,7 @@ export async function analyzeImage(
               role: "user",
               content: [
                 { type: "text", text: `${prompt}\n\nReturn strictly valid JSON adhering to instructions.` },
-                { type: "image_url", image_url: { url: `data:image/jpeg;base64,${base64Image}` } }
+                { type: "image_url", image_url: { url: dataUrl } }
               ]
             }
           ],
@@ -254,7 +273,7 @@ export async function analyzeImage(
               role: "user",
               content: [
                 { type: "text", text: `${prompt}\n\nReturn strictly valid JSON block.` },
-                { type: "image_url", image_url: { url: `data:image/jpeg;base64,${base64Image}` } }
+                { type: "image_url", image_url: { url: dataUrl } }
               ]
             }
           ],

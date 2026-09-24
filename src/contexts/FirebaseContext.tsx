@@ -1,5 +1,5 @@
 import { limparUndefined } from '../lib/limparUndefined';
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { User, onAuthStateChanged, signInWithEmailAndPassword, signOut, signInWithPopup, sendPasswordResetEmail, createUserWithEmailAndPassword } from 'firebase/auth';
 import { 
   collection, 
@@ -12,12 +12,39 @@ import {
   query,
   orderBy,
   writeBatch,
+  runTransaction,
   waitForPendingWrites,
   terminate,
   clearIndexedDbPersistence
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType, googleProvider } from '../lib/firebase';
 import { Animal, Pasture, Expense, EmployeePayment, FarmTask, TransactionHistory, FarmSettings, InventoryItem, Employee, FixedExpense, WeighingSheet, ExpenseType, EmployeeRole, PaymentType, Property, PropertyType, IndividualAnimal, ReproductionEvent, HealthEvent, MilkProductionRecord, Talhao, CropPlan, FieldLogEntry, PestRecord, IrrigationRecord, CostCenter, AccountPayable, AccountReceivable, Machine, MaintenanceRecord, Team, WorkSchedule, Training, PPEItem, Certification, FarmDocument, BreedingSeason, ScheduledSpray } from '../types';
+
+// Com o cache offline do Firestore, a promessa de uma gravação só termina
+// quando o SERVIDOR confirma — sem internet, nunca. As telas esperam essa
+// promessa, e o botão ficava em "Salvando..." para sempre no campo sem sinal.
+// A gravação já vale no aparelho (e sobe sozinha quando a internet voltar):
+// sem internet, ou depois de alguns segundos sem resposta, seguimos em
+// frente; uma recusa que chegue depois fica registrada no console.
+const ESPERA_CONFIRMACAO_MS = 4000;
+function aguardarGravacao<T>(p: Promise<T>): Promise<T | void> {
+  // Recusa que chega depois (a tela já disse "salvo"): avisa o usuário —
+  // o Firestore desfaz a alteração no aparelho e ela some da tela.
+  const registrarRecusaTardia = () => {
+    p.catch(err => {
+      console.warn('Gravação recusada pelo servidor depois de salva no aparelho:', err);
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('agro:gravacao-recusada', { detail: err instanceof Error ? err.message : String(err) }));
+    });
+  };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) { registrarRecusaTardia(); return Promise.resolve(); }
+  return new Promise<T | void>((resolve, reject) => {
+    const t = setTimeout(() => { registrarRecusaTardia(); resolve(); }, ESPERA_CONFIRMACAO_MS);
+    p.then(v => { clearTimeout(t); resolve(v); }, e => { clearTimeout(t); reject(e); });
+  });
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const setDocSalvar = (ref: any, dados: any, opcoes?: any) => aguardarGravacao(opcoes ? setDoc(ref, dados, opcoes) : setDoc(ref, dados));
+const deleteDocSalvar = (...args: Parameters<typeof deleteDoc>) => aguardarGravacao(deleteDoc(...args));
 
 interface FirebaseContextType {
   user: User | null;
@@ -139,6 +166,8 @@ interface FirebaseContextType {
   deleteWeighingSheet: (id: string) => Promise<void>;
   removerDadosDemonstracao: () => Promise<number>;
   importBackupData: (backup: any) => Promise<void>;
+  montarBackup: () => Promise<Record<string, unknown>>;
+  lerArquivoDocumento: (d: FarmDocument) => Promise<string | null>;
 }
 
 const FirebaseContext = createContext<FirebaseContextType | undefined>(undefined);
@@ -370,11 +399,18 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [pestRecords, setPestRecords] = useState<PestRecord[]>([]);
   const [irrigationRecords, setIrrigationRecords] = useState<IrrigationRecord[]>([]);
   const [properties, setProperties] = useState<Property[]>([]);
+  // true quando a lista de propriedades veio do servidor (não só do cache).
+  const [propriedadesDoServidor, setPropriedadesDoServidor] = useState(false);
   const [activePropertyId, setActivePropertyIdState] = useState<string | null>(() => {
     return localStorage.getItem('gestao_fazenda_active_property');
   });
+  // Espelho em ref: o listener de propriedades (criado uma vez por login)
+  // lia o valor da época em que foi criado e, a cada evento, "voltava" a
+  // propriedade ativa para a primeira da lista.
+  const activePropertyIdRef = useRef<string | null>(activePropertyId);
   const setActivePropertyId = (id: string) => {
-    localStorage.setItem('gestao_fazenda_active_property', id);
+    try { localStorage.setItem('gestao_fazenda_active_property', id); } catch { /* armazenamento indisponível */ }
+    activePropertyIdRef.current = id;
     setActivePropertyIdState(id);
   };
   const [pastures, setPastures] = useState<Pasture[]>([]);
@@ -489,7 +525,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setter(prev => {
       const filtered = prev.filter(x => x.id !== item.id);
       const next = [...filtered, item];
-      localStorage.setItem(`demo_${key}`, JSON.stringify(next));
+      // Modo demonstração guarda no navegador; se passar do limite do
+      // navegador (ex.: arquivo anexado), só não persiste após recarregar.
+      try { localStorage.setItem(`demo_${key}`, JSON.stringify(next)); } catch { /* limite do navegador */ }
       return next;
     });
   };
@@ -497,7 +535,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteDemoItem = <T extends { id: string }>(key: string, id: string, setter: React.Dispatch<React.SetStateAction<T[]>>) => {
     setter(prev => {
       const next = prev.filter(x => x.id !== id);
-      localStorage.setItem(`demo_${key}`, JSON.stringify(next));
+      try { localStorage.setItem(`demo_${key}`, JSON.stringify(next)); } catch { /* limite do navegador */ }
       return next;
     });
   };
@@ -517,6 +555,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const logoutAsGuest = () => {
     localStorage.removeItem('gestao_fazenda_is_demo');
     localStorage.removeItem('gestao_fazenda_user_role');
+    localStorage.removeItem('gestao_fazenda_active_property');
+    activePropertyIdRef.current = null;
+    setActivePropertyIdState(null);
+    setProperties([]);
     setIsDemoMode(false);
     setUser(null);
     setUserRole(null);
@@ -640,7 +682,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setUser(null);
     setUserRole(null);
     setProperties([]);
+    activePropertyIdRef.current = null;
     setActivePropertyIdState(null);
+    setPropriedadesDoServidor(false);
     try {
       await signOut(auth);
     } catch (e) {
@@ -755,6 +799,31 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setEmployees(getDemoList<Employee>('employees', defaultDemoEmployees));
       setFixedExpenses(getDemoList<FixedExpense>('fixedExpenses', defaultDemoFixedExpenses));
       setWeighingSheets(getDemoList<WeighingSheet>('weighingSheets', []));
+      // Módulos novos também funcionam no modo demonstração (antes o
+      // convidado recebia erro ao salvar: gravava no Firestore sem login).
+      setProperties(getDemoList<Property>('properties', []));
+      setIndividualAnimals(getDemoList<IndividualAnimal>('individualAnimals', []));
+      setReproductionEvents(getDemoList<ReproductionEvent>('reproductionEvents', []));
+      setHealthEvents(getDemoList<HealthEvent>('healthEvents', []));
+      setMilkRecords(getDemoList<MilkProductionRecord>('milkRecords', []));
+      setTalhoes(getDemoList<Talhao>('talhoes', []));
+      setCropPlans(getDemoList<CropPlan>('cropPlans', []));
+      setFieldLogEntries(getDemoList<FieldLogEntry>('fieldLogEntries', []));
+      setPestRecords(getDemoList<PestRecord>('pestRecords', []));
+      setIrrigationRecords(getDemoList<IrrigationRecord>('irrigationRecords', []));
+      setBreedingSeasons(getDemoList<BreedingSeason>('breedingSeasons', []));
+      setScheduledSprays(getDemoList<ScheduledSpray>('scheduledSprays', []));
+      setCostCenters(getDemoList<CostCenter>('costCenters', []));
+      setAccountPayables(getDemoList<AccountPayable>('accountsPayable', []));
+      setAccountReceivables(getDemoList<AccountReceivable>('accountsReceivable', []));
+      setMachines(getDemoList<Machine>('machines', []));
+      setMaintenanceRecords(getDemoList<MaintenanceRecord>('maintenanceRecords', []));
+      setTeams(getDemoList<Team>('teams', []));
+      setWorkSchedules(getDemoList<WorkSchedule>('workSchedules', []));
+      setTrainings(getDemoList<Training>('trainings', []));
+      setPPEItems(getDemoList<PPEItem>('ppeItems', []));
+      setCertifications(getDemoList<Certification>('certifications', []));
+      setDocuments(getDemoList<FarmDocument>('documents', []));
       return;
     }
 
@@ -842,13 +911,26 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     // nova sozinho: ele simplesmente fica sem nenhuma até o usuário criar a
     // que quiser, com o nome que quiser.
     const migrationFlagKey = `gestao_fazenda_properties_migrated_${userId}`;
-    const propertiesUnsub = onSnapshot(collection(db, 'users', userId, 'properties'), async (snap) => {
+    let primeiroEvento = true;
+    let ultimoFromCache = true;
+    const propertiesUnsub = onSnapshot(collection(db, 'users', userId, 'properties'), { includeMetadataChanges: true }, async (snap) => {
+      setPropriedadesDoServidor(!snap.metadata.fromCache);
+      // Evento só de metadados (gravação confirmada etc.): a lista não
+      // mudou, nada mais a fazer — exceto quando a resposta do servidor
+      // acabou de chegar (cache → servidor): aí vale reavaliar (ex.: criar
+      // a propriedade padrão de uma conta sem nenhuma).
+      const chegouDoServidor = ultimoFromCache && !snap.metadata.fromCache;
+      ultimoFromCache = snap.metadata.fromCache;
+      if (!primeiroEvento && snap.docChanges().length === 0 && !chegouDoServidor) return;
+      primeiroEvento = false;
       const list = snap.docs.map(d => d.data() as Property);
       setProperties(list);
 
       const alreadyMigrated = localStorage.getItem(migrationFlagKey) === 'true';
 
-      if (list.length === 0 && !alreadyMigrated) {
+      // Só cria a propriedade padrão com a resposta do servidor: o cache
+      // de um aparelho novo pode vir vazio mesmo a conta tendo propriedades.
+      if (list.length === 0 && !alreadyMigrated && !snap.metadata.fromCache) {
         const defaultProperty: Property = {
           id: `prop_${Date.now()}`,
           name: 'Minha Propriedade',
@@ -875,12 +957,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       } else if (list.length > 0) {
         localStorage.setItem(migrationFlagKey, 'true');
-        if (!activePropertyId || !list.some(p => p.id === activePropertyId)) {
+        const ativa = activePropertyIdRef.current;
+        if (!ativa || !list.some(p => p.id === ativa)) {
           // Se não há propriedade ativa selecionada (ou a que estava salva
           // não existe mais), cai para a primeira da lista em vez de travar.
           setActivePropertyId(list[0].id);
         }
-      } else {
+      } else if (!snap.metadata.fromCache) {
         // Lista vazia por decisão do usuário (já migrado antes) — não recria
         // nada sozinho. Só limpa a propriedade ativa.
         setActivePropertyId('');
@@ -1003,49 +1086,77 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [user, isDemoMode]);
 
-  // Fase 2 (multi-propriedade): registros que existiam antes desta
-  // atualização não têm "propertyId". Assim que houver exatamente uma
-  // propriedade (o caso normal de quem já usava o app), preenchemos o
-  // propertyId que estiver faltando automaticamente — uma vez só, sem apagar
-  // ou duplicar nada, só rotulando cada registro com a propriedade certa.
+  // Registros sem "propertyId" (de antes da multi-propriedade, ou salvos
+  // enquanto nenhuma propriedade estava ativa) recebem a propriedade
+  // ORIGINAL (a mais antiga) — antes isso só acontecia com uma única
+  // propriedade e só em 9 coleções; com duas ou mais eles sumiam da tela.
+  // Registros que apontam para uma propriedade que não existe mais (excluída
+  // antes da transferência automática) também vão para a original — numa
+  // transação que relê o registro no servidor (o cache do aparelho pode estar
+  // velho e o registro já ter sido transferido em outro aparelho).
+  // Cada registro é tentado UMA vez por sessão: sem isso, cada gravação
+  // disparava o efeito de novo e regravava os mesmos registros (e, se a
+  // gravação fosse recusada, repetia para sempre).
+  const vinculacaoTentada = useRef(new Set<string>());
   useEffect(() => {
-    if (!user || isDemoMode || properties.length !== 1) return;
-    const targetPropertyId = properties[0].id;
+    // Só com a lista de propriedades confirmada pelo servidor: com a do
+    // cache, a "original" podia ser uma já excluída em outro aparelho.
+    if (!user || isDemoMode || properties.length === 0 || userRole === 'user' || !propriedadesDoServidor) return;
+    const uid = user.uid;
+    const original = [...properties].sort((x, y) => (x.createdAt || '').localeCompare(y.createdAt || ''))[0];
+    const existentes = new Set(properties.map(p => p.id));
+    const semId: { nome: string; id: string }[] = [];
+    const orfaos: { nome: string; id: string }[] = [];
+    for (const [nome, lista] of colecoesDaPropriedade()) {
+      for (const it of lista) {
+        const chave = `${nome}/${it.id}`;
+        if (vinculacaoTentada.current.has(chave)) continue;
+        if (!it.propertyId) { semId.push({ nome, id: it.id }); vinculacaoTentada.current.add(chave); }
+        else if (!existentes.has(it.propertyId)) { orfaos.push({ nome, id: it.id }); vinculacaoTentada.current.add(chave); }
+      }
+    }
+    if (semId.length === 0 && orfaos.length === 0) return;
 
-    const backfill = async <T extends { id: string; propertyId?: string }>(
-      items: T[],
-      collectionName: string,
-    ) => {
-      const pending = items.filter((it) => !it.propertyId);
-      for (const item of pending) {
+    (async () => {
+      // Cada registro numa transação que o relê no SERVIDOR: o cache pode
+      // estar velho (registro já vinculado/transferido em outro aparelho).
+      for (const r of semId) {
         try {
-          await updateDoc(doc(db, 'users', user.uid, collectionName, item.id), {
-            propertyId: targetPropertyId,
+          await runTransaction(db, async (tx) => {
+            const ref = doc(db, 'users', uid, r.nome, r.id);
+            const atual = await tx.get(ref);
+            if (!atual.exists() || atual.data()?.propertyId) return; // já resolvido
+            tx.update(ref, { propertyId: original.id });
           });
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/${collectionName}/${item.id}`);
+          console.warn(`Não foi possível vincular ${r.nome}/${r.id} à propriedade:`, err);
         }
       }
-    };
+      for (const r of orfaos) {
+        try {
+          await runTransaction(db, async (tx) => {
+            const ref = doc(db, 'users', uid, r.nome, r.id);
+            const atual = await tx.get(ref);
+            const pid = atual.exists() ? atual.data()?.propertyId : undefined;
+            if (!atual.exists() || !pid || existentes.has(pid)) return; // já resolvido
+            tx.update(ref, { propertyId: original.id });
+          });
+        } catch (err) {
+          console.warn(`Não foi possível vincular ${r.nome}/${r.id} à propriedade:`, err);
+        }
+      }
+    })();
+  }, [user, isDemoMode, userRole, properties, propriedadesDoServidor, animals, pastures, expenses, payments, tasks, inventory, employees, fixedExpenses, weighingSheets,
+      individualAnimals, reproductionEvents, healthEvents, milkRecords, talhoes, cropPlans, fieldLogEntries, pestRecords,
+      irrigationRecords, breedingSeasons, scheduledSprays, costCenters, accountsPayable, accountsReceivable, machines,
+      maintenanceRecords, teams, workSchedules, trainings, ppeItems, certifications, documents]);
 
-    backfill(animals, 'animals');
-    backfill(pastures, 'pastures');
-    backfill(expenses, 'expenses');
-    backfill(payments, 'payments');
-    backfill(tasks, 'tasks');
-    backfill(inventory, 'inventory');
-    backfill(employees, 'employees');
-    backfill(fixedExpenses, 'fixedExpenses');
-    backfill(weighingSheets, 'weighingSheets');
-    // Roda de novo sempre que a lista de qualquer coleção mudar, mas o
-    // filtro "!it.propertyId" garante que registros já migrados são
-    // ignorados nas próximas execuções (idempotente).
-  }, [user, isDemoMode, properties, animals, pastures, expenses, payments, tasks, inventory, employees, fixedExpenses, weighingSheets]);
-
+  // Conta com acesso limitado não grava. Antes a função só retornava
+  // "false" e quem chamava encerrava em silêncio — a tela fechava o
+  // formulário como se tivesse salvo. Agora o erro chega à tela.
   const checkWritePermission = (): boolean => {
     if (userRole === 'user') {
-      console.warn("Acesso limitado: operação de escrita rejeitada.");
-      return false;
+      throw new Error('Sua conta tem acesso somente para consulta: nada foi salvo.');
     }
     return true;
   };
@@ -1063,14 +1174,17 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       // merge:true preserva campos que não fazem parte de FarmSettings
       // (como o "role", que não pode ser sobrescrito por uma gravação normal
       // de configurações — ver firestore.rules).
-      await setDoc(doc(db, 'users', currentUid), stripUndefined(s), { merge: true });
+      await setDocSalvar(doc(db, 'users', currentUid), stripUndefined(s), { merge: true });
       console.log('✅ Settings salvas para usuário:', currentUid);
       // Sincroniza cidade/aniversário com o índice de usuários, usado pelo
       // Painel Admin para filtrar notificações por região/aniversário.
       try {
-        await setDoc(doc(db, 'userDirectory', currentUid), stripUndefined({
-          city: s.city || undefined,
-          birthday: s.ownerBirthday || undefined,
+        await setDocSalvar(doc(db, 'userDirectory', currentUid), stripUndefined({
+          // '' (e não undefined) quando apagado: com merge, undefined deixava
+          // a cidade/aniversário antigos no índice e o admin seguia
+          // mandando avisos por eles.
+          city: s.city || '',
+          birthday: s.ownerBirthday || '',
         }), { merge: true });
       } catch (dirErr) {
         console.warn('Não foi possível sincronizar índice de usuário:', dirErr);
@@ -1093,8 +1207,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveProperty = async (property: Property) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('properties', property, setProperties); return; }
     try {
-      await setDoc(doc(db, 'users', user.uid, 'properties', property.id), stripUndefined(property));
+      await setDocSalvar(doc(db, 'users', user.uid, 'properties', property.id), stripUndefined(property));
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/properties`);
     }
@@ -1127,6 +1242,14 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!properties.some(p => p.id !== id)) {
       throw new Error('A única propriedade não pode ser excluída. Para mudar nome, tipo ou área, use "Editar".');
     }
+    if (isDemoMode) {
+      deleteDemoItem('properties', id, setProperties);
+      if (activePropertyIdRef.current === id) {
+        const resto = properties.filter(p => p.id !== id);
+        if (resto[0]) setActivePropertyId(resto[0].id);
+      }
+      return;
+    }
     const vinculados = colecoesDaPropriedade().flatMap(([nome, lista]) =>
       lista.filter(it => it.propertyId === id).map(it => ({ nome, docId: it.id })));
     if (vinculados.length > 0) {
@@ -1134,15 +1257,25 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         throw new Error(`Esta propriedade tem ${vinculados.length} registro(s). Escolha outra propriedade para recebê-los antes de excluir.`);
       }
     }
+    // Precisa do servidor: a transferência tem de ser CONFIRMADA antes de a
+    // propriedade sumir (senão registros ficam apontando para ela).
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Sem internet: excluir uma propriedade precisa de conexão, porque os registros são transferidos no servidor. Nada foi alterado.');
+    }
     try {
+      const propRef = doc(db, 'users', user.uid, 'properties', id);
+      if (vinculados.length === 0) {
+        await deleteDoc(propRef);
+      }
       for (let i = 0; i < vinculados.length; i += 400) {
         const lote = writeBatch(db);
         for (const v of vinculados.slice(i, i + 400)) {
           lote.update(doc(db, 'users', user.uid, v.nome, v.docId), { propertyId: moverParaId });
         }
+        // A exclusão vai no ÚLTIMO lote: se ele falhar, a propriedade fica.
+        if (i + 400 >= vinculados.length) lote.delete(propRef);
         await lote.commit();
       }
-      await deleteDoc(doc(db, 'users', user.uid, 'properties', id));
       if (activePropertyId === id) {
         const remaining = properties.filter(p => p.id !== id);
         if (remaining[0]) setActivePropertyId(remaining[0].id);
@@ -1156,10 +1289,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveIndividualAnimal = async (animalItem: IndividualAnimal) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('individualAnimals', { ...animalItem, propertyId: animalItem.propertyId || activePropertyId || undefined } as any, setIndividualAnimals as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...animalItem, propertyId: animalItem.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'individualAnimals', animalItem.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'individualAnimals', animalItem.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/individualAnimals/${animalItem.id}`);
     }
@@ -1168,9 +1302,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteIndividualAnimal = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('individualAnimals', id, setIndividualAnimals as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'individualAnimals', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'individualAnimals', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/individualAnimals/${id}`);
     }
@@ -1179,10 +1314,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveReproductionEvent = async (event: ReproductionEvent) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('reproductionEvents', { ...event, propertyId: event.propertyId || activePropertyId || undefined } as any, setReproductionEvents as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...event, propertyId: event.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'reproductionEvents', event.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'reproductionEvents', event.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/reproductionEvents/${event.id}`);
     }
@@ -1191,9 +1327,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteReproductionEvent = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('reproductionEvents', id, setReproductionEvents as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'reproductionEvents', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'reproductionEvents', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/reproductionEvents/${id}`);
     }
@@ -1202,10 +1339,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveHealthEvent = async (event: HealthEvent) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('healthEvents', { ...event, propertyId: event.propertyId || activePropertyId || undefined } as any, setHealthEvents as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...event, propertyId: event.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'healthEvents', event.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'healthEvents', event.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/healthEvents/${event.id}`);
     }
@@ -1214,9 +1352,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteHealthEvent = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('healthEvents', id, setHealthEvents as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'healthEvents', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'healthEvents', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/healthEvents/${id}`);
     }
@@ -1225,10 +1364,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveMilkRecord = async (record: MilkProductionRecord) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('milkRecords', { ...record, propertyId: record.propertyId || activePropertyId || undefined } as any, setMilkRecords as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...record, propertyId: record.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'milkRecords', record.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'milkRecords', record.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/milkRecords/${record.id}`);
     }
@@ -1237,9 +1377,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteMilkRecord = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('milkRecords', id, setMilkRecords as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'milkRecords', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'milkRecords', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/milkRecords/${id}`);
     }
@@ -1249,10 +1390,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveTalhao = async (t: Talhao) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('talhoes', { ...t, propertyId: t.propertyId || activePropertyId || undefined } as any, setTalhoes as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...t, propertyId: t.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'talhoes', t.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'talhoes', t.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/talhoes/${t.id}`);
     }
@@ -1261,9 +1403,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteTalhao = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('talhoes', id, setTalhoes as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'talhoes', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'talhoes', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/talhoes/${id}`);
     }
@@ -1272,10 +1415,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveCropPlan = async (c: CropPlan) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('cropPlans', { ...c, propertyId: c.propertyId || activePropertyId || undefined } as any, setCropPlans as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...c, propertyId: c.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'cropPlans', c.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'cropPlans', c.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/cropPlans/${c.id}`);
     }
@@ -1284,9 +1428,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteCropPlan = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('cropPlans', id, setCropPlans as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'cropPlans', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'cropPlans', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/cropPlans/${id}`);
     }
@@ -1295,10 +1440,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveFieldLogEntry = async (e: FieldLogEntry) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('fieldLogEntries', { ...e, propertyId: e.propertyId || activePropertyId || undefined } as any, setFieldLogEntries as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...e, propertyId: e.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'fieldLogEntries', e.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'fieldLogEntries', e.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/fieldLogEntries/${e.id}`);
     }
@@ -1307,9 +1453,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteFieldLogEntry = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('fieldLogEntries', id, setFieldLogEntries as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'fieldLogEntries', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'fieldLogEntries', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/fieldLogEntries/${id}`);
     }
@@ -1318,10 +1465,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const savePestRecord = async (r: PestRecord) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('pestRecords', { ...r, propertyId: r.propertyId || activePropertyId || undefined } as any, setPestRecords as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...r, propertyId: r.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'pestRecords', r.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'pestRecords', r.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/pestRecords/${r.id}`);
     }
@@ -1330,9 +1478,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deletePestRecord = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('pestRecords', id, setPestRecords as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'pestRecords', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'pestRecords', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/pestRecords/${id}`);
     }
@@ -1341,10 +1490,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveIrrigationRecord = async (r: IrrigationRecord) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('irrigationRecords', { ...r, propertyId: r.propertyId || activePropertyId || undefined } as any, setIrrigationRecords as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...r, propertyId: r.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'irrigationRecords', r.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'irrigationRecords', r.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/irrigationRecords/${r.id}`);
     }
@@ -1353,9 +1503,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteIrrigationRecord = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('irrigationRecords', id, setIrrigationRecords as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'irrigationRecords', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'irrigationRecords', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/irrigationRecords/${id}`);
     }
@@ -1365,10 +1516,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveCostCenter = async (cc: CostCenter) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('costCenters', { ...cc, propertyId: cc.propertyId || activePropertyId || undefined } as any, setCostCenters as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...cc, propertyId: cc.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'costCenters', cc.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'costCenters', cc.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/costCenters/${cc.id}`);
     }
@@ -1377,9 +1529,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteCostCenter = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('costCenters', id, setCostCenters as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'costCenters', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'costCenters', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/costCenters/${id}`);
     }
@@ -1388,10 +1541,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveAccountPayable = async (ap: AccountPayable) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('accountsPayable', { ...ap, propertyId: ap.propertyId || activePropertyId || undefined } as any, setAccountPayables as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...ap, propertyId: ap.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'accountsPayable', ap.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'accountsPayable', ap.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/accountsPayable/${ap.id}`);
     }
@@ -1400,9 +1554,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteAccountPayable = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('accountsPayable', id, setAccountPayables as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'accountsPayable', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'accountsPayable', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/accountsPayable/${id}`);
     }
@@ -1411,10 +1566,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveAccountReceivable = async (ar: AccountReceivable) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('accountsReceivable', { ...ar, propertyId: ar.propertyId || activePropertyId || undefined } as any, setAccountReceivables as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...ar, propertyId: ar.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'accountsReceivable', ar.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'accountsReceivable', ar.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/accountsReceivable/${ar.id}`);
     }
@@ -1423,9 +1579,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteAccountReceivable = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('accountsReceivable', id, setAccountReceivables as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'accountsReceivable', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'accountsReceivable', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/accountsReceivable/${id}`);
     }
@@ -1434,10 +1591,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveMachine = async (m: Machine) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('machines', { ...m, propertyId: m.propertyId || activePropertyId || undefined } as any, setMachines as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...m, propertyId: m.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'machines', m.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'machines', m.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/machines/${m.id}`);
     }
@@ -1446,9 +1604,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteMachine = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('machines', id, setMachines as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'machines', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'machines', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/machines/${id}`);
     }
@@ -1457,10 +1616,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveMaintenanceRecord = async (mr: MaintenanceRecord) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('maintenanceRecords', { ...mr, propertyId: mr.propertyId || activePropertyId || undefined } as any, setMaintenanceRecords as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...mr, propertyId: mr.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'maintenanceRecords', mr.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'maintenanceRecords', mr.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/maintenanceRecords/${mr.id}`);
     }
@@ -1469,9 +1629,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteMaintenanceRecord = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('maintenanceRecords', id, setMaintenanceRecords as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'maintenanceRecords', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'maintenanceRecords', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/maintenanceRecords/${id}`);
     }
@@ -1480,10 +1641,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveTeam = async (tm: Team) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('teams', { ...tm, propertyId: tm.propertyId || activePropertyId || undefined } as any, setTeams as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...tm, propertyId: tm.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'teams', tm.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'teams', tm.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/teams/${tm.id}`);
     }
@@ -1492,9 +1654,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteTeam = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('teams', id, setTeams as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'teams', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'teams', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/teams/${id}`);
     }
@@ -1503,10 +1666,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveWorkSchedule = async (ws: WorkSchedule) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('workSchedules', { ...ws, propertyId: ws.propertyId || activePropertyId || undefined } as any, setWorkSchedules as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...ws, propertyId: ws.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'workSchedules', ws.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'workSchedules', ws.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/workSchedules/${ws.id}`);
     }
@@ -1515,9 +1679,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteWorkSchedule = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('workSchedules', id, setWorkSchedules as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'workSchedules', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'workSchedules', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/workSchedules/${id}`);
     }
@@ -1526,10 +1691,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveTraining = async (tr: Training) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('trainings', { ...tr, propertyId: tr.propertyId || activePropertyId || undefined } as any, setTrainings as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...tr, propertyId: tr.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'trainings', tr.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'trainings', tr.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/trainings/${tr.id}`);
     }
@@ -1538,9 +1704,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteTraining = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('trainings', id, setTrainings as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'trainings', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'trainings', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/trainings/${id}`);
     }
@@ -1549,10 +1716,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const savePPEItem = async (ppe: PPEItem) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('ppeItems', { ...ppe, propertyId: ppe.propertyId || activePropertyId || undefined } as any, setPPEItems as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...ppe, propertyId: ppe.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'ppeItems', ppe.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'ppeItems', ppe.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/ppeItems/${ppe.id}`);
     }
@@ -1561,9 +1729,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deletePPEItem = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('ppeItems', id, setPPEItems as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'ppeItems', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'ppeItems', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/ppeItems/${id}`);
     }
@@ -1572,10 +1741,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveCertification = async (cert: Certification) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('certifications', { ...cert, propertyId: cert.propertyId || activePropertyId || undefined } as any, setCertifications as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...cert, propertyId: cert.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'certifications', cert.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'certifications', cert.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/certifications/${cert.id}`);
     }
@@ -1584,9 +1754,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteCertification = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('certifications', id, setCertifications as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'certifications', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'certifications', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/certifications/${id}`);
     }
@@ -1613,6 +1784,16 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveDocument = async (d: FarmDocument, file: File | null) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) {
+      // Demonstração guarda no navegador, com o arquivo junto.
+      let comArquivo: FarmDocument = { ...d };
+      if (file) {
+        if (file.size > MAX_DOCUMENT_FILE_BYTES) throw new Error('Arquivo muito grande para o modo demonstração.');
+        comArquivo = { ...comArquivo, fileUrl: await fileToDataUrl(file), fileName: file.name, fileSize: file.size };
+      }
+      saveDemoItem('documents', { ...comArquivo, propertyId: d.propertyId || activePropertyId || undefined } as any, setDocuments as any);
+      return;
+    }
     const currentUid = user.uid;
     try {
       let toSave = { ...d };
@@ -1623,10 +1804,15 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           );
         }
         const dataUrl = await fileToDataUrl(file);
-        toSave = { ...toSave, fileUrl: dataUrl, fileName: file.name, fileSize: file.size };
+        // O arquivo vai para um documento à parte: a lista de documentos
+        // (carregada ao abrir o app) fica leve, e o arquivo só é baixado
+        // quando alguém toca em "Abrir arquivo".
+        await setDocSalvar(doc(db, 'users', currentUid, 'documentFiles', d.id), { id: d.id, fileUrl: dataUrl, fileName: file.name });
+        const { fileUrl: _embutido, ...semArquivo } = toSave;
+        toSave = { ...semArquivo, arquivoSeparado: true, fileName: file.name, fileSize: file.size };
       }
       const clean = stripUndefined({ ...toSave, propertyId: toSave.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'documents', d.id), clean);
+      await setDocSalvar(doc(db, 'users', currentUid, 'documents', d.id), clean);
     } catch (err) {
       // handleFirestoreError registra e LANÇA um texto técnico (com o id e
       // o e-mail da conta); antes era isso que aparecia na tela. Registra e
@@ -1639,22 +1825,34 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteDocument = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('documents', id, setDocuments as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'documents', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'documents', id));
+      // Arquivo à parte (se houver). Apagar um que não existe não dá erro.
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'documentFiles', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/documents/${id}`);
     }
+  };
+
+  const lerArquivoDocumento = async (d: FarmDocument): Promise<string | null> => {
+    if (d.fileUrl) return d.fileUrl; // documentos antigos: arquivo junto
+    if (!d.arquivoSeparado || !user || isDemoMode) return null;
+    const snap = await getDoc(doc(db, 'users', user.uid, 'documentFiles', d.id));
+    const url = snap.exists() ? snap.data()?.fileUrl : null;
+    return typeof url === 'string' ? url : null;
   };
 
   // Estação de Monta e Pulverização Programada
   const saveBreedingSeason = async (bs: BreedingSeason) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('breedingSeasons', { ...bs, propertyId: bs.propertyId || activePropertyId || undefined } as any, setBreedingSeasons as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...bs, propertyId: bs.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'breedingSeasons', bs.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'breedingSeasons', bs.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/breedingSeasons/${bs.id}`);
     }
@@ -1663,9 +1861,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteBreedingSeason = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('breedingSeasons', id, setBreedingSeasons as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'breedingSeasons', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'breedingSeasons', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/breedingSeasons/${id}`);
     }
@@ -1674,10 +1873,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const saveScheduledSpray = async (ss: ScheduledSpray) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { saveDemoItem('scheduledSprays', { ...ss, propertyId: ss.propertyId || activePropertyId || undefined } as any, setScheduledSprays as any); return; }
     const currentUid = user.uid;
     try {
       const toSave = stripUndefined({ ...ss, propertyId: ss.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'scheduledSprays', ss.id), toSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'scheduledSprays', ss.id), toSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/scheduledSprays/${ss.id}`);
     }
@@ -1686,9 +1886,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const deleteScheduledSpray = async (id: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
+    if (isDemoMode) { deleteDemoItem('scheduledSprays', id, setScheduledSprays as any); return; }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'scheduledSprays', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'scheduledSprays', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/scheduledSprays/${id}`);
     }
@@ -1704,7 +1905,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const currentUid = user.uid;
     try {
       const animalToSave = stripUndefined({ ...animal, propertyId: animal.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'animals', animal.id), animalToSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'animals', animal.id), animalToSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/animals/${animal.id}`);
     }
@@ -1720,7 +1921,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'animals', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'animals', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/animals/${id}`);
     }
@@ -1738,7 +1939,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const currentUid = user.uid;
     try {
       const pastureToSave = stripUndefined({ ...pasture, propertyId: pasture.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'pastures', pasture.id), pastureToSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'pastures', pasture.id), pastureToSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/pastures/${pasture.id}`);
     }
@@ -1753,7 +1954,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'pastures', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'pastures', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/pastures/${id}`);
     }
@@ -1769,7 +1970,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const currentUid = user.uid;
     try {
       const expenseToSave = stripUndefined({ ...expense, propertyId: expense.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'expenses', expense.id), expenseToSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'expenses', expense.id), expenseToSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/expenses/${expense.id}`);
     }
@@ -1784,7 +1985,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'expenses', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'expenses', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/expenses/${id}`);
     }
@@ -1800,7 +2001,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const currentUid = user.uid;
     try {
       const paymentToSave = stripUndefined({ ...payment, propertyId: payment.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'payments', payment.id), paymentToSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'payments', payment.id), paymentToSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/payments/${payment.id}`);
     }
@@ -1815,7 +2016,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'payments', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'payments', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/payments/${id}`);
     }
@@ -1831,7 +2032,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const currentUid = user.uid;
     try {
       const taskToSave = stripUndefined({ ...task, propertyId: task.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'tasks', task.id), taskToSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'tasks', task.id), taskToSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/tasks/${task.id}`);
     }
@@ -1846,7 +2047,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'tasks', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'tasks', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/tasks/${id}`);
     }
@@ -1861,7 +2062,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await setDoc(doc(db, 'users', currentUid, 'transactions', transaction.id), stripUndefined(transaction));
+      await setDocSalvar(doc(db, 'users', currentUid, 'transactions', transaction.id), stripUndefined({ ...transaction, propertyId: transaction.propertyId || activePropertyId || undefined }));
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/transactions/${transaction.id}`);
     }
@@ -1877,7 +2078,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const currentUid = user.uid;
     try {
       const itemToSave = stripUndefined({ ...item, propertyId: item.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'inventory', item.id), itemToSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'inventory', item.id), itemToSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/inventory/${item.id}`);
     }
@@ -1892,7 +2093,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'inventory', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'inventory', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/inventory/${id}`);
     }
@@ -1908,7 +2109,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const currentUid = user.uid;
     try {
       const employeeToSave = stripUndefined({ ...employee, propertyId: employee.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'employees', employee.id), employeeToSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'employees', employee.id), employeeToSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/employees/${employee.id}`);
     }
@@ -1923,7 +2124,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'employees', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'employees', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/employees/${id}`);
     }
@@ -1939,7 +2140,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const currentUid = user.uid;
     try {
       const fixedExpenseToSave = stripUndefined({ ...fixedExpense, propertyId: fixedExpense.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'fixedExpenses', fixedExpense.id), fixedExpenseToSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'fixedExpenses', fixedExpense.id), fixedExpenseToSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/fixedExpenses/${fixedExpense.id}`);
     }
@@ -1954,7 +2155,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'fixedExpenses', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'fixedExpenses', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/fixedExpenses/${id}`);
     }
@@ -1970,7 +2171,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const currentUid = user.uid;
     try {
       const sheetToSave = stripUndefined({ ...sheet, propertyId: sheet.propertyId || activePropertyId || undefined });
-      await setDoc(doc(db, 'users', currentUid, 'weighingSheets', sheet.id), sheetToSave);
+      await setDocSalvar(doc(db, 'users', currentUid, 'weighingSheets', sheet.id), sheetToSave);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/weighingSheets/${sheet.id}`);
     }
@@ -1985,7 +2186,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const currentUid = user.uid;
     try {
-      await deleteDoc(doc(db, 'users', currentUid, 'weighingSheets', id));
+      await deleteDocSalvar(doc(db, 'users', currentUid, 'weighingSheets', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/weighingSheets/${id}`);
     }
@@ -2026,64 +2227,123 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return apagados;
   };
 
+  // Backup de TODAS as propriedades e de todos os módulos (antes saíam só
+  // 10 coleções, filtradas pela propriedade ativa, sem as propriedades —
+  // e ao restaurar os registros ficavam invisíveis).
+  const montarBackup = async (): Promise<Record<string, unknown>> => {
+    const { role: _papel, ...configuracoes } = settings as FarmSettings & { role?: unknown };
+    const saida: Record<string, unknown> = {
+      version: '2.0',
+      timestamp: new Date().toISOString(),
+      settings: configuracoes,
+      properties,
+      transactions,
+    };
+    for (const [nome, lista] of colecoesDaPropriedade()) saida[nome] = lista;
+    // Arquivos guardados à parte entram no backup dentro do próprio
+    // documento (formato antigo, que a restauração já entende).
+    saida.documents = await Promise.all(documents.map(async (d) => {
+      if (!d.arquivoSeparado || d.fileUrl) return d;
+      const fileUrl = await lerArquivoDocumento(d);
+      const { arquivoSeparado: _sep, ...resto } = d;
+      return fileUrl ? { ...resto, fileUrl } : d;
+    }));
+    return saida;
+  };
+
   const importBackupData = async (backup: any) => {
     if (!user) return;
     if (!checkWritePermission()) return;
-    
-    setLoading(true);
+
+    // O papel (admin/usuário) nunca vem do arquivo: as regras recusam.
+    const configuracoes = backup.settings ? (({ role: _papel, ...resto }) => resto)(backup.settings) : null;
+    const setters: Record<string, React.Dispatch<React.SetStateAction<any[]>>> = {
+      properties: setProperties, transactions: setTransactions,
+      animals: setAnimals, pastures: setPastures, expenses: setExpenses, payments: setPayments, tasks: setTasks,
+      inventory: setInventory, employees: setEmployees, fixedExpenses: setFixedExpenses, weighingSheets: setWeighingSheets,
+      individualAnimals: setIndividualAnimals, reproductionEvents: setReproductionEvents, healthEvents: setHealthEvents,
+      milkRecords: setMilkRecords, talhoes: setTalhoes, cropPlans: setCropPlans, fieldLogEntries: setFieldLogEntries,
+      pestRecords: setPestRecords, irrigationRecords: setIrrigationRecords, breedingSeasons: setBreedingSeasons,
+      scheduledSprays: setScheduledSprays, costCenters: setCostCenters, accountsPayable: setAccountPayables,
+      accountsReceivable: setAccountReceivables, machines: setMachines, maintenanceRecords: setMaintenanceRecords,
+      teams: setTeams, workSchedules: setWorkSchedules, trainings: setTrainings, ppeItems: setPPEItems,
+      certifications: setCertifications, documents: setDocuments,
+    };
+    // Propriedades primeiro: os registros apontam para elas.
+    const colecoes = ['properties', ...Object.keys(setters).filter(k => k !== 'properties')];
+
+    // Sem a tela cheia de "Carregando" (travava o app até a internet
+    // voltar); o botão de Configurações mostra o andamento. Restaurar
+    // precisa de conexão: o "sucesso" só é dito com o servidor confirmando.
+    if (!isDemoMode && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Sem internet: conecte-se para restaurar o backup. Nada foi alterado.');
+    }
     try {
       if (isDemoMode) {
-        if (backup.settings) {
-          localStorage.setItem('demo_settings', JSON.stringify(backup.settings));
-          setSettings(backup.settings);
+        if (configuracoes) {
+          localStorage.setItem('demo_settings', JSON.stringify(configuracoes));
+          setSettings(configuracoes as FarmSettings);
         }
-        const lists = [
-          { key: 'animals', stateSetter: setAnimals },
-          { key: 'pastures', stateSetter: setPastures },
-          { key: 'expenses', stateSetter: setExpenses },
-          { key: 'payments', stateSetter: setPayments },
-          { key: 'tasks', stateSetter: setTasks },
-          { key: 'transactions', stateSetter: setTransactions },
-          { key: 'inventory', stateSetter: setInventory },
-          { key: 'employees', stateSetter: setEmployees },
-          { key: 'fixedExpenses', stateSetter: setFixedExpenses },
-          { key: 'weighingSheets', stateSetter: setWeighingSheets }
-        ];
-        
-        for (const item of lists) {
-          if (Array.isArray(backup[item.key])) {
-            localStorage.setItem(`demo_${item.key}`, JSON.stringify(backup[item.key]));
-            item.stateSetter(backup[item.key]);
+        for (const nome of colecoes) {
+          if (Array.isArray(backup[nome])) {
+            try { localStorage.setItem(`demo_${nome}`, JSON.stringify(backup[nome])); } catch { /* limite do navegador */ }
+            setters[nome](backup[nome]);
           }
         }
       } else {
         const currentUid = user.uid;
         if (!currentUid) return;
-        
-        if (backup.settings) {
-          await setDoc(doc(db, 'users', currentUid), backup.settings, { merge: true });
+
+        if (configuracoes) {
+          await setDoc(doc(db, 'users', currentUid), stripUndefined(configuracoes), { merge: true });
         }
-        
-        const subcollections = [
-          'animals', 'pastures', 'expenses', 'payments', 'tasks',
-          'transactions', 'inventory', 'employees', 'fixedExpenses', 'weighingSheets'
-        ];
-        
-        for (const coll of subcollections) {
-          if (Array.isArray(backup[coll])) {
-            for (const docItem of backup[coll]) {
-              if (docItem && docItem.id) {
-                await setDoc(doc(db, 'users', currentUid, coll, docItem.id), docItem);
+        let gravados = 0;
+        const total = colecoes.reduce((n, nome) => n + (Array.isArray(backup[nome]) ? backup[nome].length : 0), 0);
+        try {
+          for (const nome of colecoes) {
+            const itens = Array.isArray(backup[nome]) ? backup[nome].filter((d: any) => d && typeof d.id === 'string' && d.id) : [];
+            if (nome === 'documents') {
+              // Um por vez: cada um pode ter quase 1 MB de arquivo, e o
+              // Firestore recusa gravações acima de 10 MB. O arquivo volta
+              // para o lugar separado (documentFiles).
+              for (const item of itens) {
+                const { fileUrl, ...resto } = item;
+                if (typeof fileUrl === 'string' && fileUrl) {
+                  await setDoc(doc(db, 'users', currentUid, 'documentFiles', item.id), { id: item.id, fileUrl, fileName: item.fileName || '' });
+                  await setDoc(doc(db, 'users', currentUid, 'documents', item.id), stripUndefined({ ...resto, arquivoSeparado: true }));
+                } else {
+                  await setDoc(doc(db, 'users', currentUid, 'documents', item.id), stripUndefined(item));
+                }
+                gravados++;
               }
+              continue;
             }
+            // Lotes de até 400 registros e ~8 MB (limite do Firestore: 500 e 10 MB).
+            let lote = writeBatch(db); let noLote = 0; let bytes = 0;
+            for (const item of itens) {
+              const limpo = stripUndefined(item);
+              const tamanho = JSON.stringify(limpo).length;
+              if (noLote > 0 && (noLote >= 400 || bytes + tamanho > 8_000_000)) {
+                await lote.commit(); gravados += noLote;
+                lote = writeBatch(db); noLote = 0; bytes = 0;
+              }
+              lote.set(doc(db, 'users', currentUid, nome, item.id), limpo);
+              noLote++; bytes += tamanho;
+            }
+            if (noLote > 0) { await lote.commit(); gravados += noLote; }
           }
+        } catch (err) {
+          // Diz o que já foi restaurado: a restauração não é "tudo ou nada".
+          const motivo = err instanceof Error && !err.message.startsWith('{') ? ` (${err.message})` : '';
+          throw new Error(`A restauração parou no meio: ${gravados} de ${total} registro(s) já foram gravados${motivo}. Tente importar o mesmo arquivo de novo — os registros já gravados são apenas substituídos.`);
         }
+        // Backup antigo (sem propriedades): registros com propertyId de
+        // outra conta são vinculados à propriedade original pelo efeito
+        // de vinculação automática, assim que a lista vier do servidor.
       }
     } catch (err) {
       console.error("Erro ao importar backup:", err);
       throw err;
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -2094,13 +2354,15 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // normalmente contanto que só exista uma propriedade — assim nenhum dado
   // "some" da tela durante a transição.
   function byActiveProperty<T extends { propertyId?: string }>(items: T[]): T[] {
-    if (!activePropertyId) return items;
+    // Modo demonstração não separa por propriedade: os dados de exemplo não
+    // têm propriedade e sumiriam ao criar uma segunda.
+    if (!activePropertyId || isDemoMode) return items;
     return items.filter(
       (it) => it.propertyId === activePropertyId || (!it.propertyId && properties.length <= 1),
     );
   }
 
-  const filteredAnimals = byActiveProperty(animals);
+  const filteredAnimals = byActiveProperty<Animal>(animals);
   const filteredPastures = byActiveProperty(pastures);
   const filteredExpenses = byActiveProperty(expenses);
   const filteredPayments = byActiveProperty(payments);
@@ -2109,6 +2371,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const filteredEmployees = byActiveProperty(employees);
   const filteredFixedExpenses = byActiveProperty(fixedExpenses);
   const filteredWeighingSheets = byActiveProperty(weighingSheets);
+  // Compra/venda: as antigas não têm propertyId — valem pela propriedade
+  // do lote a que se referem (antes apareciam em todas as propriedades).
+  const idsLotesDaPropriedade = new Set(filteredAnimals.map(a => a.id));
+  const filteredTransactions = !activePropertyId ? transactions : transactions.filter(t =>
+    t.propertyId ? t.propertyId === activePropertyId : idsLotesDaPropriedade.has(t.animalId));
   const filteredIndividualAnimals = byActiveProperty(individualAnimals);
   const filteredReproductionEvents = byActiveProperty(reproductionEvents);
   const filteredHealthEvents = byActiveProperty(healthEvents);
@@ -2138,7 +2405,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       loginAsGuest, logoutAsGuest, loginWithEmail, registerWithEmail,
       loginWithGoogle, sendPasswordReset, logout,
       properties, activePropertyId, activeProperty, setActivePropertyId,
-      saveProperty, deleteProperty, contarRegistrosDaPropriedade,
+      saveProperty, deleteProperty, contarRegistrosDaPropriedade, montarBackup, lerArquivoDocumento,
       individualAnimals: filteredIndividualAnimals, saveIndividualAnimal, deleteIndividualAnimal,
       reproductionEvents: filteredReproductionEvents, saveReproductionEvent, deleteReproductionEvent,
       healthEvents: filteredHealthEvents, saveHealthEvent, deleteHealthEvent,
@@ -2162,7 +2429,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       certifications: filteredCertifications, saveCertification, deleteCertification,
       documents: filteredDocuments, saveDocument, deleteDocument,
       animals: filteredAnimals, pastures: filteredPastures, expenses: filteredExpenses,
-      payments: filteredPayments, tasks: filteredTasks, transactions,
+      payments: filteredPayments, tasks: filteredTasks, transactions: filteredTransactions,
       inventory: filteredInventory, employees: filteredEmployees,
       fixedExpenses: filteredFixedExpenses, weighingSheets: filteredWeighingSheets, settings,
       updateSettings, saveAnimal, deleteAnimal, savePasture, deletePasture,

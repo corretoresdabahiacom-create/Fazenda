@@ -8,6 +8,94 @@ import { collection, onSnapshot, doc, updateDoc, arrayUnion, query, where } from
 import { db } from '../lib/firebase';
 import { AdminNotification, UserDirectoryEntry } from '../types';
 import { Megaphone, X } from 'lucide-react';
+import { semAcento } from '../lib/estadoMatch';
+
+// ---------------------------------------------------------------------------
+// Público de um aviso "filtrado" — a MESMA regra vale no Painel Admin (para
+// contar quem recebe o push) e aqui (para decidir se o aviso aparece).
+//
+// O campo `region` do índice de usuários nunca é gravado: só `city` (texto
+// livre de Configurações > "Cidade / Região", ex.: "Uberaba - MG", "Goiânia, GO" ou
+// "Uberaba, Minas Gerais" quando vem da localização do aparelho) e
+// `birthday`. Por isso o filtro por UF alcançava 0 usuário. Agora a UF é
+// tirada do próprio texto da cidade, quando ele traz a sigla ou o nome do
+// estado depois de vírgula, barra ou traço. Quem escreveu só "Uberaba" não
+// tem UF conhecida e não entra num filtro por UF.
+// ---------------------------------------------------------------------------
+
+const UFS = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR',
+  'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
+const UF_POR_NOME: Record<string, string> = {
+  'acre': 'AC', 'alagoas': 'AL', 'amapa': 'AP', 'amazonas': 'AM', 'bahia': 'BA', 'ceara': 'CE',
+  'distrito federal': 'DF', 'espirito santo': 'ES', 'goias': 'GO', 'maranhao': 'MA', 'mato grosso': 'MT',
+  'mato grosso do sul': 'MS', 'minas gerais': 'MG', 'para': 'PA', 'paraiba': 'PB', 'parana': 'PR',
+  'pernambuco': 'PE', 'piaui': 'PI', 'rio de janeiro': 'RJ', 'rio grande do norte': 'RN',
+  'rio grande do sul': 'RS', 'rondonia': 'RO', 'roraima': 'RR', 'santa catarina': 'SC', 'sao paulo': 'SP',
+  'sergipe': 'SE', 'tocantins': 'TO',
+};
+
+const normalizar = (t: string) => semAcento(t).replace(/\s+/g, ' ').trim();
+
+/** Sigla da UF a partir de "MG", "mg" ou "Minas Gerais"; null se não reconhecer. */
+export function ufDeTexto(texto?: string | null): string | null {
+  const t = normalizar(String(texto ?? '')).replace(/^(estado d[eo]s?|uf)\s+/, '');
+  if (!t) return null;
+  if (t.length === 2 && UFS.includes(t.toUpperCase())) return t.toUpperCase();
+  return UF_POR_NOME[t] ?? null;
+}
+
+/**
+ * Separa "Cidade - UF" / "Cidade, UF" / "Cidade/UF" / "Cidade, Nome do Estado".
+ * Só separa quando o pedaço final é mesmo uma UF — "Ji-Paraná" não vira
+ * cidade "Ji" no estado "Paraná". Sem UF reconhecível, a cidade é o texto
+ * inteiro e a UF fica null (não é adivinhada).
+ */
+export function localDoCadastro(texto?: string | null): { cidade: string; uf: string | null } {
+  const bruto = String(texto ?? '').trim().replace(/\s*[,\/–-]\s*brasil\s*$/i, '').trim();
+  const tentativas = [
+    /^(.+)[,\/](.+)$/,        // "Uberaba, MG", "Uberaba/MG", "Uberaba, Minas Gerais"
+    /^(.+)\s[-–]\s(.+)$/,     // "Uberaba - MG"
+    /^(.+)-([A-Za-z]{2})$/,   // "Uberaba-MG" (só com sigla)
+  ];
+  for (const re of tentativas) {
+    const m = bruto.match(re);
+    if (!m) continue;
+    const uf = ufDeTexto(m[2]);
+    if (uf) return { cidade: normalizar(m[1].replace(/[\s,\/–-]+$/, '')), uf };
+  }
+  return { cidade: normalizar(bruto), uf: null };
+}
+
+/** UF do usuário: o campo `region` se um dia for gravado; senão, a tirada da cidade. */
+export function ufDoUsuario(entry?: Pick<UserDirectoryEntry, 'city' | 'region'> | null): string | null {
+  return ufDeTexto(entry?.region) ?? localDoCadastro(entry?.city).uf;
+}
+
+/** true se o usuário se encaixa em TODOS os critérios preenchidos do filtro. */
+export function correspondeAoFiltro(
+  entry: Pick<UserDirectoryEntry, 'city' | 'region' | 'birthday'> | null | undefined,
+  filtro: AdminNotification['filter'] | undefined,
+): boolean {
+  if (!filtro) return false;
+  if (filtro.city) {
+    // Compara só o nome da cidade, sem acento/maiúscula: "Uberaba" casa com
+    // "Uberaba - MG". Se o admin também escreveu a UF junto, ela vale.
+    const alvo = localDoCadastro(filtro.city);
+    const meu = localDoCadastro(entry?.city);
+    if (!meu.cidade || meu.cidade !== alvo.cidade) return false;
+    if (alvo.uf && ufDoUsuario(entry) !== alvo.uf) return false;
+  }
+  if (filtro.region) {
+    const ufAlvo = ufDeTexto(filtro.region);
+    if (!ufAlvo || ufDoUsuario(entry) !== ufAlvo) return false;
+  }
+  if (filtro.birthdayMonth) {
+    // birthday é "MM-DD" (sem o ano).
+    const mes = Number(String(entry?.birthday ?? '').split('-')[0]);
+    if (mes !== Number(filtro.birthdayMonth)) return false;
+  }
+  return true;
+}
 
 // Mostra os avisos enviados pelo admin (individual, geral ou filtrado) que
 // realmente se aplicam a este usuário e que ele ainda não marcou como
@@ -65,17 +153,7 @@ export default function AdminNotificationsBanner({ uid }: { uid: string }) {
     if (!isFinite(criado) || Date.now() - criado > 30 * 86_400_000) return false;
     if (n.targetType === 'all') return true;
     if (n.targetType === 'individual') return n.targetUserId === uid;
-    if (n.targetType === 'filtered' && n.filter) {
-      if (n.filter.city && myEntry?.city?.toLowerCase() !== n.filter.city.toLowerCase()) return false;
-      if (n.filter.region && myEntry?.region?.toLowerCase() !== n.filter.region.toLowerCase()) return false;
-      if (n.filter.birthdayMonth && myEntry?.birthday) {
-        const month = Number(myEntry.birthday.split('-')[0]);
-        if (month !== n.filter.birthdayMonth) return false;
-      } else if (n.filter.birthdayMonth) {
-        return false;
-      }
-      return true;
-    }
+    if (n.targetType === 'filtered' && n.filter) return correspondeAoFiltro(myEntry, n.filter);
     return false;
   }
 

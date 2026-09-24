@@ -3,13 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { dataLocal } from '../lib/datas';
+import { dataLocal, hojeISO } from '../lib/datas';
 import React, { useState } from 'react';
 import { Plus, Trash2, X, FileText, Download, AlertTriangle, Upload } from 'lucide-react';
 import { FarmDocument, DocumentCategory } from '../types';
 import { format, differenceInCalendarDays } from 'date-fns';
 import { compressImageIfNeeded } from '../lib/imageCompression';
 import { abrirArquivo } from '../lib/abrirArquivo';
+import { useFirebase } from '../contexts/FirebaseContext';
+import { mensagemDeErro } from '../lib/mensagemErro';
 
 interface Props {
   documents: FarmDocument[];
@@ -18,6 +20,22 @@ interface Props {
 }
 
 export default function Documentos({ documents, saveDocument, deleteDocument }: Props) {
+  const { lerArquivoDocumento } = useFirebase();
+  const [abrindo, setAbrindo] = useState<string | null>(null);
+
+  async function abrir(d: FarmDocument) {
+    setAbrindo(d.id);
+    try {
+      const url = await lerArquivoDocumento(d);
+      if (!url) { alert('Arquivo não encontrado. Para anexá-lo de novo, exclua este documento e cadastre-o outra vez com o arquivo.'); return; }
+      if (!abrirArquivo(url, d.fileName)) alert('Não foi possível abrir este arquivo. Ele pode estar corrompido — tente anexá-lo de novo.');
+    } catch {
+      alert('Não foi possível baixar o arquivo. Verifique a internet e tente de novo.');
+    } finally {
+      setAbrindo(null);
+    }
+  }
+
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState<Partial<FarmDocument>>({ category: DocumentCategory.CAR });
   const [file, setFile] = useState<File | null>(null);
@@ -66,6 +84,7 @@ export default function Documentos({ documents, saveDocument, deleteDocument }: 
   }
 
   const today = new Date();
+  const hojeTxt = hojeISO();
   const expiringSoon = documents.filter(d => {
     if (!d.expirationDate) return false;
     return differenceInCalendarDays(dataLocal(d.expirationDate), today) <= 30;
@@ -81,10 +100,12 @@ export default function Documentos({ documents, saveDocument, deleteDocument }: 
       {expiringSoon.length > 0 && (
         <div className="bg-orange-50 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-800 rounded-xl p-3">
           <p className="text-xs font-bold text-orange-700 dark:text-orange-300 flex items-center gap-1.5 mb-1">
-            <AlertTriangle size={14} /> Vencendo em até 30 dias
+            <AlertTriangle size={14} /> Vencidos ou vencendo em até 30 dias
           </p>
           {expiringSoon.map(d => (
-            <p key={d.id} className="text-xs text-orange-700 dark:text-orange-300">{d.title}: vence em {format(dataLocal(d.expirationDate!), 'dd/MM/yyyy')}</p>
+            <p key={d.id} className="text-xs text-orange-700 dark:text-orange-300">
+              {d.title}: {d.expirationDate! < hojeTxt ? 'venceu em' : d.expirationDate === hojeTxt ? 'vence hoje,' : 'vence em'} {format(dataLocal(d.expirationDate!), 'dd/MM/yyyy')}
+            </p>
           ))}
         </div>
       )}
@@ -108,16 +129,20 @@ export default function Documentos({ documents, saveDocument, deleteDocument }: 
             {d.expirationDate && <p className="text-xs text-theme-secondary">Validade: {format(dataLocal(d.expirationDate), 'dd/MM/yyyy')}</p>}
             {d.fileName && <p className="text-xs text-theme-secondary truncate">{d.fileName}</p>}
             <div className="flex gap-3 pt-2">
-              {d.fileUrl && (
+              {(d.fileUrl || d.arquivoSeparado) && (
                 <button
                   type="button"
-                  onClick={() => { if (!abrirArquivo(d.fileUrl, d.fileName)) alert('Não foi possível abrir este arquivo. Ele pode estar corrompido — tente anexá-lo de novo.'); }}
-                  className="text-xs font-semibold text-[var(--primary)] flex items-center gap-1"
+                  disabled={abrindo === d.id}
+                  onClick={() => abrir(d)}
+                  className="text-xs font-semibold text-[var(--primary)] flex items-center gap-1 disabled:opacity-60"
                 >
-                  <Download size={12} /> Abrir arquivo
+                  <Download size={12} /> {abrindo === d.id ? 'Baixando...' : 'Abrir arquivo'}
                 </button>
               )}
-              <button onClick={() => confirm('Excluir este documento (e o arquivo, se houver)?') && deleteDocument(d.id)} className="text-xs font-semibold text-red-400 ml-auto flex items-center gap-1">
+              <button onClick={async () => {
+                if (!confirm('Excluir este documento (e o arquivo, se houver)?')) return;
+                try { await deleteDocument(d.id); } catch (err) { alert(mensagemDeErro(err, 'Não foi possível excluir. Verifique a internet e tente de novo.')); }
+              }} className="text-xs font-semibold text-red-400 ml-auto flex items-center gap-1">
                 <Trash2 size={12} /> Excluir
               </button>
             </div>

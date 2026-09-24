@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { dataLocal } from '../lib/datas';
-import React, { useState, useEffect } from 'react';
+import { dataLocal, hojeISO } from '../lib/datas';
+import React, { useState, useEffect, useRef } from 'react';
 import { Plus, Trash2, X, Sprout, CalendarRange, NotebookPen, Bug, Droplets, AlertTriangle, Syringe } from 'lucide-react';
 import {
   Talhao, TalhaoStatus, AreaUnit,
@@ -134,22 +134,26 @@ function TalhoesTab({ talhoes, onSave, onDelete }: {
   const [isOpen, setIsOpen] = useState(false);
   const [editing, setEditing] = useState<Talhao | null>(null);
   const [form, setForm] = useState<Partial<Talhao>>({ status: TalhaoStatus.ATIVO, areaUnit: AreaUnit.HECTARE });
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   function openNew() {
     setEditing(null);
     setForm({ status: TalhaoStatus.ATIVO, areaUnit: AreaUnit.HECTARE });
+    limparErro();
     setIsOpen(true);
   }
 
   function openEdit(t: Talhao) {
     setEditing(t);
     setForm(t);
+    limparErro();
     setIsOpen(true);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const item: Talhao = {
+      ...(editing || {}), // mantém campos que o formulário não mostra (ex.: propriedade)
       id: editing?.id ?? `talhao_${Date.now()}`,
       name: form.name || `Talhão ${talhoes.length + 1}`,
       area: form.area,
@@ -157,11 +161,10 @@ function TalhoesTab({ talhoes, onSave, onDelete }: {
       currentCrop: form.currentCrop,
       status: form.status ?? TalhaoStatus.ATIVO,
       soilType: form.soilType,
-      notes: form.notes,
+      notes: form.notes || undefined,
       createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   return (
@@ -220,7 +223,8 @@ function TalhoesTab({ talhoes, onSave, onDelete }: {
             <Field label="Tipo de solo">
               <input value={form.soilType ?? ''} onChange={e => setForm({ ...form, soilType: e.target.value })} className={inputCls} />
             </Field>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <NotesField value={form.notes} onChange={notes => setForm({ ...form, notes })} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -237,17 +241,29 @@ function PlanejamentoTab({ cropPlans, talhoes, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [editing, setEditing] = useState<CropPlan | null>(null);
   const [form, setForm] = useState<Partial<CropPlan>>({ cultura: Cultura.SOJA, status: CropPlanStatus.PLANEJADO });
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   function openNew() {
+    setEditing(null);
     setForm({ cultura: Cultura.SOJA, status: CropPlanStatus.PLANEJADO });
+    limparErro();
+    setIsOpen(true);
+  }
+
+  function openEdit(c: CropPlan) {
+    setEditing(c);
+    setForm(c);
+    limparErro();
     setIsOpen(true);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const item: CropPlan = {
-      id: `plan_${Date.now()}`,
+      ...(editing || {}),
+      id: editing?.id ?? `plan_${Date.now()}`,
       talhaoId: form.talhaoId,
       cultura: form.cultura ?? Cultura.SOJA,
       safra: form.safra,
@@ -255,11 +271,10 @@ function PlanejamentoTab({ cropPlans, talhoes, onSave, onDelete }: {
       harvestDateEstimate: form.harvestDateEstimate,
       areaPlanejada: form.areaPlanejada,
       status: form.status ?? CropPlanStatus.PLANEJADO,
-      notes: form.notes,
-      createdAt: new Date().toISOString(),
+      notes: form.notes || undefined,
+      createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   function talhaoName(id?: string) {
@@ -296,7 +311,7 @@ function PlanejamentoTab({ cropPlans, talhoes, onSave, onDelete }: {
                 <td className="p-3 text-theme-secondary">{c.plantingDateEstimate ? format(dataLocal(c.plantingDateEstimate), 'dd/MM/yyyy') : '—'}</td>
                 <td className="p-3 text-theme-secondary">{c.harvestDateEstimate ? format(dataLocal(c.harvestDateEstimate), 'dd/MM/yyyy') : '—'}</td>
                 <td className="p-3"><span className="text-[10px] font-bold px-2 py-1 rounded-full bg-theme-secondary text-theme-secondary">{c.status}</span></td>
-                <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(c.id)}><Trash2 size={14} className="text-red-400" /></button></td>
+                <td className="p-3 text-right whitespace-nowrap"><RowActions onEdit={() => openEdit(c)} onDelete={() => confirm('Excluir?') && onDelete(c.id)} /></td>
               </tr>
             ))}
             {cropPlans.length === 0 && (
@@ -307,7 +322,7 @@ function PlanejamentoTab({ cropPlans, talhoes, onSave, onDelete }: {
       </div>
 
       {isOpen && (
-        <Modal title="Novo Planejamento Agrícola" onClose={() => setIsOpen(false)}>
+        <Modal title={editing ? 'Editar Planejamento Agrícola' : 'Novo Planejamento Agrícola'} onClose={() => setIsOpen(false)}>
           <form onSubmit={handleSubmit} className="space-y-3">
             <Field label="Cultura">
               <select value={form.cultura} onChange={e => setForm({ ...form, cultura: e.target.value as Cultura })} className={inputCls}>
@@ -339,7 +354,8 @@ function PlanejamentoTab({ cropPlans, talhoes, onSave, onDelete }: {
                 {Object.values(CropPlanStatus).map(s => <option key={s} value={s} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>{s}</option>)}
               </select>
             </Field>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <NotesField value={form.notes} onChange={notes => setForm({ ...form, notes })} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -357,7 +373,9 @@ function CadernoTab({ entries, talhoes, onSave, onDelete, activeProperty }: {
   activeProperty?: Property | null;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [editing, setEditing] = useState<FieldLogEntry | null>(null);
   const [form, setForm] = useState<Partial<FieldLogEntry>>({ type: FieldLogType.PLANTIO });
+  const { salvando, erro, salvar, limparErro } = useSalvar();
   const [weatherWarning, setWeatherWarning] = useState<WeatherSnapshot | null>(null);
   const [checkingWeather, setCheckingWeather] = useState(false);
 
@@ -368,31 +386,47 @@ function CadernoTab({ entries, talhoes, onSave, onDelete, activeProperty }: {
   const weatherSensitiveTypes = [FieldLogType.PULVERIZACAO, FieldLogType.APLICACAO_FOLIAR, FieldLogType.CONTROLE_PRAGAS];
 
   useEffect(() => {
-    if (!isOpen || !form.type || !weatherSensitiveTypes.includes(form.type) || !activeProperty?.location) {
+    // O aviso é a previsão de HOJE: só faz sentido para registro de hoje
+    // (editar um registro antigo mostrava o clima de hoje nele).
+    if (!isOpen || !form.type || !weatherSensitiveTypes.includes(form.type) || !activeProperty?.location
+        || (form.date && form.date !== hojeISO())) {
       setWeatherWarning(null);
       return;
     }
     setCheckingWeather(true);
+    // Resposta que chega depois de trocar a data/tipo é descartada.
+    let cancelado = false;
     fetchWeatherSnapshot(activeProperty.location.lat, activeProperty.location.lng)
-      .then(setWeatherWarning)
-      .catch(() => setWeatherWarning(null))
-      .finally(() => setCheckingWeather(false));
+      .then(r => { if (!cancelado) setWeatherWarning(r); })
+      .catch(() => { if (!cancelado) setWeatherWarning(null); })
+      .finally(() => { if (!cancelado) setCheckingWeather(false); });
+    return () => { cancelado = true; setCheckingWeather(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, form.type, activeProperty?.location?.lat, activeProperty?.location?.lng]);
+  }, [isOpen, form.type, form.date, activeProperty?.location?.lat, activeProperty?.location?.lng]);
 
   const relevantAlerts = weatherWarning?.alerts.filter(
     a => a.type === 'chuva_pulverizacao' || a.type === 'vento_aplicacao_aerea',
   ) ?? [];
 
   function openNew() {
+    setEditing(null);
     setForm({ type: FieldLogType.PLANTIO, date: format(new Date(), 'yyyy-MM-dd') });
+    limparErro();
+    setIsOpen(true);
+  }
+
+  function openEdit(entry: FieldLogEntry) {
+    setEditing(entry);
+    setForm(entry);
+    limparErro();
     setIsOpen(true);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const item: FieldLogEntry = {
-      id: `log_${Date.now()}`,
+      ...(editing || {}),
+      id: editing?.id ?? `log_${Date.now()}`,
       talhaoId: form.talhaoId,
       type: form.type ?? FieldLogType.PLANTIO,
       date: form.date || format(new Date(), 'yyyy-MM-dd'),
@@ -401,11 +435,10 @@ function CadernoTab({ entries, talhoes, onSave, onDelete, activeProperty }: {
       quantity: form.quantity,
       gpsLat: form.gpsLat,
       gpsLng: form.gpsLng,
-      notes: form.notes,
-      createdAt: new Date().toISOString(),
+      notes: form.notes || undefined,
+      createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   function useMyLocation() {
@@ -450,7 +483,7 @@ function CadernoTab({ entries, talhoes, onSave, onDelete, activeProperty }: {
                 <td className="p-3 text-theme-secondary">{e.responsavel || '—'}</td>
                 <td className="p-3 text-theme-secondary">{e.product || '—'}{e.quantity ? ` (${e.quantity})` : ''}</td>
                 <td className="p-3 text-theme-secondary text-xs">{e.gpsLat != null ? `${e.gpsLat.toFixed(4)}, ${e.gpsLng!.toFixed(4)}` : '—'}</td>
-                <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(e.id)}><Trash2 size={14} className="text-red-400" /></button></td>
+                <td className="p-3 text-right whitespace-nowrap"><RowActions onEdit={() => openEdit(e)} onDelete={() => confirm('Excluir?') && onDelete(e.id)} /></td>
               </tr>
             ))}
             {entries.length === 0 && (
@@ -461,7 +494,7 @@ function CadernoTab({ entries, talhoes, onSave, onDelete, activeProperty }: {
       </div>
 
       {isOpen && (
-        <Modal title="Novo Registro de Campo" onClose={() => setIsOpen(false)}>
+        <Modal title={editing ? 'Editar Registro de Campo' : 'Novo Registro de Campo'} onClose={() => setIsOpen(false)}>
           <form onSubmit={handleSubmit} className="space-y-3">
             <Field label="Tipo">
               <select value={form.type} onChange={e => setForm({ ...form, type: e.target.value as FieldLogType })} className={inputCls}>
@@ -512,7 +545,8 @@ function CadernoTab({ entries, talhoes, onSave, onDelete, activeProperty }: {
                 <p className="text-xs text-theme-secondary mt-1">{form.gpsLat.toFixed(5)}, {form.gpsLng!.toFixed(5)}</p>
               )}
             </div>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <NotesField value={form.notes} onChange={notes => setForm({ ...form, notes })} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -529,28 +563,39 @@ function PragasTab({ records, talhoes, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [editing, setEditing] = useState<PestRecord | null>(null);
   const [form, setForm] = useState<Partial<PestRecord>>({ pestType: PestType.LAGARTA, infestationLevel: InfestationLevel.BAIXO });
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   function openNew() {
+    setEditing(null);
     setForm({ pestType: PestType.LAGARTA, infestationLevel: InfestationLevel.BAIXO, date: format(new Date(), 'yyyy-MM-dd') });
+    limparErro();
+    setIsOpen(true);
+  }
+
+  function openEdit(r: PestRecord) {
+    setEditing(r);
+    setForm(r);
+    limparErro();
     setIsOpen(true);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const item: PestRecord = {
-      id: `pest_${Date.now()}`,
+      ...(editing || {}),
+      id: editing?.id ?? `pest_${Date.now()}`,
       talhaoId: form.talhaoId,
       pestType: form.pestType ?? PestType.LAGARTA,
       date: form.date || format(new Date(), 'yyyy-MM-dd'),
       infestationLevel: form.infestationLevel ?? InfestationLevel.BAIXO,
       affectedArea: form.affectedArea,
       controlAction: form.controlAction,
-      notes: form.notes,
-      createdAt: new Date().toISOString(),
+      notes: form.notes || undefined,
+      createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   function talhaoName(id?: string) {
@@ -592,7 +637,7 @@ function PragasTab({ records, talhoes, onSave, onDelete }: {
                 <td className="p-3 text-theme-secondary">{talhaoName(r.talhaoId)}</td>
                 <td className="p-3"><span className={`text-[10px] font-bold px-2 py-1 rounded-full ${levelColor[r.infestationLevel]}`}>{r.infestationLevel}</span></td>
                 <td className="p-3 text-theme-secondary">{r.controlAction || '—'}</td>
-                <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(r.id)}><Trash2 size={14} className="text-red-400" /></button></td>
+                <td className="p-3 text-right whitespace-nowrap"><RowActions onEdit={() => openEdit(r)} onDelete={() => confirm('Excluir?') && onDelete(r.id)} /></td>
               </tr>
             ))}
             {records.length === 0 && (
@@ -603,7 +648,7 @@ function PragasTab({ records, talhoes, onSave, onDelete }: {
       </div>
 
       {isOpen && (
-        <Modal title="Novo Registro de Praga" onClose={() => setIsOpen(false)}>
+        <Modal title={editing ? 'Editar Registro de Praga' : 'Novo Registro de Praga'} onClose={() => setIsOpen(false)}>
           <form onSubmit={handleSubmit} className="space-y-3">
             <Field label="Tipo de praga">
               <select value={form.pestType} onChange={e => setForm({ ...form, pestType: e.target.value as PestType })} className={inputCls}>
@@ -632,7 +677,8 @@ function PragasTab({ records, talhoes, onSave, onDelete }: {
             <Field label="Ação de controle">
               <input value={form.controlAction ?? ''} onChange={e => setForm({ ...form, controlAction: e.target.value })} className={inputCls} />
             </Field>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <NotesField value={form.notes} onChange={notes => setForm({ ...form, notes })} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -655,6 +701,7 @@ function PulverizacaoTab({ sprays, talhoes, activeProperty, onSave, onDelete }: 
   const [editing, setEditing] = useState<ScheduledSpray | null>(null);
   const [form, setForm] = useState<Partial<ScheduledSpray>>({ status: SprayStatus.PROGRAMADA });
   const [weatherWarning, setWeatherWarning] = useState<WeatherSnapshot | null>(null);
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   // O aviso de clima só faz sentido pra data de HOJE — a previsão que
   // consultamos aqui é a do dia atual, não uma previsão de longo prazo
@@ -679,18 +726,21 @@ function PulverizacaoTab({ sprays, talhoes, activeProperty, onSave, onDelete }: 
   function openNew() {
     setEditing(null);
     setForm({ status: SprayStatus.PROGRAMADA, scheduledDate: format(new Date(), 'yyyy-MM-dd') });
+    limparErro();
     setIsOpen(true);
   }
 
   function openEdit(s: ScheduledSpray) {
     setEditing(s);
     setForm(s);
+    limparErro();
     setIsOpen(true);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const item: ScheduledSpray = {
+      ...(editing || {}),
       id: editing?.id ?? `spray_${Date.now()}`,
       talhaoId: form.talhaoId,
       scheduledDate: form.scheduledDate || format(new Date(), 'yyyy-MM-dd'),
@@ -706,8 +756,7 @@ function PulverizacaoTab({ sprays, talhoes, activeProperty, onSave, onDelete }: 
       notes: form.notes,
       createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   const statusColor: Record<string, string> = {
@@ -822,10 +871,7 @@ function PulverizacaoTab({ sprays, talhoes, activeProperty, onSave, onDelete }: 
             <Field label="Observações">
               <textarea value={form.notes ?? ''} onChange={e => setForm({ ...form, notes: e.target.value })} rows={2} className={inputCls} />
             </Field>
-            <div className="flex gap-2 pt-2">
-              <button type="submit" className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm">Salvar</button>
-              <button type="button" onClick={() => setIsOpen(false)} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary bg-theme-card text-theme-primary">Cancelar</button>
-            </div>
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -840,27 +886,38 @@ function IrrigacaoTab({ records, talhoes, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [editing, setEditing] = useState<IrrigationRecord | null>(null);
   const [form, setForm] = useState<Partial<IrrigationRecord>>({ method: IrrigationMethod.ASPERSAO });
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   function openNew() {
+    setEditing(null);
     setForm({ method: IrrigationMethod.ASPERSAO, date: format(new Date(), 'yyyy-MM-dd') });
+    limparErro();
+    setIsOpen(true);
+  }
+
+  function openEdit(r: IrrigationRecord) {
+    setEditing(r);
+    setForm(r);
+    limparErro();
     setIsOpen(true);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const item: IrrigationRecord = {
-      id: `irrig_${Date.now()}`,
+      ...(editing || {}),
+      id: editing?.id ?? `irrig_${Date.now()}`,
       talhaoId: form.talhaoId,
       method: form.method ?? IrrigationMethod.ASPERSAO,
       date: form.date || format(new Date(), 'yyyy-MM-dd'),
       durationHours: form.durationHours,
       waterVolume: form.waterVolume,
-      notes: form.notes,
-      createdAt: new Date().toISOString(),
+      notes: form.notes || undefined,
+      createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   function talhaoName(id?: string) {
@@ -895,7 +952,7 @@ function IrrigacaoTab({ records, talhoes, onSave, onDelete }: {
                 <td className="p-3 text-theme-secondary">{talhaoName(r.talhaoId)}</td>
                 <td className="p-3 text-theme-secondary">{r.durationHours != null ? `${r.durationHours}h` : '—'}</td>
                 <td className="p-3 text-theme-secondary">{r.waterVolume != null ? `${r.waterVolume} L` : '—'}</td>
-                <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(r.id)}><Trash2 size={14} className="text-red-400" /></button></td>
+                <td className="p-3 text-right whitespace-nowrap"><RowActions onEdit={() => openEdit(r)} onDelete={() => confirm('Excluir?') && onDelete(r.id)} /></td>
               </tr>
             ))}
             {records.length === 0 && (
@@ -906,7 +963,7 @@ function IrrigacaoTab({ records, talhoes, onSave, onDelete }: {
       </div>
 
       {isOpen && (
-        <Modal title="Novo Registro de Irrigação" onClose={() => setIsOpen(false)}>
+        <Modal title={editing ? 'Editar Registro de Irrigação' : 'Novo Registro de Irrigação'} onClose={() => setIsOpen(false)}>
           <form onSubmit={handleSubmit} className="space-y-3">
             <Field label="Método">
               <select value={form.method} onChange={e => setForm({ ...form, method: e.target.value as IrrigationMethod })} className={inputCls}>
@@ -932,7 +989,8 @@ function IrrigacaoTab({ records, talhoes, onSave, onDelete }: {
                 <input type="number" step="1" value={form.waterVolume ?? ''} onChange={e => setForm({ ...form, waterVolume: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
               </Field>
             </div>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <NotesField value={form.notes} onChange={notes => setForm({ ...form, notes })} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -967,11 +1025,66 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function SubmitRow({ onCancel }: { onCancel: () => void }) {
+function NotesField({ value, onChange }: { value?: string; onChange: (v: string) => void }) {
   return (
-    <div className="flex gap-2 pt-2">
-      <button type="submit" className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm">Salvar</button>
-      <button type="button" onClick={onCancel} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary bg-theme-card text-theme-primary">Cancelar</button>
-    </div>
+    <Field label="Observações">
+      <textarea value={value ?? ''} onChange={e => onChange(e.target.value)} rows={2} className={inputCls} />
+    </Field>
+  );
+}
+
+function RowActions({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => void }) {
+  return (
+    <span className="inline-flex items-center gap-3">
+      <button type="button" onClick={onEdit} className="text-xs font-semibold text-theme-secondary">Editar</button>
+      <button type="button" onClick={onDelete} title="Excluir"><Trash2 size={14} className="text-red-400" /></button>
+    </span>
+  );
+}
+
+// O erro do Firestore chega como JSON técnico; mostra uma frase clara.
+function mensagemErroSalvar(err: unknown): string {
+  const txt = err instanceof Error ? err.message : String(err ?? '');
+  // Conta com acesso só de consulta: a mensagem do app já diz o motivo.
+  if (/somente para consulta/i.test(txt)) return txt;
+  if (/permission|insufficient/i.test(txt)) return 'Não foi possível salvar: o servidor recusou a gravação (sem permissão).';
+  if (/offline|unavailable|network|failed to fetch|deadline/i.test(txt)) return 'Não foi possível salvar: sem conexão com o servidor. Confira a internet e tente de novo.';
+  return 'Não foi possível salvar. Tente de novo.';
+}
+
+// Trava contra clique duplo + erro visível: o formulário só fecha se salvou.
+function useSalvar() {
+  const trava = useRef(false);
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  async function salvar(acao: () => Promise<void>, aoSalvar: () => void) {
+    if (trava.current) return;
+    trava.current = true;
+    setSalvando(true);
+    setErro(null);
+    try {
+      await acao();
+      aoSalvar();
+    } catch (err) {
+      setErro(mensagemErroSalvar(err));
+    } finally {
+      trava.current = false;
+      setSalvando(false);
+    }
+  }
+  return { salvando, erro, salvar, limparErro: () => setErro(null) };
+}
+
+function SubmitRow({ onCancel, salvando = false, erro = null }: { onCancel: () => void; salvando?: boolean; erro?: string | null }) {
+  return (
+    <>
+      {erro && (
+        <p role="alert" className="text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-2">{erro}</p>
+      )}
+      <div className="flex gap-2 pt-2">
+        <button type="submit" disabled={salvando} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">{salvando ? 'Salvando...' : 'Salvar'}</button>
+        <button type="button" onClick={onCancel} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary bg-theme-card text-theme-primary">Cancelar</button>
+      </div>
+    </>
   );
 }

@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ehBovino } from '../lib/bovinos';
 import { dataLocal } from '../lib/datas';
 import React, { useState } from 'react';
 import { 
   Plus, Search, Edit3, Trash2, Map as MapIcon, Users, Activity, X, Camera, Scan, 
   Info, CheckCircle2, ThermometerSun, Leaf, ArrowLeft, Beef, Sparkles, AlertCircle
 } from 'lucide-react';
-import { Pasture, Animal, FarmSettings } from '../types';
+import { Pasture, Animal, FarmSettings, AnimalCategory } from '../types';
 import { PASTURE_TYPES } from '../constants';
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'motion/react';
@@ -17,6 +18,22 @@ import { CloudSun, Wind, Droplets } from 'lucide-react';
 import AIAnalyzer from './AIAnalyzer';
 import { authFetch } from '../lib/authFetch';
 import AdCarousel from './AdCarousel';
+
+// A capacidade do pasto é em cabeças de BOVINOS: outras espécies aparecem
+// à parte (ver src/lib/bovinos.ts).
+
+// Mensagem clara quando o Firestore recusa a gravação (ex.: conta em modo
+// somente leitura → "permission-denied"; handleFirestoreError relança o
+// erro com o texto original dentro).
+function mensagemErroSalvar(err: unknown, acao: 'salvar' | 'excluir' = 'salvar'): string {
+  const texto = err instanceof Error ? err.message : String(err);
+  // Conta com acesso só de consulta: a mensagem do app já diz o motivo.
+  if (/somente para consulta/i.test(texto)) return texto;
+  if (/permission|insufficient/i.test(texto)) {
+    return `Não foi possível ${acao}: sua conta está sem permissão para alterar dados (somente leitura). Nada foi alterado.`;
+  }
+  return `Não foi possível ${acao}. Nada foi alterado — confira a internet e tente de novo.`;
+}
 
 interface Props {
   pastures: Pasture[];
@@ -33,6 +50,8 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
   const [selectedPastureForAnalysis, setSelectedPastureForAnalysis] = useState<Pasture | null>(null);
   const [editingPasture, setEditingPasture] = useState<Pasture | null>(null);
   const [season, setSeason] = useState<'aguas' | 'seca'>('aguas');
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // AI Capacity Estimator state inside Form
   const [isEstimatingCapacity, setIsEstimatingCapacity] = useState(false);
@@ -52,10 +71,17 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
     purpose: 'engorda'
   });
 
+  // Cabeças de bovinos no pasto (é o que a capacidade mede).
   const getStockingRate = (pastureId: string) => {
     return animals
-      .filter(a => a.currentPastureId === pastureId && !a.isSold)
-      .reduce((acc, curr) => acc + curr.quantity, 0);
+      .filter(a => a.currentPastureId === pastureId && !a.isSold && ehBovino(a))
+      .reduce((acc, curr) => acc + (curr.quantity || 0), 0);
+  };
+  // Cabeças de outras espécies no mesmo pasto — só informadas, não entram na lotação.
+  const getOtherSpeciesCount = (pastureId: string) => {
+    return animals
+      .filter(a => a.currentPastureId === pastureId && !a.isSold && !ehBovino(a))
+      .reduce((acc, curr) => acc + (curr.quantity || 0), 0);
   };
 
   const filteredPastures = pastures.filter(p => 
@@ -63,7 +89,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
     p.number.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (formData.grassTypes?.length === 0) {
       alert('Selecione pelo menos um tipo de capim.');
@@ -89,7 +115,20 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
       stockingHistory: editingPasture?.stockingHistory || []
     };
 
-    onAdd(newPasture);
+    // Espera a gravação: se o Firestore recusar (ex.: conta somente
+    // leitura), o formulário continua aberto com o erro — antes fechava
+    // como se tivesse salvo.
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      await onAdd(newPasture);
+    } catch (err) {
+      console.error('Erro ao salvar pasto:', err);
+      setSaveError(mensagemErroSalvar(err));
+      return;
+    } finally {
+      setIsSaving(false);
+    }
     setIsFormOpen(false);
     setEditingPasture(null);
     setCapacityJustification('');
@@ -152,6 +191,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
     setEditingPasture(pasture);
     setFormData(pasture);
     setCapacityJustification('');
+    setSaveError(null);
     setIsFormOpen(true);
   };
 
@@ -162,17 +202,29 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
       return;
     }
     if (confirm('Deseja excluir este pasto?')) {
-      await onDelete(id);
+      try {
+        await onDelete(id);
+      } catch (err) {
+        console.error('Erro ao excluir pasto:', err);
+        alert(mensagemErroSalvar(err, 'excluir'));
+      }
     }
   };
 
-  const handleAIResult = (result: any) => {
+  const handleAIResult = async (result: any) => {
     if (selectedPastureForAnalysis) {
       const updatedPasture: Pasture = {
         ...selectedPastureForAnalysis,
         aiAnalysis: { ...result, timestamp: new Date().toISOString() }
       };
-      onAdd(updatedPasture);
+      // Espera a gravação; se falhar, o erro aparece na janela da análise
+      // (que continua aberta) em vez de sumir como se tivesse salvo.
+      try {
+        await onAdd(updatedPasture);
+      } catch (err) {
+        console.error('Erro ao salvar análise do pasto:', err);
+        throw new Error(mensagemErroSalvar(err));
+      }
     } else {
       // Escanear pasto cria um pasto NOVO — nunca sobrescreve o que estava em edição.
       setEditingPasture(null);
@@ -181,6 +233,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
         grassTypes: [result.grassType],
         name: `Pasto ${result.grassType}`
       });
+      setSaveError(null);
       setIsFormOpen(true);
     }
     setSelectedPastureForAnalysis(null);
@@ -272,6 +325,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
             onClick={() => {
               setEditingPasture(null);
               setFormData({ number: '', name: '', grassTypes: [], capacityAguas: 0, capacitySeca: 0, size: 0 });
+              setSaveError(null);
               setIsFormOpen(true);
             }}
             className="btn-primary flex-1 md:flex-none flex items-center justify-center gap-2 text-sm"
@@ -286,6 +340,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredPastures.map((pasture) => {
           const count = getStockingRate(pasture.id);
+          const outrasEspecies = getOtherSpeciesCount(pasture.id);
           const limit = season === 'aguas' ? pasture.capacityAguas : pasture.capacitySeca;
           const pct = limit > 0 ? (count / limit) * 100 : 0;
           
@@ -350,7 +405,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                 {/* stocking rate progress bar */}
                 <div className="space-y-1 pt-2 border-t border-theme bg-theme-card text-theme-primary">
                   <div className="flex justify-between text-xs font-bold">
-                    <span className="text-theme-secondary">Lotação Atual ({season === 'aguas' ? 'Águas' : 'Seca'})</span>
+                    <span className="text-theme-secondary">Lotação de bovinos ({season === 'aguas' ? 'Águas' : 'Seca'})</span>
                     <span className={pct > 100 ? 'text-red-500' : 'text-theme-primary'}>
                       {count} / {limit} cab. ({pct.toFixed(0)}%)
                     </span>
@@ -361,6 +416,11 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                       style={{ width: `${Math.min(100, pct)}%` }}
                     />
                   </div>
+                  {outrasEspecies > 0 && (
+                    <p className="text-[10px] text-theme-secondary">
+                      + {outrasEspecies} cab. de outras espécies (ovinos, caprinos, equinos, aves) — não entram nesta conta.
+                    </p>
+                  )}
                 </div>
 
                 {/* AI technical insights if scanned */}
@@ -377,16 +437,19 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                     </div>
 
                     <div className="flex flex-wrap gap-2">
-                      <div className={`p-2 rounded-xl flex items-center gap-2 border ${pasture.aiAnalysis.isTimeToTakeOutCattle ? 'bg-orange-50 dark:bg-orange-950/30 border-orange-100 dark:border-orange-800 text-orange-700 dark:text-orange-300' : 'bg-slate-50 border-slate-100 text-theme-primary'}`}>
-                        <span className="text-[10px] font-bold">{pasture.aiAnalysis.isTimeToTakeOutCattle ? '🚨 Saída Urgente (Pastejo Limite)' : '✅ Em Pastoreio'}</span>
-                      </div>
+                      {/* Só mostra o status se a IA respondeu sim/não — campo ausente não vira "Em Pastoreio". */}
+                      {typeof pasture.aiAnalysis.isTimeToTakeOutCattle === 'boolean' && (
+                        <div className={`p-2 rounded-xl flex items-center gap-2 border ${pasture.aiAnalysis.isTimeToTakeOutCattle ? 'bg-orange-50 dark:bg-orange-950/30 border-orange-100 dark:border-orange-800 text-orange-700 dark:text-orange-300' : 'bg-slate-50 dark:bg-white/10 border-slate-100 dark:border-white/15 text-theme-primary'}`}>
+                          <span className="text-[10px] font-bold">{pasture.aiAnalysis.isTimeToTakeOutCattle ? '🚨 Saída Urgente (Pastejo Limite)' : '✅ Em Pastoreio'}</span>
+                        </div>
+                      )}
                       <div className="p-2 rounded-xl bg-[var(--primary)]/5 border border-[var(--primary)]/10 text-theme-primary flex items-center gap-2">
                         <Activity size={12} />
-                        <span className="text-[10px] font-bold">Estimado: {pasture.aiAnalysis.heightCm}cm | {pasture.aiAnalysis.crudeProtein} PB | {pasture.aiAnalysis.ndt} NDT</span>
+                        <span className="text-[10px] font-bold">Estimado: {pasture.aiAnalysis.heightCm != null ? `${pasture.aiAnalysis.heightCm}cm` : '— cm'} | {pasture.aiAnalysis.crudeProtein || '—'} PB | {pasture.aiAnalysis.ndt || '—'} NDT</span>
                       </div>
                     </div>
 
-                    <p className="text-[11px] text-theme-secondary italic leading-tight"><strong>Observação da IA:</strong> {pasture.aiAnalysis.technicalJustification}</p>
+                    <p className="text-[11px] text-theme-secondary italic leading-tight"><strong>Observação da IA:</strong> {pasture.aiAnalysis.technicalJustification || '—'}</p>
                     <p className="text-[9px] text-theme-secondary">Altura, proteína (PB) e NDT estimados por imagem — não é laudo nem análise de laboratório.</p>
                   </div>
                 )}
@@ -486,18 +549,19 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                   </select>
                 </div>
 
-                <div className="col-span-1">
+                {/* Linha inteira: em 360 px, data + hora não cabiam em meia coluna. */}
+                <div className="col-span-2">
                   <label className="text-xs font-bold uppercase text-theme-secondary mb-1 block">Próximo Remanejo (opcional)</label>
                   <div className="flex gap-2">
                     <input
                       type="date"
-                      className="flex-1 px-4 py-2 bg-theme-card border border-theme rounded-xl focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none font-bold text-theme-primary"
+                      className="flex-1 min-w-0 px-3 py-2 bg-theme-card border border-theme rounded-xl focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none font-bold text-theme-primary"
                       value={formData.nextRotationDate || ''}
                       onChange={(e) => setFormData({...formData, nextRotationDate: e.target.value || undefined})}
                     />
                     <input
                       type="time"
-                      className="w-28 px-2 py-2 bg-theme-card border border-theme rounded-xl focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none font-bold text-theme-primary"
+                      className="w-24 sm:w-28 shrink-0 px-2 py-2 bg-theme-card border border-theme rounded-xl focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none font-bold text-theme-primary"
                       value={formData.nextRotationTime || ''}
                       onChange={(e) => setFormData({...formData, nextRotationTime: e.target.value || undefined})}
                     />
@@ -611,6 +675,12 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                 </div>
               </div>
 
+              {saveError && (
+                <p role="alert" className="p-3 rounded-xl text-xs font-bold bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300">
+                  {saveError}
+                </p>
+              )}
+
               <div className="pt-4 flex gap-3">
                 <button 
                   type="button" 
@@ -621,9 +691,10 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                 </button>
                 <button 
                   type="submit"
-                  className="btn-primary flex-1"
+                  disabled={isSaving}
+                  className="btn-primary flex-1 disabled:opacity-50"
                 >
-                  Salvar Pasto
+                  {isSaving ? 'Salvando...' : 'Salvar Pasto'}
                 </button>
               </div>
             </form>

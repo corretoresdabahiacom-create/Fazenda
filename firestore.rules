@@ -591,6 +591,17 @@ service cloud.firestore {
         allow update: if canWrite(userId) && isValidFase9Record(incoming());
         allow delete: if canWrite(userId);
       }
+
+      // Arquivo anexado a um documento, guardado à parte para a lista de
+      // documentos não baixar todos os arquivos ao abrir o app.
+      match /documentFiles/{fileId} {
+        allow get: if isOwner(userId);
+        allow create, update: if canWrite(userId) && isValidId(fileId)
+          && incoming().id == fileId
+          && incoming().fileUrl is string
+          && incoming().fileUrl.size() <= 1000000;
+        allow delete: if canWrite(userId);
+      }
     }
 
     // -------------------------------------------------------------------------

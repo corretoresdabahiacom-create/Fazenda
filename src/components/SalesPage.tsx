@@ -200,11 +200,12 @@ export default function SalesPage({ onClose, onStartTrial }: Props) {
         <h2 className="font-serif italic font-bold text-2xl text-theme-primary text-center mb-2">Escolha o plano do tamanho da sua operação</h2>
         <p className="text-theme-secondary text-sm text-center mb-10">3 dias grátis em qualquer plano, sem cartão — depois, mais 7 dias podendo cancelar sem cobrança.</p>
         <div className="grid md:grid-cols-4 gap-4">
-          {([PlanTier.UMA_FAZENDA, PlanTier.TRES_FAZENDAS, PlanTier.CINCO_FAZENDAS] as PlanTier[]).map((plan, i) => (
-            <div key={plan} className={`rounded-2xl border p-5 flex flex-col ${i === 1 ? 'border-[var(--primary)] shadow-lg relative' : 'border-theme'}`}>
-              {i === 1 && <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-[var(--primary)] text-white text-[10px] font-bold px-3 py-1 rounded-full">MAIS ESCOLHIDO</span>}
+          {([PlanTier.UMA_FAZENDA, PlanTier.TRES_FAZENDAS, PlanTier.CINCO_FAZENDAS] as PlanTier[]).map((plan) => (
+            // Sem selo "MAIS ESCOLHIDO" nem destaque: nenhum dado de
+            // vendas sustentava essa afirmação.
+            <div key={plan} className="rounded-2xl border border-theme p-5 flex flex-col">
               <h3 className="font-bold text-theme-primary text-sm mb-1">{plan}</h3>
-              <p className="text-2xl font-bold text-[var(--primary)] mb-4">R$ {PLAN_PRICES[plan]?.toFixed(2)}<span className="text-xs font-normal text-theme-secondary">/mês</span></p>
+              <p className="text-2xl font-bold text-[var(--primary)] mb-4">{PLAN_PRICES[plan]?.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}<span className="text-xs font-normal text-theme-secondary">/mês</span></p>
               <ul className="space-y-2 text-xs text-theme-secondary mb-6 flex-1">
                 <li className="flex items-center gap-1.5"><CheckCircle2 size={14} className="text-[var(--primary)]" /> Todos os módulos inclusos</li>
                 <li className="flex items-center gap-1.5"><CheckCircle2 size={14} className="text-[var(--primary)]" /> Central de Obrigações</li>

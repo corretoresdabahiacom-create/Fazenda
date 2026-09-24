@@ -24,10 +24,9 @@ const SECTIONS: Section[] = [
     title: 'Painel',
     content: [
       'Visão geral da fazenda: gastos totais, total de animais, custo por cabeça e ganho de peso mensal.',
-      'O card "Sugestão Inteligente" traz um conselho automático baseado nos seus dados — clique em "Atualizar Conselho" para gerar um novo.',
       'O card de data (com o ícone de sol/nuvem) é clicável e leva direto para o Clima Agora.',
       'Se a cidade não estiver informada, aparece o link "Detectar minha localização" — pede permissão do navegador e preenche sozinho, via GPS.',
-      'O painel "Alertas Climáticos" mostra restrições do dia (chuva forte, vento, calor, geada) para a propriedade ativa — depende da localização estar cadastrada em Propriedades.',
+      'O painel "Alertas Climáticos" mostra restrições do dia (chuva forte, vento, calor, geada) para a propriedade ativa — usa a localização cadastrada em Propriedades; se a propriedade não tiver, usa a localização salva pelo botão "Detectar localização" do Painel.',
       'O painel "Outros módulos" resume Financeiro, Agricultura, Pecuária Profissional, Máquinas e Documentos, com atalho direto ao clicar em cada card.',
     ],
   },
@@ -148,7 +147,7 @@ const SECTIONS: Section[] = [
     title: 'Estoque Suprimentos',
     content: [
       'Controle de insumos (sal, ração, sementes) e equipamentos, com quantidade, fornecedor e histórico de movimentação.',
-      'Defina estoque mínimo e crítico em cada item para receber alertas visuais quando a quantidade cair muito.',
+      'Defina estoque mínimo e crítico em cada item para receber alertas visuais quando a quantidade cair muito. Com a data de validade preenchida, o item também aparece em destaque quando faltar 30 dias ou menos para vencer (ou se já tiver vencido).',
     ],
   },
   {
@@ -203,8 +202,9 @@ const SECTIONS: Section[] = [
     icon: Settings,
     title: 'Configurações',
     content: [
-      'Nome da fazenda, cidade/região (usada para cálculos climáticos), data de aniversário (opcional) e outras preferências gerais do sistema.',
-      'Pouco depois do login, o app pede sozinho a permissão de notificação — não precisa procurar o botão. O botão "Ativar notificações push" continua disponível para ativar manualmente a qualquer momento, e há uma opção logo abaixo dele para desligar esse pedido automático, se preferir.',
+      'Nome da fazenda, cidade/região, data de aniversário (opcional) e outras preferências gerais do sistema.',
+      'A cidade aparece no Painel e no relatório em PDF, já vem preenchida na busca de Cotações e é usada pelo administrador para enviar avisos por cidade. O nome da cidade não é usado no clima: os Alertas Climáticos usam as coordenadas cadastradas em Propriedades ou, sem elas, as salvas pelo botão "Detectar localização" do Painel.',
+      'Pouco depois do login, o app tenta pedir sozinho a permissão de notificação. Alguns navegadores (Firefox e o Safari do iPhone/iPad) só mostram esse pedido depois de um toque seu — nesses, use o botão "Ativar notificações push" em Configurações. Há uma opção logo abaixo dele para desligar o pedido automático, se preferir.',
     ],
   },
   {
@@ -240,7 +240,7 @@ const SECTIONS: Section[] = [
     icon: CloudSun,
     title: 'Clima Agora',
     content: [
-      'Previsão do tempo completa para a sua região, embutida diretamente dentro do Fazenda — sem precisar sair do aplicativo.',
+      'Previsão do tempo do site Clima Agora, aberta dentro do Agro Gestão — sem precisar sair do aplicativo.',
     ],
   },
   {
@@ -257,7 +257,6 @@ const SECTIONS: Section[] = [
     title: 'Alternância de tema (ícone de lua/sol no topo)',
     content: [
       'Alterna entre modo verde (escuro) e modo claro. O padrão do sistema é o modo verde.',
-      'Algumas telas mais antigas mantêm sempre o visual claro original, mesmo com o modo escuro ativado no restante do aplicativo — isso é proposital, para garantir que o texto continue sempre legível nelas.',
     ],
   },
   {
@@ -278,8 +277,8 @@ const SECTIONS: Section[] = [
       'Na tela de Cotações, a seção "Cotações por Estado" abre e fecha inteira pelo cabeçalho — vem recolhida para não encher a tela.',
       'Aberta, os 27 estados aparecem numa grade compacta. Clique num deles e o painel com os produtos abre logo abaixo, em largura total.',
       'Dentro de cada produto, a tabela mostra preço, data e fonte de cada praça. O aviso "Atenção à data" avisa quando as linhas não são todas do mesmo dia — parte da diferença de preço pode ser só o tempo passado.',
-      'Estados sem nenhum produto aparecem com a explicação de que é limitação das fontes, não do aplicativo. Nunca inventamos um número para preencher.',
-      'Administradores veem o botão "Admin" dentro de cada estado, para cadastrar um preço pesquisado localmente. Ele entra na mesma tabela, identificado como "Adicionado manualmente".',
+      'Estado sem nenhum produto mostra quais fontes foram consultadas. Se alguma fonte não respondeu na hora, a tela avisa que ela está indisponível agora, em vez de dizer que não há produto. Nunca inventamos um número para preencher.',
+      'Administradores veem o botão "Admin" dentro de cada estado, para cadastrar um preço pesquisado localmente, com a data da cotação. Ele entra na mesma tabela, identificado como "Adicionado manualmente".',
     ],
   },
   {

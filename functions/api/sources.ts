@@ -21,6 +21,7 @@
 // respondeu, junto com quantos itens trouxe e a data que ela publicou.
 
 import { PREPARED_ADAPTERS } from './adapters-status';
+import { requireAdmin } from './_googleAuth';
 
 type StatusFonte = 'ok' | 'sem_dado' | 'indisponivel';
 
@@ -183,7 +184,7 @@ async function verificar(origin: string, def: DefinicaoFonte): Promise<FonteVeri
   }
 }
 
-export const onRequestGet: PagesFunction = async (context) => {
+export const onRequestGet: PagesFunction<{ FIREBASE_PROJECT_ID?: string }> = async (context) => {
   const url = new URL(context.request.url);
   const origin = url.origin;
   // Esta verificação dispara uma consulta a CADA fonte, e cada uma
@@ -198,7 +199,13 @@ export const onRequestGet: PagesFunction = async (context) => {
   const cache = (caches as any).default;
   const chave = new Request('https://cache.internal/sources-v2', context.request);
   const forcar = url.searchParams.has('refresh');
-  if (!forcar) {
+  if (forcar) {
+    // Forçar a medição dispara as 11 fontes de uma vez. Antes qualquer
+    // pessoa, sem login, podia repetir ?refresh=1 em loop e o app raspava
+    // os sites das fontes a cada chamada. Só o Painel Admin usa isso.
+    const admin = await requireAdmin(context.request, context.env);
+    if (admin instanceof Response) return admin;
+  } else {
     try {
       const guardada = await cache.match(chave);
       if (guardada) return guardada;

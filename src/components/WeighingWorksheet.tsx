@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ehBovino } from '../lib/bovinos';
 import { dataLocal } from '../lib/datas';
 import React, { useState, useEffect } from 'react';
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -29,13 +30,26 @@ const colStyles = [
   { width: '140px', minWidth: '140px', maxWidth: '140px' },
   { width: '165px', minWidth: '165px', maxWidth: '165px' },
   { width: '150px', minWidth: '150px', maxWidth: '150px' }, // Peso (kg)/ Animal
-  { width: '165px', minWidth: '165px', maxWidth: '165px' }, // Divisão por 15
+  { width: '165px', minWidth: '165px', maxWidth: '165px' }, // Arrobas (peso vivo ÷ 30)
   { width: '175px', minWidth: '175px', maxWidth: '175px' }, // Média @/Animal
   { width: '165px', minWidth: '165px', maxWidth: '165px' }, // Valor da Arroba
   { width: '190px', minWidth: '190px', maxWidth: '190px' }, // Valor parcial/ animal
   { width: '200px', minWidth: '200px', maxWidth: '200px' }, // Total Geral
   { width: '60px', minWidth: '60px', maxWidth: '60px' },    // Ações
 ];
+
+// Mensagem clara quando o Firestore recusa a gravação (ex.: conta em modo
+// somente leitura → "permission-denied"; handleFirestoreError relança o
+// erro com o texto original dentro).
+function mensagemErroSalvar(err: unknown, acao: 'salvar' | 'excluir' = 'salvar'): string {
+  const texto = err instanceof Error ? err.message : String(err);
+  // Conta com acesso só de consulta: a mensagem do app já diz o motivo.
+  if (/somente para consulta/i.test(texto)) return texto;
+  if (/permission|insufficient/i.test(texto)) {
+    return `Não foi possível ${acao}: sua conta está sem permissão para alterar dados (somente leitura). Nada foi alterado.`;
+  }
+  return `Não foi possível ${acao}. Nada foi alterado — confira a internet e tente de novo.`;
+}
 
 export default function WeighingWorksheet() {
   const { weighingSheets, saveWeighingSheet, deleteWeighingSheet, animals, pastures } = useFirebase();
@@ -53,6 +67,11 @@ export default function WeighingWorksheet() {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [analiseResultado, setAnaliseResultado] = useState<{ totalExato: number; totalArredondado: number; margemPct: number; direcao: 'igual' | 'maior' | 'menor' } | null>(null);
   const [activeTab, setActiveTab] = useState<'sheets' | 'editor'>('sheets');
+  const [isCreating, setIsCreating] = useState(false);
+
+  // Planilha aberta já existe no servidor? (uma nova, ainda não salva, não
+  // tem o que excluir).
+  const activeSheetSaved = !!activeSheetId && weighingSheets.some(s => s.id === activeSheetId);
 
   // Load selected sheet
   useEffect(() => {
@@ -67,7 +86,8 @@ export default function WeighingWorksheet() {
   }, [activeSheetId, weighingSheets]);
 
   // Create new blank sheet
-  const handleCreateNewSheet = () => {
+  const handleCreateNewSheet = async () => {
+    if (isCreating) return;
     const newId = `sheet_${Date.now()}`;
     const todayStr = new Date().toLocaleDateString('pt-BR');
     const newSheet: WeighingSheet = {
@@ -80,8 +100,19 @@ export default function WeighingWorksheet() {
       notes: ''
     };
     
-    // We instantly save it to firebase
-    saveWeighingSheet(newSheet);
+    // Salva na hora e ESPERA a resposta: se o Firestore recusar (ex.:
+    // conta somente leitura), avisa e não abre uma planilha que não existe.
+    setIsCreating(true);
+    try {
+      await saveWeighingSheet(newSheet);
+    } catch (err) {
+      console.error('Erro ao criar planilha:', err);
+      alert(mensagemErroSalvar(err));
+      return;
+    } finally {
+      setIsCreating(false);
+    }
+    setAnaliseResultado(null);
     setActiveSheetId(newId);
     setSheetName(newSheet.name);
     setSheetRows(newSheet.rows);
@@ -91,10 +122,11 @@ export default function WeighingWorksheet() {
 
   // Auto-populate from animal lots
   const handlePopulateFromLots = (pastureId: string) => {
-    // Só lotes ainda na fazenda (vendidos não entram na pesagem).
-    const lotAnimals = animals.filter(a => a.currentPastureId === pastureId && !a.isSold);
+    // Só lotes de bovinos ainda na fazenda: vendidos não entram, e a
+    // planilha calcula arroba (que só vale para bovinos).
+    const lotAnimals = animals.filter(a => a.currentPastureId === pastureId && !a.isSold && ehBovino(a));
     if (lotAnimals.length === 0) {
-      alert("Nenhum lote ativo cadastrado atualmente neste pasto!");
+      alert("Nenhum lote ativo de bovinos cadastrado atualmente neste pasto!");
       return;
     }
 
@@ -165,7 +197,7 @@ export default function WeighingWorksheet() {
       const { parcialTotal } = calculateRowValues(row);
       totalExato += parcialTotal;
 
-      // Simula arredondamento manual: Divisão por 15 e Média @/Animal a
+      // Simula arredondamento manual: Arrobas (peso ÷ 30) e Média @/Animal a
       // 2 casas (como alguém leria numa calculadora simples), Valor
       // Parcial a 2 casas, depois multiplica pela quantidade.
       const divRound = Number(((row.weight / 15) / 2).toFixed(2));
@@ -203,7 +235,7 @@ export default function WeighingWorksheet() {
     } catch (err) {
       console.error("Erro ao salvar planilha:", err);
       setSaveStatus('idle');
-      alert("Erro ao persistir os dados.");
+      alert(mensagemErroSalvar(err));
     }
   };
 
@@ -216,7 +248,14 @@ export default function WeighingWorksheet() {
 
   const handleConfirmDeleteSheet = async () => {
     if (deletingSheetId) {
-      await deleteWeighingSheet(deletingSheetId);
+      try {
+        await deleteWeighingSheet(deletingSheetId);
+      } catch (err) {
+        console.error('Erro ao excluir planilha:', err);
+        alert(mensagemErroSalvar(err, 'excluir'));
+        setDeletingSheetId(null);
+        return;
+      }
       if (activeSheetId === deletingSheetId) {
         setActiveSheetId(null);
         setActiveTab('sheets');
@@ -255,13 +294,12 @@ export default function WeighingWorksheet() {
 
   // Formulas for calculations per row
   const calculateRowValues = (row: WeighingRow) => {
-    // divisionBy15 é campo só de exibição (não editável) — sempre
-    // recalcula do peso atual, nunca confia num valor antigo salvo.
-    // Inclui o rendimento de carcaça (~50%): a arroba de comércio é
-    // calculada sobre o peso de CARCAÇA, não o peso vivo direto — por
-    // isso divide por 15 e depois por 2 (rendimento médio de ~50%),
-    // e não só por 15. Esse ajuste entra aqui, na origem, pra propagar
-    // certo pra Média @/Animal, Valor Parcial e Total Geral também.
+    // divisionBy15 (nome antigo do campo) = ARROBAS da linha. É só de
+    // exibição — sempre recalcula do peso atual, nunca confia num valor
+    // antigo salvo. A arroba de comércio é sobre o peso de CARCAÇA (15 kg
+    // de carcaça = 1 @); a planilha usa rendimento de carcaça FIXO de 50%,
+    // então: peso vivo ÷ 2 ÷ 15 = peso vivo ÷ 30. Entra aqui, na origem,
+    // pra propagar certo pra Média @/Animal, Valor Parcial e Total Geral.
     const divisionBy15 = (row.weight / 15) / 2;
     // parcialArrobaAnimal is "Média @/Animal" = divisionBy15 / quantity
     const parcialArrobaAnimal = row.quantity > 0 ? (divisionBy15 / row.quantity) : 0;
@@ -310,7 +348,9 @@ export default function WeighingWorksheet() {
       const { divisionBy15 } = calculateRowValues(row);
       totalArrobaWeightedSum += (row.arrobaValue * divisionBy15);
     });
-    const weightedArrobaValue = totalDivisionBy15 > 0 ? (totalArrobaWeightedSum / totalDivisionBy15) : 310;
+    // Sem arrobas não há média: fica vazio ("—"). Antes mostrava R$ 310
+    // inventado quando a planilha estava vazia.
+    const weightedArrobaValue: number | null = totalDivisionBy15 > 0 ? (totalArrobaWeightedSum / totalDivisionBy15) : null;
 
     // As requested: No valor parcial pega o valor do resultado final (totalQuantityValue) dividido pela quantidade total de animais (qTotal)
     const averageValuePerHead = qTotal > 0 ? (totalQuantityValue / qTotal) : 0;
@@ -336,7 +376,7 @@ export default function WeighingWorksheet() {
   const handleExportCSV = () => {
     const csvRows = [];
     // Headers
-    csvRows.push("Quantidade,Peso (kg),Peso (kg)/ Animal,Divisão por 15 (@),Média @/Animal (@),Valor da Arroba (R$),Valor parcial/ animal (R$),Total Geral (R$)");
+    csvRows.push("Quantidade,Peso vivo (kg),Peso vivo (kg)/ Animal,Arrobas (peso vivo ÷ 30; rendimento de carcaça 50%) (@),Média @/Animal (@),Valor da Arroba (R$),Valor parcial/ animal (R$),Total Geral (R$)");
     
     sheetRows.forEach(row => {
       const { divisionBy15, parcialArrobaAnimal, valorParcialAnimal, parcialTotal, averageWeight } = calculateRowValues(row);
@@ -362,7 +402,7 @@ export default function WeighingWorksheet() {
       totals.averageWeight.toFixed(5),
       totals.totalDivisionBy15.toFixed(5),
       totals.averageArrobas.toFixed(5),
-      totals.weightedArrobaValue.toFixed(5),
+      totals.weightedArrobaValue === null ? '' : totals.weightedArrobaValue.toFixed(5),
       totals.averageValuePerHead.toFixed(5),
       totals.totalQuantityValue.toFixed(5)
     ].join(','));
@@ -394,8 +434,11 @@ export default function WeighingWorksheet() {
         <button 
           onClick={() => {
             if (!activeSheetId) {
-              // Create default unsaved state
-              setActiveSheetId('temp');
+              // Planilha nova, ainda não salva, com id ÚNICO. Antes o id era
+              // fixo 'temp': cada nova planilha salva por aqui sobrescrevia a
+              // anterior (mesmo documento no servidor).
+              setActiveSheetId(`sheet_${Date.now()}`);
+              setAnaliseResultado(null);
               setSheetName('Nova Planilha de Pesagem');
               setSheetRows([
                 { id: '1', quantity: 0, weight: 0, arrobaValue: 0 }
@@ -419,13 +462,14 @@ export default function WeighingWorksheet() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div 
             onClick={handleCreateNewSheet}
-            className="border-2 border-dashed border-theme hover:border-[var(--primary)] bg-theme-card p-8 rounded-3xl cursor-pointer flex flex-col items-center justify-center text-center gap-4 transition-all hover:shadow-md hover:scale-101 active:scale-99 group text-theme-primary"
+            aria-busy={isCreating}
+            className={`${isCreating ? 'opacity-50 pointer-events-none ' : ''}border-2 border-dashed border-theme hover:border-[var(--primary)] bg-theme-card p-8 rounded-3xl cursor-pointer flex flex-col items-center justify-center text-center gap-4 transition-all hover:shadow-md hover:scale-101 active:scale-99 group text-theme-primary`}
           >
             <div className="w-16 h-16 bg-theme-card rounded-full flex items-center justify-center border border-theme group-hover:bg-[var(--primary)]/5 group-hover:border-[var(--primary)]/20 group-hover:scale-110 transition-all text-theme-primary">
               <Plus size={28} className="text-theme-primary" />
             </div>
             <div>
-              <h3 className="font-bold text-theme-primary text-lg group-hover:underline">Criar Nova Planilha</h3>
+              <h3 className="font-bold text-theme-primary text-lg group-hover:underline">{isCreating ? 'Criando...' : 'Criar Nova Planilha'}</h3>
               <p className="text-theme-secondary text-xs mt-1">Insira e calcule as médias de pesagens de gado instantaneamente.</p>
             </div>
           </div>
@@ -435,9 +479,9 @@ export default function WeighingWorksheet() {
               const rowCount = sheet.rows?.length || 0;
               const heads = sheet.rows?.reduce((acc, current) => acc + (current.quantity || 0), 0) || 0;
               const totalKg = sheet.rows?.reduce((acc, current) => acc + (current.weight || 0), 0) || 0;
-              // Mesma fórmula de calculateRowValues: peso/15/2 (com
-              // rendimento de carcaça ~50%) — nunca confia num valor
-              // salvo antigo.
+              // Mesma fórmula de calculateRowValues: peso vivo ÷ 30 (15 kg de
+              // carcaça por @, rendimento fixo de 50%) — nunca confia num
+              // valor salvo antigo.
               const totalAt = sheet.rows?.reduce((acc, current) => acc + (((current.weight || 0) / 15) / 2), 0) || 0;
 
               return (
@@ -448,6 +492,7 @@ export default function WeighingWorksheet() {
                   exit={{ opacity: 0, scale: 0.95 }}
                   onClick={() => {
                     setActiveSheetId(sheet.id);
+                    setAnaliseResultado(null);
                     setSheetName(sheet.name);
                     setSheetRows(sheet.rows || []);
                     setSheetNotes(sheet.notes || '');
@@ -564,7 +609,7 @@ export default function WeighingWorksheet() {
                 >
                   <option value="" style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>Carregar de Lotes de Animais...</option>
                   {pastures.map(p => {
-                    const countInPasture = animals.filter(a => a.currentPastureId === p.id).reduce((sum, a) => sum + (a.quantity || 0), 0);
+                    const countInPasture = animals.filter(a => a.currentPastureId === p.id && !a.isSold && ehBovino(a)).reduce((sum, a) => sum + (a.quantity || 0), 0);
                     if (countInPasture === 0) return null;
                     return (
                       <option key={p.id} value={p.id} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>
@@ -633,11 +678,12 @@ export default function WeighingWorksheet() {
                 <thead>
                   <tr className="bg-theme-card border-b border-theme h-14 text-theme-primary">
                     <th style={colStyles[0]} className="p-4 text-[10px] font-black uppercase text-theme-secondary text-center overflow-hidden text-ellipsis whitespace-nowrap">Quantidade (Cab.)</th>
-                    <th style={colStyles[1]} className="p-4 text-[10px] font-black uppercase text-theme-secondary text-center overflow-hidden text-ellipsis whitespace-nowrap">Peso (kg)</th>
+                    <th style={colStyles[1]} className="p-4 text-[10px] font-black uppercase text-theme-secondary text-center overflow-hidden text-ellipsis whitespace-nowrap">Peso vivo (kg)</th>
                     <th style={colStyles[2]} className="p-4 text-[10px] font-black uppercase text-theme-secondary text-center overflow-hidden text-ellipsis whitespace-nowrap">Peso (kg)/ Animal</th>
-                    <th style={colStyles[3]} className="p-4 text-[10px] font-black uppercase text-theme-secondary text-center overflow-hidden text-ellipsis whitespace-nowrap">
-                      <div>Divisão por 15</div>
-                      <div className="text-[8px] font-bold text-theme-secondary/80 mt-0.5 lowercase">(total @)</div>
+                    <th style={colStyles[3]} className="p-4 text-[10px] font-black uppercase text-theme-secondary text-center overflow-hidden text-ellipsis whitespace-nowrap" title="Arrobas = peso vivo ÷ 30 (15 kg de carcaça por arroba, rendimento de carcaça fixo de 50%)">
+                      <div>Arrobas (@)</div>
+                      <div className="text-[8px] font-bold text-theme-secondary/80 mt-0.5 normal-case">peso vivo ÷ 30</div>
+                      <div className="text-[8px] font-bold text-theme-secondary/80 normal-case">(rend. carcaça 50%)</div>
                     </th>
                     <th style={colStyles[4]} className="p-4 text-[10px] font-black uppercase text-theme-secondary text-center overflow-hidden text-ellipsis whitespace-nowrap">Média @/Animal</th>
                     <th style={colStyles[5]} className="p-4 text-[10px] font-black uppercase text-theme-secondary text-center overflow-hidden text-ellipsis whitespace-nowrap">Valor da Arroba (R$)</th>
@@ -696,7 +742,7 @@ export default function WeighingWorksheet() {
                              {averageWeight.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 5 })} kg
                             </td>
 
-                           {/* Divisão por 15 (Calculado gado @ - NÃO EDITÁVEL AS REQUESTED!) */}
+                           {/* Arrobas da linha = peso vivo ÷ 30 (calculado, NÃO EDITÁVEL) */}
                            <td style={colStyles[3]} className="p-3 text-center font-mono text-sm text-theme-primary font-semibold whitespace-nowrap align-middle">
                              {divisionBy15.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 5 })} @
                             </td>
@@ -788,9 +834,9 @@ export default function WeighingWorksheet() {
                       </span>
                     </td>
 
-                    {/* Divisão por 15 (Total @) */}
+                    {/* Total de arrobas (peso vivo ÷ 30) */}
                     <td style={colStyles[3]} className="p-4 text-center">
-                      <div className="text-[9px] uppercase font-bold text-theme-secondary tracking-wider mb-1">Divisão por 15</div>
+                      <div className="text-[9px] uppercase font-bold text-theme-secondary tracking-wider mb-1">Total de Arrobas</div>
                       <span className="text-xs font-black text-theme-primary font-mono whitespace-nowrap block">
                         {totals.totalDivisionBy15.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 5 })} @
                       </span>
@@ -808,7 +854,9 @@ export default function WeighingWorksheet() {
                     <td style={colStyles[5]} className="p-4 text-center">
                       <div className="text-[9px] uppercase font-bold text-theme-secondary tracking-wider mb-1">Valor da Arroba</div>
                       <span className="text-xs font-bold text-orange-600 font-mono whitespace-nowrap">
-                        {totals.weightedArrobaValue.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 5 })}
+                        {totals.weightedArrobaValue === null
+                          ? '—'
+                          : totals.weightedArrobaValue.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 5 })}
                        </span>
                     </td>
 
@@ -867,10 +915,11 @@ export default function WeighingWorksheet() {
                 <TrendingUp size={16} /> Resumo Prático
               </div>
               <ul className="text-[11px] text-theme-secondary space-y-1.5 leading-snug font-medium list-disc list-inside">
-                <li>O peso total em <strong>@ (Arroba)</strong> é a divisão do peso total por 15.</li>
-                <li>A coluna <strong>Média @/Animal</strong> é obtida dividindo-se o total de @ pela quantidade de animais da linha/lote.</li>
-                <li><strong>Total Geral</strong> é o resultado da multiplicação da Divisão por 15 pelo valor da arroba.</li>
-                <li><strong>Valor parcial/ animal</strong> é calculado dividindo o Total Geral pela quantidade de animais (nas linhas e no rodapé) e depois dividindo por 2.</li>
+                <li><strong>Arrobas (@)</strong> = peso vivo total da linha ÷ 30. A arroba é de 15 kg de carcaça e a planilha considera rendimento de carcaça fixo de 50% (peso vivo ÷ 2 ÷ 15).</li>
+                <li><strong>Média @/Animal</strong> = arrobas da linha ÷ quantidade de animais da linha.</li>
+                <li><strong>Valor parcial/ animal</strong> = Média @/Animal × Valor da Arroba.</li>
+                <li><strong>Total Geral</strong> da linha = Valor parcial/ animal × quantidade (o mesmo que arrobas × valor da arroba).</li>
+                <li>No rodapé, o <strong>Valor da Arroba</strong> é a média ponderada pelas arrobas de cada linha, e o <strong>Valor parcial/ animal</strong> é o Total Geral ÷ total de cabeças.</li>
               </ul>
             </div>
           </div>
@@ -883,7 +932,8 @@ export default function WeighingWorksheet() {
               ← Voltar para Minhas Planilhas
             </button>
 
-            {activeSheetId && activeSheetId !== 'temp' && (
+            {/* Excluir aparece para qualquer planilha já salva (pede confirmação no modal abaixo). */}
+            {activeSheetId && activeSheetSaved && (
               <button 
                 onClick={() => handleDeleteSheet(activeSheetId)}
                 className="btn-outline text-red-500 hover:bg-red-50 dark:bg-red-950/30 hover:text-red-600 border-red-200 dark:border-red-800 text-xs flex items-center gap-1.5"

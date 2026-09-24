@@ -271,7 +271,7 @@ export async function firestoreMergeDoc(
 
 // Mesmo ID de banco usado pelo resto do app (ver src/lib/firebase.ts) —
 // este projeto não usa o banco "(default)".
-const DATABASE_ID = 'ai-studio-2b3ac47a-8172-426f-a2a5-c848844ff479';
+export const DATABASE_ID = 'ai-studio-2b3ac47a-8172-426f-a2a5-c848844ff479';
 
 function toFirestoreValue(value: any): any {
   if (value === null) return { nullValue: null };

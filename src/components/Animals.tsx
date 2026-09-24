@@ -257,10 +257,12 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
       ...formData,
       quantity: result.quantity,
       lotName: result.type,
-      averageWeight: result.estimatedWeight,
+      // O servidor descarta peso fora do razoável: aí o campo fica vazio
+      // para pesar, e nada é marcado como estimativa da IA.
+      averageWeight: typeof result.estimatedWeight === 'number' && result.estimatedWeight > 0 ? result.estimatedWeight : undefined,
       aiTechnicalNote: result.technicalDetails,
       aiConfidence: result.confidence,
-      pesoEstimadoIA: true
+      pesoEstimadoIA: typeof result.estimatedWeight === 'number' && result.estimatedWeight > 0
     });
     setIsFormOpen(true);
   };
@@ -1163,7 +1165,7 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                 )}
 
                 {formData.type === AnimalType.RENT && (
-                  <div className="col-span-2 space-y-3">
+                  <div className="md:col-span-2 space-y-3">
                     <div>
                       <label className="text-xs font-bold uppercase text-theme-primary mb-1 block">Valor do Aluguel (R$/mês por Cabeça)</label>
                       <input 

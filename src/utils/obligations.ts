@@ -1,10 +1,10 @@
 import { dataLocal } from '../lib/datas';
-import { FarmTask, Expense, FixedExpense, FarmSettings, Animal, AnimalType, HealthEvent, CropPlan, AccountPayable, AccountReceivable, ReproductionEvent, ReproductionEventType, Pasture, AccountStatus, BreedingSeason, ScheduledSpray, SprayStatus } from '../types';
+import { FarmTask, Expense, FixedExpense, FarmSettings, Animal, AnimalType, HealthEvent, CropPlan, AccountPayable, AccountReceivable, ReproductionEvent, ReproductionEventType, Pasture, AccountStatus, BreedingSeason, ScheduledSpray, SprayStatus, PPEItem, Certification } from '../types';
 import { format } from 'date-fns';
 
 export interface ObligationAlert {
   id: string; // unique identifier for the alert item
-  type: 'task' | 'variable_expense' | 'fixed_expense' | 'animal_rent' | 'vaccine' | 'crop_planting' | 'crop_harvest' | 'account_payable' | 'account_receivable' | 'weaning' | 'pasture_rotation' | 'breeding_season' | 'scheduled_spray';
+  type: 'task' | 'variable_expense' | 'fixed_expense' | 'animal_rent' | 'vaccine' | 'crop_planting' | 'crop_harvest' | 'account_payable' | 'account_receivable' | 'weaning' | 'pasture_rotation' | 'breeding_season' | 'scheduled_spray' | 'ppe_expiration' | 'certification_expiration';
   title: string;
   description: string;
   dueDate: string; // YYYY-MM-DD format
@@ -38,6 +38,73 @@ export function padZero(num: number): string {
   return String(num).padStart(2, '0');
 }
 
+/**
+ * Mês ("AAAA-MM") em que um item recorrente começou a valer: createdAt,
+ * a data informada (ex.: entrada do lote) ou o id numérico gerado por
+ * Date.now() no cadastro. null = não dá para saber (mantém o aviso).
+ */
+export function mesDeInicio(item: { id?: string; createdAt?: string }, dataInicio?: string): string | null {
+  const candidatos = [dataInicio, item.createdAt];
+  for (const c of candidatos) {
+    if (!c) continue;
+    const d = dataLocal(c);
+    if (!isNaN(d.getTime())) return `${d.getFullYear()}-${padZero(d.getMonth() + 1)}`;
+  }
+  // id = Date.now() do cadastro (13 dígitos, entre 2020 e agora).
+  if (item.id && /^\d{13}$/.test(item.id)) {
+    const ms = Number(item.id);
+    if (ms >= Date.UTC(2020, 0, 1) && ms <= Date.now() + 86400000) {
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${padZero(d.getMonth() + 1)}`;
+    }
+  }
+  return null;
+}
+
+// Aviso de validade de EPI e certificação: 30 dias antes e depois de vencido.
+export const DIAS_AVISO_VALIDADE_RH = 30;
+
+/** Alertas de EPIs e certificações vencidos ou vencendo em até 30 dias. */
+export function computeValidadeRH(
+  ppeItems: PPEItem[] = [],
+  certifications: Certification[] = [],
+  concludedKeys: string[] = [],
+  today: Date = getLocalToday(),
+): ObligationAlert[] {
+  const alerts: ObligationAlert[] = [];
+  ppeItems.forEach(p => {
+    if (!p.expirationDate || concludedKeys.includes(`ppe-${p.id}`)) return;
+    const daysRemaining = getDaysDiff(parseLocalISO(p.expirationDate), today);
+    if (daysRemaining > DIAS_AVISO_VALIDADE_RH) return;
+    alerts.push({
+      id: `ppe-${p.id}`,
+      type: 'ppe_expiration',
+      title: `Validade do EPI: ${p.itemName}`,
+      description: `${p.employeeName ? `Funcionário: ${p.employeeName}` : 'Funcionário não informado'}${daysRemaining < 0 ? ' — vencido' : ''}`,
+      dueDate: p.expirationDate,
+      daysRemaining,
+      originalId: p.id,
+      originalItem: p,
+    });
+  });
+  certifications.forEach(c => {
+    if (!c.expirationDate || concludedKeys.includes(`certification-${c.id}`)) return;
+    const daysRemaining = getDaysDiff(parseLocalISO(c.expirationDate), today);
+    if (daysRemaining > DIAS_AVISO_VALIDADE_RH) return;
+    alerts.push({
+      id: `certification-${c.id}`,
+      type: 'certification_expiration',
+      title: `Validade da certificação: ${c.name}`,
+      description: `${c.employeeName ? `Funcionário: ${c.employeeName}` : 'Funcionário não informado'}${daysRemaining < 0 ? ' — vencida' : ''}`,
+      dueDate: c.expirationDate,
+      daysRemaining,
+      originalId: c.id,
+      originalItem: c,
+    });
+  });
+  return alerts;
+}
+
 export function computeObligations(
   tasks: FarmTask[],
   expenses: Expense[],
@@ -51,7 +118,9 @@ export function computeObligations(
   reproductionEvents: ReproductionEvent[] = [],
   pastures: Pasture[] = [],
   breedingSeasons: BreedingSeason[] = [],
-  scheduledSprays: ScheduledSpray[] = []
+  scheduledSprays: ScheduledSpray[] = [],
+  ppeItems: PPEItem[] = [],
+  certifications: Certification[] = []
 ): ObligationAlert[] {
   const alerts: ObligationAlert[] = [];
   const today = getLocalToday();
@@ -145,9 +214,12 @@ export function computeObligations(
     const prevMonthNum = currentMonthNum === 0 ? 11 : currentMonthNum - 1;
     const prevYear = currentMonthNum === 0 ? currentYear - 1 : currentYear;
     const previous = getMonthOccurrence(prevYear, prevMonthNum);
+    // Custo cadastrado hoje não pode nascer "atrasado" de mês anterior ao cadastro.
+    const inicio = mesDeInicio(fixed as FixedExpense & { createdAt?: string });
+    const antesDoInicio = (dateStr: string) => inicio != null && dateStr.slice(0, 7) < inicio;
 
     // If previous month was not concluded, it acts as an overdue alert
-    if (!concludedKeys.includes(previous.key)) {
+    if (!concludedKeys.includes(previous.key) && !antesDoInicio(previous.dateStr)) {
       const daysDiffPrev = getDaysDiff(previous.date, today);
       // Since it's previous month, it is definitely overdue helper
       if (daysDiffPrev <= 3) {
@@ -166,7 +238,7 @@ export function computeObligations(
     }
 
     // Current month occurrence
-    if (!concludedKeys.includes(current.key)) {
+    if (!concludedKeys.includes(current.key) && !antesDoInicio(current.dateStr)) {
       const daysDiffCurr = getDaysDiff(current.date, today);
       if (daysDiffCurr <= 3) {
         alerts.push({
@@ -210,9 +282,12 @@ export function computeObligations(
     const previous = getMonthOccurrence(prevYear, prevMonthNum);
 
     const monthlyValue = animal.rentValue && animal.quantity ? animal.rentValue * animal.quantity : animal.rentValue;
+    // Não cobra aluguel de mês anterior à entrada do lote.
+    const inicio = mesDeInicio(animal as Animal & { createdAt?: string }, animal.entryDate || animal.purchaseDate);
+    const antesDoInicio = (dateStr: string) => inicio != null && dateStr.slice(0, 7) < inicio;
 
     // Mês anterior — se não foi pago, conta como atrasado.
-    if (!concludedKeys.includes(previous.key)) {
+    if (!concludedKeys.includes(previous.key) && !antesDoInicio(previous.dateStr)) {
       const daysDiffPrev = getDaysDiff(previous.date, today);
       if (daysDiffPrev <= 3) {
         alerts.push({
@@ -231,7 +306,7 @@ export function computeObligations(
 
     // Mês atual — só aparece "vencendo hoje" a partir das 8h da manhã;
     // antes disso, ainda conta como "1 dia restante" (aviso, não urgente).
-    if (!concludedKeys.includes(current.key)) {
+    if (!concludedKeys.includes(current.key) && !antesDoInicio(current.dateStr)) {
       let daysDiffCurr = getDaysDiff(current.date, today);
       if (daysDiffCurr === 0 && new Date().getHours() < 8) {
         daysDiffCurr = 1;
@@ -437,6 +512,9 @@ export function computeObligations(
       });
     }
   });
+
+  // 12. Validade de EPIs e certificações (RH Rural)
+  alerts.push(...computeValidadeRH(ppeItems, certifications, concludedKeys, today));
 
   // Sort alerts: most overdue first (lowest daysremaining), then nearest due date
   return alerts.sort((a, b) => a.daysRemaining - b.daysRemaining);

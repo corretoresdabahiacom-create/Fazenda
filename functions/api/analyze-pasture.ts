@@ -25,7 +25,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const { image } = await request.json() as { image?: string };
     
     if (!image) {
-      return new Response(JSON.stringify({ error: "No image provided" }), {
+      return new Response(JSON.stringify({ error: "Nenhuma foto enviada." }), {
         status: 400,
         headers: { "Content-Type": "application/json" }
       });
@@ -38,7 +38,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         headers: { "Content-Type": "application/json" }
       });
     }
-    const base64Data = image.replace(/^data:image\/\w+;base64,/, "");
+    // O app sempre manda JPEG (a foto é convertida no aparelho). Outro
+    // formato (ex.: HEIC) seria recusado por parte das IAs — melhor avisar.
+    if (!formatoDeImagemAceito(image)) {
+      return new Response(JSON.stringify({ error: "Formato de foto não aceito. Envie JPG ou PNG." }), {
+        status: 415,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
 
     const prompt = `Perform a high-precision, surgical agrostological analysis of the pasture image.
 1. Identify specific grass species (e.g., Brachiaria brizantha cv. Marandu, Panicum maximum cv. Mombaça, Cynodon dactylon).
@@ -48,10 +55,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 5. Estimate crudeProtein (Proteína Bruta, e.g., "9.5%") and ndt (Nutrientes Digestíveis Totais, e.g., "58%").
 6. Provide recommendedAnimalSize (e.g., "Recria", "Engorda", "Vacas Lactantes").
 7. Highlight objective (e.g., "Pastejo rotacionado semi-intensivo").
-8. Provide a detailed technicalJustification (e.g., "O pasto apresenta bom perfilhamento foliar, com altura ideal para entrada de animais de recria, otimizando o aproveitamento nutricional.").
+8. Provide a detailed technicalJustification in Portuguese, based only on what is visible.
 9. Confidence score (0-100%).
+10. Only report what you can see in THIS image. If the image does not show a pasture, return "grassType": null. If a field cannot be determined from the image, return null for it — never guess or copy the example values above.
 
-Format your response strictly as a JSON object matching this schema:
+Format your response strictly as a JSON object with these fields (types only, not example values):
 {
   "grassType": "string",
   "heightCm": number,
@@ -67,24 +75,21 @@ Format your response strictly as a JSON object matching this schema:
   "confidence": number
 }`;
 
-    const fallbackResponseTemplate = JSON.stringify({
-      grassType: "Brachiaria brizantha cv. Marandu",
-      heightCm: 28,
-      quality: "Excelente",
-      isGoodToPutCattle: true,
-      isTimeToTakeOutCattle: false,
-      nutrients: ["Nitrogênio", "Fósforo", "Potássio"],
-      crudeProtein: "9.8%",
-      ndt: "58%",
-      recommendedAnimalSize: "Recria e Engorda",
-      objective: "Manejo Rotacionado de Alta Lotação",
-      technicalJustification: "Pastagem em excelente estado vegetativo, com ótima relação folha:colmo. Altura ideal de entrada de 28cm garante máximo aproveitamento nutritivo e rápida recomposição foliar.",
-      confidence: 90
-    });
+    // Não existe mais "resposta modelo" com valores prontos (antes havia
+    // um objeto com Marandu, 28 cm, PB 9,8% e 90% — dado inventado). A
+    // análise por foto não tem reserva: se nenhuma IA com visão responder,
+    // analyzeImage lança AIUnavailableError (503). O parâmetro fica vazio.
+    const parsedResult = await analyzeImage(image, prompt, '', env);
 
-    const parsedResult = await analyzeImage(base64Data, prompt, fallbackResponseTemplate, env);
+    const validado = validarAnalisePasto(parsedResult);
+    if ('error' in validado) {
+      return new Response(JSON.stringify(validado), {
+        status: 422,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
 
-    return new Response(JSON.stringify(parsedResult), {
+    return new Response(JSON.stringify(validado), {
       headers: { "Content-Type": "application/json" }
     });
   } catch (error: any) {
@@ -95,9 +100,55 @@ Format your response strictly as a JSON object matching this schema:
         headers: { "Content-Type": "application/json" }
       });
     }
-    return new Response(JSON.stringify({ error: "Failed to analyze pasture: " + (error.message || String(error)) }), {
+    return new Response(JSON.stringify({ error: "Não foi possível analisar a foto agora. Tente novamente." }), {
       status: 500,
       headers: { "Content-Type": "application/json" }
     });
   }
 };
+
+/** Data URL de imagem num formato que todas as IAs de visão aceitam (ou base64 puro, de versões antigas do app). */
+function formatoDeImagemAceito(image: string): boolean {
+  if (!image.startsWith('data:')) return true;
+  return /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(image);
+}
+
+/**
+ * Confere a resposta da IA antes de ela chegar à tela. Sem o capim
+ * identificado não há resultado (422 com {error}) — o app não preenche
+ * nada. Os demais campos, se ausentes ou fora de faixa, são DESCARTADOS
+ * (a tela mostra "—"), nunca trocados por um valor padrão.
+ */
+export function validarAnalisePasto(r: any): { error: string } | Record<string, unknown> {
+  const texto = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const numero = (v: unknown): number | undefined => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const booleano = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
+
+  const grassType = texto(r?.grassType);
+  if (!grassType) {
+    return { error: 'A IA não identificou o capim nesta foto e o resultado foi descartado. Tente outra foto do pasto.' };
+  }
+  const altura = numero(r?.heightCm);
+  const confianca = numero(r?.confidence);
+  const nutrients = Array.isArray(r?.nutrients)
+    ? r.nutrients.map(texto).filter((n: string | undefined): n is string => !!n)
+    : undefined;
+  return {
+    grassType,
+    // Capim de 0 a 4 m (capim-elefante chega perto disso).
+    heightCm: altura !== undefined && altura > 0 && altura <= 400 ? altura : undefined,
+    quality: texto(r?.quality),
+    isGoodToPutCattle: booleano(r?.isGoodToPutCattle),
+    isTimeToTakeOutCattle: booleano(r?.isTimeToTakeOutCattle),
+    nutrients: nutrients && nutrients.length > 0 ? nutrients : undefined,
+    crudeProtein: texto(r?.crudeProtein),
+    ndt: texto(r?.ndt),
+    recommendedAnimalSize: texto(r?.recommendedAnimalSize),
+    objective: texto(r?.objective),
+    technicalJustification: texto(r?.technicalJustification),
+    confidence: confianca !== undefined && confianca >= 0 && confianca <= 100 ? confianca : undefined,
+  };
+}

@@ -117,15 +117,19 @@ interface FormularioAdminEstado {
   unidade: string;
   prazoDias: number;
   tipoNegocio: 'SIF' | 'FOB' | 'nao_informado';
+  // Dia em que o preço foi pesquisado (AAAA-MM-DD). Antes não havia campo
+  // e gravava o dia em que se clicou em Salvar — um preço pesquisado na
+  // semana passada entrava na tabela como se fosse de hoje.
+  dataCotacao: string;
 }
 
 function vazio(): FormularioAdminEstado {
-  return { precoId: null, produtoNome: '', icone: '📦', praca: '', preco: '', unidade: 'R$/@', prazoDias: 0, tipoNegocio: 'nao_informado' };
+  return { precoId: null, produtoNome: '', icone: '📦', praca: '', preco: '', unidade: 'R$/@', prazoDias: 0, tipoNegocio: 'nao_informado', dataCotacao: hojeISO() };
 }
 
 function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFechar }: {
   estadoNome: string;
-  itensManuais: { precoId: string; produtoId: string; produtoNome: string; icone: string; localizacaoId: string; praca: string; preco: number; unidade: string; prazoDias: number; tipoNegocio: string }[];
+  itensManuais: { precoId: string; produtoId: string; produtoNome: string; icone: string; localizacaoId: string; praca: string; preco: number; unidade: string; prazoDias: number; tipoNegocio: string; dataCotacao?: string | null }[];
   abrirComProduto?: any;
   onFechar: () => void;
 }) {
@@ -144,6 +148,7 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
         precoId: abrirComProduto.precoId, produtoNome: abrirComProduto.produtoNome, icone: abrirComProduto.icone,
         praca: abrirComProduto.praca, preco: String(abrirComProduto.preco), unidade: abrirComProduto.unidade,
         prazoDias: abrirComProduto.prazoDias, tipoNegocio: abrirComProduto.tipoNegocio,
+        dataCotacao: abrirComProduto.dataCotacao || '',
       });
     } else if (abrirComProduto.produtoNomeSugerido) {
       // Produto automático sem cadastro manual ainda — só sugere o nome
@@ -153,8 +158,12 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
   }, [abrirComProduto]);
 
   async function salvar() {
-    if (!form.produtoNome.trim() || !form.praca.trim() || !form.preco) {
-      alert('Preencha produto, praça/cidade e preço.');
+    if (!form.produtoNome.trim() || !form.praca.trim() || !form.preco || !form.dataCotacao) {
+      alert('Preencha produto, praça/cidade, preço e data da cotação.');
+      return;
+    }
+    if (form.dataCotacao > hojeISO()) {
+      alert('A data da cotação não pode ser no futuro.');
       return;
     }
     setSalvando(true);
@@ -176,7 +185,7 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
       const dadosPreco: any = {
         produtoId, localizacaoId,
         preco: Number(form.preco), unidade: form.unidade, prazoDias: form.prazoDias, tipoNegocio: form.tipoNegocio,
-        dataCotacao: hojeISO(), atualizadoEm: agora, // dia no fuso do aparelho (antes UTC: depois das 21h gravava amanhã)
+        dataCotacao: form.dataCotacao, atualizadoEm: agora,
       };
       // Bug real corrigido: "criadoEm: undefined" (ao editar) faz o
       // Firestore rejeitar o setDoc inteiro — ele nunca aceita
@@ -208,6 +217,8 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
       precoId: item.precoId, produtoNome: item.produtoNome, icone: item.icone, praca: item.praca,
       preco: String(item.preco), unidade: item.unidade, prazoDias: item.prazoDias,
       tipoNegocio: item.tipoNegocio as FormularioAdminEstado['tipoNegocio'],
+      // Lançamento antigo sem data: fica vazio e o admin precisa informar.
+      dataCotacao: item.dataCotacao || '',
     });
     setMostrarForm(true);
   }
@@ -228,7 +239,7 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
                   a moeda que já vem na unidade. */}
               {(() => {
                 const { preco, unidade } = precoComUnidade(item.preco, item.unidade, 'BRL');
-                return <span>{item.icone} {item.produtoNome} — {item.praca}: <strong>{preco}</strong> {unidade} ({item.prazoDias === 0 ? 'à vista' : `${item.prazoDias}d`}{item.tipoNegocio !== 'nao_informado' ? `, ${item.tipoNegocio}` : ''})</span>;
+                return <span>{item.icone} {item.produtoNome} — {item.praca}: <strong>{preco}</strong> {unidade} ({item.prazoDias === 0 ? 'à vista' : `${item.prazoDias}d`}{item.tipoNegocio !== 'nao_informado' ? `, ${item.tipoNegocio}` : ''}) · {formatarDataBR(item.dataCotacao) || 'sem data'}</span>;
               })()}
               <div className="flex gap-1 shrink-0 ml-2">
                 <button onClick={() => abrirEdicao(item)} className="p-1 hover:bg-theme-secondary rounded"><Edit3 size={12} /></button>
@@ -260,6 +271,16 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
               ))}
             </select>
           </div>
+          <label className="block text-[10px] font-semibold text-theme-secondary">
+            Data da cotação (dia em que o preço foi pesquisado)
+            <input
+              type="date"
+              value={form.dataCotacao}
+              max={hojeISO()}
+              onChange={e => setForm({ ...form, dataCotacao: e.target.value })}
+              className="mt-0.5 w-full px-3 py-1.5 text-xs border border-theme rounded-lg bg-theme-card text-theme-primary"
+            />
+          </label>
           <div className="grid grid-cols-2 gap-2">
             <input type="number" value={form.prazoDias} onChange={e => setForm({ ...form, prazoDias: Number(e.target.value) })} placeholder="Prazo (dias, 0=à vista)" className="px-3 py-1.5 text-xs border border-theme rounded-lg bg-theme-card text-theme-primary placeholder:text-theme-secondary" />
             <select value={form.tipoNegocio} onChange={e => setForm({ ...form, tipoNegocio: e.target.value as any })} className="px-3 py-1.5 text-xs border border-theme rounded-lg bg-theme-card text-theme-primary">
@@ -497,6 +518,11 @@ function PainelEstado({ estado, onFechar, locaisBrutos, produtosBrutos, precosBr
   // das fontes, não do aplicativo" — uma afirmação falsa, justamente na
   // tela em que a credibilidade da fonte é o assunto.
   const [falhou, setFalhou] = useState(false);
+  // Quais fontes o servidor consultou para o estado e quais não
+  // responderam. Fonte fora do ar ≠ fonte que não cobre o estado.
+  const [fontesConsultadas, setFontesConsultadas] = useState<string[] | null>(null);
+  const [fontesComFalha, setFontesComFalha] = useState<string[]>([]);
+  const [fontesSemDadoAtual, setFontesSemDadoAtual] = useState<string[]>([]);
   const [produtoAberto, setProdutoAberto] = useState<string | null>(null);
   const [precosManuaisEstado, setPrecosManuaisEstado] = useState<ProdutoEncontrado[]>([]);
   const [itensManuaisDetalhados, setItensManuaisDetalhados] = useState<any[]>([]);
@@ -558,6 +584,9 @@ function PainelEstado({ estado, onFechar, locaisBrutos, produtosBrutos, precosBr
         // Resposta 200 sem a lista é resposta quebrada, não estado sem
         // produto: tratar como vazio mentiria sobre a cobertura da fonte.
         if (!Array.isArray(json?.produtos)) throw new Error('resposta sem lista de produtos');
+        setFontesConsultadas(Array.isArray(json.fontesConsultadas) ? json.fontesConsultadas : null);
+        setFontesComFalha(Array.isArray(json.fontesComFalha) ? json.fontesComFalha : []);
+        setFontesSemDadoAtual(Array.isArray(json.fontesSemDadoAtual) ? json.fontesSemDadoAtual : []);
         setProdutos(json.produtos);
       })
       .catch(() => { if (!cancelado) setFalhou(true); })
@@ -569,6 +598,9 @@ function PainelEstado({ estado, onFechar, locaisBrutos, produtosBrutos, precosBr
 
   function tentarDeNovo() {
     setFalhou(false);
+    setFontesConsultadas(null);
+    setFontesComFalha([]);
+    setFontesSemDadoAtual([]);
     setProdutos(null);
   }
 
@@ -641,20 +673,38 @@ function PainelEstado({ estado, onFechar, locaisBrutos, produtosBrutos, precosBr
               </button>
             </div>
           )}
-          {!loading && !falhou && todosProdutos.length === 0 && (
+          {/* Fonte que não respondeu: com lista vazia não dá pra dizer
+              "sem produto"; com lista cheia, ela pode estar incompleta. */}
+          {!loading && !falhou && fontesComFalha.length > 0 && (
+            <div className="py-2 space-y-1.5">
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                {todosProdutos.length === 0
+                  ? `Fonte indisponível agora: ${fontesComFalha.join(', ')}. Não dá pra saber se há cotação pra ${estado.nome} até ela voltar a responder.`
+                  : `Fonte indisponível agora: ${fontesComFalha.join(', ')}. A lista abaixo pode estar incompleta.`}
+              </p>
+              <button onClick={tentarDeNovo} className="text-[11px] font-bold text-[var(--primary)] underline">
+                Tentar de novo
+              </button>
+            </div>
+          )}
+          {!loading && !falhou && fontesSemDadoAtual.length > 0 && (
+            <p className="text-[11px] text-theme-secondary py-1">
+              Sem dado recente agora em: {fontesSemDadoAtual.join(', ')} (a fonte respondeu, mas ainda não publicou um boletim atual).
+            </p>
+          )}
+          {!loading && !falhou && fontesComFalha.length === 0 && todosProdutos.length === 0 && (
             <div className="py-2 space-y-1.5">
               <p className="text-xs text-theme-secondary italic">
-                Nenhuma fonte pública publica cotação pra {estado.nome} no momento.
+                Nenhuma das fontes consultadas publica cotação pra {estado.nome} no momento.
               </p>
-              {/* Explicar o MOTIVO importa pra credibilidade: o usuário
-                  precisa saber que é limite da fonte, não falha do app.
-                  As coberturas abaixo vieram dos diagnósticos que
-                  rodamos contra os arquivos reais de cada fonte. */}
+              {/* Só o que é verdade: as fontes que o servidor realmente
+                  consultou pra este estado (vem da resposta), sem números
+                  fixos de cobertura nem fonte que não é consultada. */}
               <p className="text-[10px] text-theme-secondary">
-                Isso é limitação das fontes, não do aplicativo. Hoje o Boi Gordo só é publicado
-                em 9 estados pela CONAB e 20 pela Scot Consultoria; grãos como arroz, feijão,
-                café e milho têm cobertura nos 27 estados. Quando alguma fonte passar a publicar
-                pra cá, aparece aqui automaticamente.
+                {fontesConsultadas && fontesConsultadas.length > 0
+                  ? `Fontes consultadas pra este estado: ${fontesConsultadas.join(', ')}. `
+                  : ''}
+                Quando alguma delas passar a publicar pra cá, aparece aqui automaticamente.
               </p>
               {isAdmin && (
                 <p className="text-[10px] text-[var(--primary)] font-semibold">
@@ -801,7 +851,7 @@ export default function DashboardEstados() {
       {aberto && (
         <div id="secao-cotacoes-estados" className="px-3.5 pb-3.5 space-y-2">
           <p className="text-[10px] text-theme-secondary">
-            Clique num estado pra ver os produtos com dado real disponível. Clique num produto pra ver o preço por praça, região ou cidade. Estados sem nenhum produto real aparecem como "sem dado disponível" — nunca inventamos um número. Administradores veem um botão "Admin" pra cadastrar preço direto em qualquer estado.
+            Clique num estado pra ver os produtos com dado real disponível. Clique num produto pra ver o preço por praça, região ou cidade. Quando nenhuma fonte publica cotação pro estado, a tela diz isso e mostra quais fontes foram consultadas; se uma fonte não responder, avisa que ela está indisponível — nunca inventamos um número. Administradores veem um botão "Admin" pra cadastrar preço direto em qualquer estado.
           </p>
 
           {/* Mesma grade das moedas logo acima em Cotações: 2 colunas no

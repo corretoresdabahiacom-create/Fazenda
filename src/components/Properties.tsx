@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import { useFirebase } from '../contexts/FirebaseContext';
+import React, { useRef, useState } from 'react';
 import { Plus, Edit3, Trash2, X, MapPinned, Ruler, Leaf, ShieldCheck, FileText } from 'lucide-react';
 import { Property, PropertyType, AreaUnit } from '../types';
 
@@ -28,26 +29,70 @@ const emptyForm: Partial<Property> = {
   partnerName: '',
 };
 
+// Texto digitado → número ("-20,55" ou "-20.55"). '' = não informado.
+function lerCoordenada(texto: string): number | null | 'invalido' {
+  const t = texto.trim().replace(',', '.');
+  if (!t) return null;
+  if (!/^[-+]?\d+(\.\d+)?$/.test(t)) return 'invalido';
+  return Number(t);
+}
+
+// Latitude -90..90, longitude -180..180. Devolve a localização, undefined
+// (nenhuma) ou a mensagem de erro para mostrar no formulário.
+function validarLocalizacaoManual(latTexto: string, lngTexto: string): { lat: number; lng: number } | undefined | string {
+  const lat = lerCoordenada(latTexto);
+  const lng = lerCoordenada(lngTexto);
+  if (lat === null && lng === null) return undefined;
+  if (lat === null || lng === null) return 'Preencha latitude e longitude (ou deixe as duas em branco).';
+  if (lat === 'invalido' || lng === 'invalido') return 'Use só números na latitude e na longitude (ex.: -20,5512).';
+  if (lat < -90 || lat > 90) return 'Latitude precisa estar entre -90 e 90.';
+  if (lng < -180 || lng > 180) return 'Longitude precisa estar entre -180 e 180.';
+  return { lat, lng };
+}
+
+const coordTexto = (v?: number) => (v == null ? '' : String(v));
+
 export default function Properties({ properties, activePropertyId, onSetActive, onSave, onDelete, contarRegistros }: Props) {
+  // Demonstração não separa dados por propriedade: sem "Usar esta"/"Ativa".
+  const { isDemoMode } = useFirebase();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editing, setEditing] = useState<Property | null>(null);
   const [formData, setFormData] = useState<Partial<Property>>(emptyForm);
+  // Localização digitada à mão (quando o GPS não está disponível).
+  const [latTexto, setLatTexto] = useState('');
+  const [lngTexto, setLngTexto] = useState('');
+  const [erroForm, setErroForm] = useState<string | null>(null);
+  const [avisoGps, setAvisoGps] = useState<string | null>(null);
+  const [salvando, setSalvando] = useState(false);
+  const travaSalvar = useRef(false);
 
-  function openNew() {
-    setEditing(null);
-    setFormData(emptyForm);
+  function abrirForm(p: Property | null) {
+    setEditing(p);
+    setFormData(p ?? emptyForm);
+    setLatTexto(coordTexto(p?.location?.lat));
+    setLngTexto(coordTexto(p?.location?.lng));
+    setErroForm(null);
+    setAvisoGps(null);
     setIsFormOpen(true);
   }
 
+  function openNew() {
+    abrirForm(null);
+  }
+
   function openEdit(p: Property) {
-    setEditing(p);
-    setFormData(p);
-    setIsFormOpen(true);
+    abrirForm(p);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!formData.name || !formData.type) return;
+    if (travaSalvar.current) return;
+    const location = validarLocalizacaoManual(latTexto, lngTexto);
+    if (typeof location === 'string') {
+      setErroForm(location);
+      return;
+    }
     const property: Property = {
       // Mantém o que o formulário não edita (mapa e ocorrências do mapa).
       ...(editing || {}),
@@ -61,11 +106,21 @@ export default function Properties({ properties, activePropertyId, onSetActive, 
       reservaLegal: formData.reservaLegal,
       car: formData.car,
       partnerName: formData.partnerName,
-      location: formData.location,
+      location,
       createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(property);
-    setIsFormOpen(false);
+    travaSalvar.current = true;
+    setSalvando(true);
+    setErroForm(null);
+    try {
+      await onSave(property);
+      setIsFormOpen(false);
+    } catch (err) {
+      setErroForm(err instanceof Error && !err.message.startsWith('{') ? err.message : 'Não foi possível salvar a propriedade. Tente de novo.');
+    } finally {
+      travaSalvar.current = false;
+      setSalvando(false);
+    }
   }
 
   async function handleDelete(id: string) {
@@ -116,7 +171,7 @@ export default function Properties({ properties, activePropertyId, onSetActive, 
             <div
               key={p.id}
               className={`rounded-2xl border p-4 space-y-2 transition-all ${
-                isActive ? 'border-[var(--primary)] ring-2 ring-[var(--primary)]/20 bg-[var(--primary)]/5' : 'border-theme bg-theme-card'
+                isActive && !isDemoMode ? 'border-[var(--primary)] ring-2 ring-[var(--primary)]/20 bg-[var(--primary)]/5' : 'border-theme bg-theme-card'
               }`}
             >
               <div className="flex items-start justify-between">
@@ -124,7 +179,7 @@ export default function Properties({ properties, activePropertyId, onSetActive, 
                   <span className="text-[10px] font-bold uppercase tracking-wide text-theme-secondary">{p.type}</span>
                   <h3 className="font-bold text-theme-primary">{p.name}</h3>
                 </div>
-                {isActive && (
+                {isActive && !isDemoMode && (
                   <span className="text-[10px] font-bold text-[var(--primary)] bg-[var(--primary)]/10 px-2 py-1 rounded-full">
                     Ativa
                   </span>
@@ -155,7 +210,7 @@ export default function Properties({ properties, activePropertyId, onSetActive, 
               </div>
 
               <div className="flex items-center gap-2 pt-2">
-                {!isActive && (
+                {!isActive && !isDemoMode && (
                   <button
                     onClick={() => onSetActive(p.id)}
                     className="flex items-center gap-1 text-xs font-semibold text-[var(--primary)] hover:underline"
@@ -297,29 +352,56 @@ export default function Properties({ properties, activePropertyId, onSetActive, 
                 <button
                   type="button"
                   onClick={() => {
-                    if (!navigator.geolocation) return;
+                    setAvisoGps(null);
+                    if (!navigator.geolocation) {
+                      setAvisoGps('Este aparelho não oferece GPS aqui. Digite a latitude e a longitude abaixo.');
+                      return;
+                    }
                     navigator.geolocation.getCurrentPosition(
-                      (pos) => setFormData({
-                        ...formData,
-                        location: { lat: pos.coords.latitude, lng: pos.coords.longitude },
-                      }),
-                      () => { /* silencioso: localização é opcional, não bloqueia o cadastro */ },
+                      (pos) => {
+                        setLatTexto(pos.coords.latitude.toFixed(6));
+                        setLngTexto(pos.coords.longitude.toFixed(6));
+                      },
+                      () => setAvisoGps('Não foi possível obter o GPS. Digite a latitude e a longitude abaixo (ex.: do Google Maps).'),
                     );
                   }}
                   className="text-xs font-semibold text-[var(--primary)] underline mt-1"
                 >
                   Usar minha localização atual (GPS)
                 </button>
-                {formData.location && (
-                  <p className="text-xs text-theme-secondary mt-1">
-                    {formData.location.lat.toFixed(5)}, {formData.location.lng.toFixed(5)}
-                  </p>
-                )}
+                {avisoGps && <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{avisoGps}</p>}
+                <p className="text-[11px] text-theme-secondary mt-2">Ou digite (opcional) — ex.: latitude -20,5512 e longitude -48,5701:</p>
+                <div className="grid grid-cols-2 gap-3 mt-1">
+                  <div>
+                    <label className="text-[11px] font-semibold text-theme-secondary">Latitude (-90 a 90)</label>
+                    <input
+                      inputMode="decimal"
+                      value={latTexto}
+                      onChange={(e) => { setLatTexto(e.target.value); setErroForm(null); }}
+                      className="w-full border border-theme rounded-xl px-3 py-2 text-sm bg-theme-card text-theme-primary placeholder:text-theme-secondary"
+                      placeholder="-20,5512"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-theme-secondary">Longitude (-180 a 180)</label>
+                    <input
+                      inputMode="decimal"
+                      value={lngTexto}
+                      onChange={(e) => { setLngTexto(e.target.value); setErroForm(null); }}
+                      className="w-full border border-theme rounded-xl px-3 py-2 text-sm bg-theme-card text-theme-primary placeholder:text-theme-secondary"
+                      placeholder="-48,5701"
+                    />
+                  </div>
+                </div>
               </div>
 
+              {erroForm && (
+                <p role="alert" className="text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-2">{erroForm}</p>
+              )}
+
               <div className="flex gap-2 pt-2">
-                <button type="submit" className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm">
-                  Salvar
+                <button type="submit" disabled={salvando} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">
+                  {salvando ? 'Salvando...' : 'Salvar'}
                 </button>
                 <button type="button" onClick={() => setIsFormOpen(false)} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary bg-theme-card text-theme-primary">
                   Cancelar

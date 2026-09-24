@@ -15,6 +15,9 @@ import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { motion, AnimatePresence } from 'motion/react';
 import { useFirebase } from '../contexts/FirebaseContext';
+import { mensagemDeErro } from '../lib/mensagemErro';
+
+const brl = (v: number) => (v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 interface Props {
   payments: EmployeePayment[];
@@ -66,16 +69,28 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
   );
 
   // Submits
+  const [salvandoPagamento, setSalvandoPagamento] = useState(false);
   const handlePaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // Trava contra toque duplo (criava dois pagamentos).
+    if (salvandoPagamento) return;
+    // Diária: arredonda para centavos antes de gravar (ex.: 3 × 33,33
+    // dava 99,99000000000001 no banco e nos somatórios).
     const totalValue = paymentFormData.paymentType === PaymentType.DAILY 
-      ? (paymentFormData.dailyQuantity || 0) * (paymentFormData.dailyValue || 0)
+      ? Math.round((paymentFormData.dailyQuantity || 0) * (paymentFormData.dailyValue || 0) * 100) / 100
       : (paymentFormData.totalValue || 0);
+
+    // Função do colaborador cadastrado (antes um lançamento novo saía
+    // sempre como "Vaqueiro", mesmo para o tratorista pré-selecionado).
+    // Na edição mantém a função gravada no lançamento, salvo se o
+    // colaborador foi trocado no formulário (o select já atualiza).
+    const cadastrado = employees.find(emp => emp.name === paymentFormData.employeeName);
+    const role = (editingPayment ? paymentFormData.role : (cadastrado?.role ?? paymentFormData.role)) as EmployeeRole;
 
     const newPayment: EmployeePayment = {
       id: editingPayment?.id || Date.now().toString(),
       employeeName: paymentFormData.employeeName || '',
-      role: paymentFormData.role as EmployeeRole,
+      role,
       paymentType: paymentFormData.paymentType as PaymentType,
       date: paymentFormData.date || hojeISO(),
       dailyQuantity: paymentFormData.dailyQuantity,
@@ -84,18 +99,31 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
       observation: paymentFormData.observation,
     };
 
-    await onAdd(newPayment);
+    setSalvandoPagamento(true);
+    try {
+      await onAdd(newPayment);
+    } catch (err) {
+      alert(mensagemDeErro(err, 'Não foi possível salvar o pagamento. Verifique a internet e tente de novo.'));
+      setSalvandoPagamento(false);
+      return;
+    }
 
     // Save check list to history of employee's own record as well!
     const matchingEmployee = employees.find(emp => emp.name === newPayment.employeeName);
     if (matchingEmployee) {
       const history = matchingEmployee.paymentHistory || [];
       const updatedHistory = [...history, { date: newPayment.date, type: newPayment.paymentType, value: newPayment.totalValue }];
-      await saveEmployee({
-        ...matchingEmployee,
-        paymentHistory: updatedHistory,
-      });
+      try {
+        await saveEmployee({
+          ...matchingEmployee,
+          paymentHistory: updatedHistory,
+        });
+      } catch {
+        // O pagamento já foi salvo; só o histórico da ficha não atualizou.
+        alert('Pagamento salvo, mas o histórico na ficha do funcionário não foi atualizado.');
+      }
     }
+    setSalvandoPagamento(false);
 
     setIsPaymentFormOpen(false);
     setEditingPayment(null);
@@ -250,7 +278,9 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
               setPaymentFormData({
                 date: hojeISO(),
                 paymentType: PaymentType.SALARY,
-                role: EmployeeRole.COWBOY,
+                // Mesma função do colaborador pré-selecionado; sem
+                // cadastro, "Outro" (o formulário não pergunta a função).
+                role: employees.length > 0 ? employees[0].role : EmployeeRole.OTHER,
                 employeeName: employees.length > 0 ? employees[0].name : '',
               });
               setIsPaymentFormOpen(true);
@@ -416,7 +446,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
                               <div className="text-theme-secondary">{format(new Date(pay.date + 'T12:00:00'), 'dd/MM/yyyy')}</div>
                             </div>
                             <div className="font-bold text-theme-primary">
-                              R$ {pay.totalValue.toLocaleString()}
+                              {brl(pay.totalValue)}
                             </div>
                           </div>
                         ))
@@ -442,7 +472,6 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
             // Só os pagamentos com data no mês corrente (do aparelho).
             const mes = hojeISO().slice(0, 7);
             const doMes = payments.filter(p => (p.date || '').slice(0, 7) === mes);
-            const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
             const diarias = doMes
               .filter(p => p.paymentType === PaymentType.DAILY)
               .reduce((acc, p) => acc + (p.dailyQuantity || 0), 0);
@@ -500,7 +529,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
                         </span>
                       </td>
                       <td className="px-6 py-4 font-extrabold text-theme-primary text-sm">
-                        R$ {p.totalValue.toLocaleString()}
+                        {brl(p.totalValue)}
                       </td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-2">
@@ -768,7 +797,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
                     <div className="col-span-2">
                       <div className="p-3 bg-theme-card border border-theme rounded-xl text-center text-theme-primary">
                         <span className="text-[10px] font-bold text-theme-secondary uppercase block">Total Diária Calculado</span>
-                        <span className="font-extrabold text-theme-primary text-lg">R$ {((paymentFormData.dailyQuantity || 0) * (paymentFormData.dailyValue || 0)).toLocaleString()}</span>
+                        <span className="font-extrabold text-theme-primary text-lg">{brl(Math.round((paymentFormData.dailyQuantity || 0) * (paymentFormData.dailyValue || 0) * 100) / 100)}</span>
                       </div>
                     </div>
                   </>
@@ -807,9 +836,10 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
                 </button>
                 <button 
                   type="submit"
-                  className="btn-primary flex-1"
+                  disabled={salvandoPagamento}
+                  className="btn-primary flex-1 disabled:opacity-60"
                 >
-                  Confirmar
+                  {salvandoPagamento ? 'Salvando...' : 'Confirmar'}
                 </button>
               </div>
             </form>

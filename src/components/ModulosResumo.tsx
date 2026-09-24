@@ -36,16 +36,21 @@ export default function ModulosResumo({
   const animaisIndividuais = individualAnimals.filter(a => a.status === 'active').length;
   const totalMaquinas = machines.length;
 
+  // Vencido e "vencendo" são coisas diferentes: antes um documento
+  // vencido há meses entrava na conta de "vencendo em até 30 dias".
   const today = new Date();
-  const docsVencendo = documents.filter(d => {
-    if (!d.expirationDate) return false;
-    return differenceInCalendarDays(dataLocal(d.expirationDate), today) <= 30;
-  }).length;
+  const diasParaVencer = documents
+    .filter(d => !!d.expirationDate)
+    .map(d => differenceInCalendarDays(dataLocal(d.expirationDate!), today))
+    .filter(n => !isNaN(n));
+  const docsVencidos = diasParaVencer.filter(n => n < 0).length;
+  const docsVencendo = diasParaVencer.filter(n => n >= 0 && n <= 30).length;
+  const saldo = totalReceber - totalPagar;
 
   const cards = [
     {
       icon: Wallet, label: 'Financeiro', color: 'text-emerald-600 bg-emerald-50',
-      value: `R$ ${(totalReceber - totalPagar).toFixed(2)}`, sub: 'saldo projetado (a pagar - a receber)',
+      value: saldo.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }), sub: 'saldo projetado (a receber − a pagar)',
       view: 'financeiro-completo',
     },
     {
@@ -62,7 +67,11 @@ export default function ModulosResumo({
     },
     {
       icon: FileText, label: 'Documentos', color: 'text-amber-600 bg-amber-50',
-      value: String(docsVencendo), sub: 'vencendo em até 30 dias', view: 'documentos',
+      value: String(docsVencendo),
+      sub: docsVencidos > 0
+        ? `vencendo em até 30 dias · ${docsVencidos} já vencido(s)`
+        : 'vencendo em até 30 dias',
+      view: 'documentos',
     },
   ];
 

@@ -2,9 +2,25 @@ import React, { useRef, useState, useCallback } from 'react';
 import { Camera, X, Check, Loader2, RefreshCw, AlertCircle, ArrowLeft } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { authFetch } from '../lib/authFetch';
+import { compressImageIfNeeded, fileToDataUrl, ImagemIlegivelError, pareceHeic } from '../lib/imageCompression';
+
+// Foto de celular (12 a 48 MP, 5 a 20 MB) passava direto e estourava o
+// limite do servidor (8 milhões de caracteres, ~6 MB de imagem), falhando
+// com "Imagem grande demais". Agora a foto é reduzida no aparelho antes do
+// envio: 2048 px no lado maior bastam para a IA e o arquivo fica bem
+// abaixo do limite (envio mais rápido no 3G/4G do campo).
+const MAX_LADO_FOTO_IA = 2048;
+const MAX_BYTES_FOTO_IA = 2_000_000;
+const LIMITE_SERVIDOR_CARACTERES = 8_000_000; // mesmo valor de functions/api/analyze-*.ts
+
+const MSG_HEIC = 'Esta foto está em HEIC (formato do iPhone) e este navegador não consegue abri-la. ' +
+  'Tire a foto pelo botão da câmera aqui do app, ou no iPhone vá em Ajustes › Câmera › Formatos e escolha "Mais Compatível".';
 
 interface Props {
-  onResult: (result: any) => void;
+  // Pode ser assíncrono (ex.: salvar o resultado no pasto). Se falhar, a
+  // janela continua aberta mostrando o erro, em vez de fechar como se
+  // tivesse dado certo.
+  onResult: (result: any) => void | Promise<void>;
   onClose: () => void;
   type: 'animals' | 'pasture';
   title: string;
@@ -18,6 +34,7 @@ export default function AIAnalyzer({ onResult, onClose, type, title }: Props) {
   const isStartingCameraRef = useRef(false);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isPreparing, setIsPreparing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -56,15 +73,29 @@ export default function AIAnalyzer({ onResult, onClose, type, title }: Props) {
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        setCapturedImage(event.target?.result as string);
-        stopCamera();
-      };
-      reader.readAsDataURL(file);
+    e.target.value = ''; // permite escolher a mesma foto de novo
+    if (!file) return;
+    setError(null);
+    setIsPreparing(true);
+    try {
+      // Sempre converte para JPEG reduzido: resolve tamanho e formato
+      // (HEIC/PNG) de uma vez — o servidor e as IAs recebem sempre JPEG.
+      const pronta = await compressImageIfNeeded(file, MAX_BYTES_FOTO_IA, { maxLado: MAX_LADO_FOTO_IA, sempreConverter: true });
+      const dataUrl = await fileToDataUrl(pronta);
+      if (pronta.type !== 'image/jpeg' || dataUrl.length > LIMITE_SERVIDOR_CARACTERES) {
+        setError('Não foi possível reduzir esta foto para o envio. Tente outra foto.');
+        return;
+      }
+      setCapturedImage(dataUrl);
+      stopCamera();
+    } catch (err) {
+      console.error('Erro ao preparar a foto:', err);
+      const heic = err instanceof ImagemIlegivelError ? err.pareceHeic : pareceHeic(file);
+      setError(heic ? MSG_HEIC : 'Não foi possível abrir esta foto. Tente outra (JPG ou PNG).');
+    } finally {
+      setIsPreparing(false);
     }
   };
 
@@ -72,9 +103,12 @@ export default function AIAnalyzer({ onResult, onClose, type, title }: Props) {
     if (videoRef.current && canvasRef.current) {
       const context = canvasRef.current.getContext('2d');
       if (context) {
-        canvasRef.current.width = videoRef.current.videoWidth;
-        canvasRef.current.height = videoRef.current.videoHeight;
-        context.drawImage(videoRef.current, 0, 0);
+        // Mesmo teto de tamanho da foto da galeria (câmera 4K passaria de 2048 px).
+        const { videoWidth, videoHeight } = videoRef.current;
+        const escala = Math.min(1, MAX_LADO_FOTO_IA / Math.max(videoWidth || 1, videoHeight || 1));
+        canvasRef.current.width = Math.round(videoWidth * escala);
+        canvasRef.current.height = Math.round(videoHeight * escala);
+        context.drawImage(videoRef.current, 0, 0, canvasRef.current.width, canvasRef.current.height);
         const dataUrl = canvasRef.current.toDataURL('image/jpeg', 0.8);
         setCapturedImage(dataUrl);
         stopCamera();
@@ -88,6 +122,7 @@ export default function AIAnalyzer({ onResult, onClose, type, title }: Props) {
     setIsAnalyzing(true);
     setError(null);
 
+    let result: any;
     try {
       const endpoint = type === 'animals' ? '/api/analyze-animals' : '/api/analyze-pasture';
       const response = await authFetch(endpoint, {
@@ -97,16 +132,30 @@ export default function AIAnalyzer({ onResult, onClose, type, title }: Props) {
       });
 
       if (!response.ok) {
+        // O servidor devolve {error} em português (IA indisponível, foto
+        // sem bovinos/capim, resposta incompleta descartada...). Nada é
+        // preenchido nesses casos.
         const corpo = await response.json().catch(() => ({} as any));
-        throw new Error(corpo?.error || (response.status === 401 ? 'Faça login para usar a análise por foto.' : 'Falha na análise'));
+        setError(corpo?.error || (response.status === 401 ? 'Faça login para usar a análise por foto.' : 'Erro ao analisar imagem. Tente novamente.'));
+        setIsAnalyzing(false);
+        return;
       }
 
-      const result = await response.json();
-      onResult(result);
+      result = await response.json();
+    } catch (err) {
+      // Sem internet, servidor fora ou resposta ilegível (mensagens técnicas em inglês).
+      console.error("Analysis error:", err);
+      setError("Erro ao analisar imagem. Confira a internet e tente novamente.");
+      setIsAnalyzing(false);
+      return;
+    }
+
+    try {
+      await onResult(result);
       onClose();
     } catch (err) {
-      console.error("Analysis error:", err);
-      setError(err instanceof Error && err.message !== 'Falha na análise' ? err.message : "Erro ao analisar imagem. Tente novamente.");
+      console.error("Erro ao usar o resultado da análise:", err);
+      setError(err instanceof Error && err.message ? err.message : 'Não foi possível salvar o resultado da análise.');
     } finally {
       setIsAnalyzing(false);
     }
@@ -114,6 +163,7 @@ export default function AIAnalyzer({ onResult, onClose, type, title }: Props) {
 
   const reset = () => {
     setCapturedImage(null);
+    setError(null);
     startCamera();
   };
 
@@ -221,10 +271,10 @@ export default function AIAnalyzer({ onResult, onClose, type, title }: Props) {
             </div>
           )}
 
-          {isAnalyzing && (
+          {(isAnalyzing || isPreparing) && (
             <div className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center gap-4 z-20">
               <Loader2 className="w-12 h-12 text-white animate-spin" />
-              <p className="text-white font-bold text-lg animate-pulse">Inteligência Artificial Analisando...</p>
+              <p className="text-white font-bold text-lg animate-pulse">{isPreparing ? 'Preparando a foto...' : 'Inteligência Artificial Analisando...'}</p>
             </div>
           )}
         </div>

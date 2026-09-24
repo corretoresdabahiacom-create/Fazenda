@@ -4,10 +4,11 @@
  */
 
 import { dataLocal } from '../lib/datas';
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Plus, Trash2, X, Users2, CalendarClock, GraduationCap, HardHat, Award } from 'lucide-react';
 import { Team, WorkSchedule, Training, PPEItem, Certification } from '../types';
-import { format } from 'date-fns';
+import { format, differenceInCalendarDays } from 'date-fns';
+import { DIAS_AVISO_VALIDADE_RH } from '../utils/obligations';
 
 interface Props {
   teams: Team[];
@@ -73,17 +74,18 @@ export default function RHRural(props: Props) {
 function EquipesTab({ items, onSave, onDelete }: { items: Team[]; onSave: (t: Team) => Promise<void>; onDelete: (id: string) => Promise<void> }) {
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState<Partial<Team>>({});
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    await onSave({ id: `team_${Date.now()}`, name: form.name || 'Equipe', memberNames: form.memberNames, notes: form.notes, createdAt: new Date().toISOString() });
-    setIsOpen(false);
+    const item: Team = { id: `team_${Date.now()}`, name: form.name || 'Equipe', memberNames: form.memberNames, notes: form.notes, createdAt: new Date().toISOString() };
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   return (
     <div className="space-y-3">
       <div className="flex justify-end">
-        <button onClick={() => { setForm({}); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
+        <button onClick={() => { setForm({}); limparErro(); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
           <Plus size={18} /> Nova Equipe
         </button>
       </div>
@@ -102,7 +104,7 @@ function EquipesTab({ items, onSave, onDelete }: { items: Team[]; onSave: (t: Te
           <form onSubmit={handleSubmit} className="space-y-3">
             <Field label="Nome da equipe"><input value={form.name ?? ''} onChange={e => setForm({ ...form, name: e.target.value })} className={inputCls} /></Field>
             <Field label="Integrantes (nomes, separados por vírgula)"><input value={form.memberNames ?? ''} onChange={e => setForm({ ...form, memberNames: e.target.value })} className={inputCls} /></Field>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -113,15 +115,16 @@ function EquipesTab({ items, onSave, onDelete }: { items: Team[]; onSave: (t: Te
 function EscalasTab({ items, teams, onSave, onDelete }: { items: WorkSchedule[]; teams: Team[]; onSave: (s: WorkSchedule) => Promise<void>; onDelete: (id: string) => Promise<void> }) {
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState<Partial<WorkSchedule>>({});
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    await onSave({
+    const item: WorkSchedule = {
       id: `sched_${Date.now()}`, employeeName: form.employeeName, teamId: form.teamId,
       daysOfWeek: form.daysOfWeek, startTime: form.startTime, endTime: form.endTime,
       notes: form.notes, createdAt: new Date().toISOString(),
-    });
-    setIsOpen(false);
+    };
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   function teamName(id?: string) { return teams.find(t => t.id === id)?.name ?? '—'; }
@@ -129,7 +132,7 @@ function EscalasTab({ items, teams, onSave, onDelete }: { items: WorkSchedule[];
   return (
     <div className="space-y-3">
       <div className="flex justify-end">
-        <button onClick={() => { setForm({}); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
+        <button onClick={() => { setForm({}); limparErro(); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
           <Plus size={18} /> Nova Escala
         </button>
       </div>
@@ -167,7 +170,7 @@ function EscalasTab({ items, teams, onSave, onDelete }: { items: WorkSchedule[];
               <Field label="Início"><input type="time" value={form.startTime ?? ''} onChange={e => setForm({ ...form, startTime: e.target.value })} className={inputCls} /></Field>
               <Field label="Fim"><input type="time" value={form.endTime ?? ''} onChange={e => setForm({ ...form, endTime: e.target.value })} className={inputCls} /></Field>
             </div>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -178,17 +181,18 @@ function EscalasTab({ items, teams, onSave, onDelete }: { items: WorkSchedule[];
 function TreinamentosTab({ items, onSave, onDelete }: { items: Training[]; onSave: (t: Training) => Promise<void>; onDelete: (id: string) => Promise<void> }) {
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState<Partial<Training>>({});
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    await onSave({ id: `train_${Date.now()}`, employeeName: form.employeeName, title: form.title || 'Treinamento', date: form.date, provider: form.provider, notes: form.notes, createdAt: new Date().toISOString() });
-    setIsOpen(false);
+    const item: Training = { id: `train_${Date.now()}`, employeeName: form.employeeName, title: form.title || 'Treinamento', date: form.date, provider: form.provider, notes: form.notes, createdAt: new Date().toISOString() };
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   return (
     <div className="space-y-3">
       <div className="flex justify-end">
-        <button onClick={() => { setForm({ date: format(new Date(), 'yyyy-MM-dd') }); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
+        <button onClick={() => { setForm({ date: format(new Date(), 'yyyy-MM-dd') }); limparErro(); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
           <Plus size={18} /> Novo Treinamento
         </button>
       </div>
@@ -220,7 +224,7 @@ function TreinamentosTab({ items, onSave, onDelete }: { items: Training[]; onSav
               <Field label="Data"><input type="date" value={form.date ?? ''} onChange={e => setForm({ ...form, date: e.target.value })} className={inputCls} /></Field>
               <Field label="Fornecedor/Instrutor"><input value={form.provider ?? ''} onChange={e => setForm({ ...form, provider: e.target.value })} className={inputCls} /></Field>
             </div>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -231,17 +235,18 @@ function TreinamentosTab({ items, onSave, onDelete }: { items: Training[]; onSav
 function EpisTab({ items, onSave, onDelete }: { items: PPEItem[]; onSave: (p: PPEItem) => Promise<void>; onDelete: (id: string) => Promise<void> }) {
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState<Partial<PPEItem>>({});
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    await onSave({ id: `ppe_${Date.now()}`, employeeName: form.employeeName, itemName: form.itemName || 'EPI', deliveryDate: form.deliveryDate, expirationDate: form.expirationDate, notes: form.notes, createdAt: new Date().toISOString() });
-    setIsOpen(false);
+    const item: PPEItem = { id: `ppe_${Date.now()}`, employeeName: form.employeeName, itemName: form.itemName || 'EPI', deliveryDate: form.deliveryDate, expirationDate: form.expirationDate, notes: form.notes, createdAt: new Date().toISOString() };
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   return (
     <div className="space-y-3">
       <div className="flex justify-end">
-        <button onClick={() => { setForm({ deliveryDate: format(new Date(), 'yyyy-MM-dd') }); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
+        <button onClick={() => { setForm({ deliveryDate: format(new Date(), 'yyyy-MM-dd') }); limparErro(); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
           <Plus size={18} /> Novo EPI
         </button>
       </div>
@@ -256,7 +261,7 @@ function EpisTab({ items, onSave, onDelete }: { items: PPEItem[]; onSave: (p: PP
                 <td className="p-3 text-theme-secondary">{p.employeeName || '—'}</td>
                 <td className="p-3 font-bold text-theme-primary">{p.itemName}</td>
                 <td className="p-3 text-theme-secondary">{p.deliveryDate ? format(dataLocal(p.deliveryDate), 'dd/MM/yyyy') : '—'}</td>
-                <td className="p-3 text-theme-secondary">{p.expirationDate ? format(dataLocal(p.expirationDate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary"><Validade date={p.expirationDate} /></td>
                 <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(p.id)}><Trash2 size={14} className="text-red-400" /></button></td>
               </tr>
             ))}
@@ -273,7 +278,7 @@ function EpisTab({ items, onSave, onDelete }: { items: PPEItem[]; onSave: (p: PP
               <Field label="Data de entrega"><input type="date" value={form.deliveryDate ?? ''} onChange={e => setForm({ ...form, deliveryDate: e.target.value })} className={inputCls} /></Field>
               <Field label="Validade"><input type="date" value={form.expirationDate ?? ''} onChange={e => setForm({ ...form, expirationDate: e.target.value })} className={inputCls} /></Field>
             </div>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -284,17 +289,18 @@ function EpisTab({ items, onSave, onDelete }: { items: PPEItem[]; onSave: (p: PP
 function CertificacoesTab({ items, onSave, onDelete }: { items: Certification[]; onSave: (c: Certification) => Promise<void>; onDelete: (id: string) => Promise<void> }) {
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState<Partial<Certification>>({});
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    await onSave({ id: `cert_${Date.now()}`, employeeName: form.employeeName, name: form.name || 'Certificação', issueDate: form.issueDate, expirationDate: form.expirationDate, notes: form.notes, createdAt: new Date().toISOString() });
-    setIsOpen(false);
+    const item: Certification = { id: `cert_${Date.now()}`, employeeName: form.employeeName, name: form.name || 'Certificação', issueDate: form.issueDate, expirationDate: form.expirationDate, notes: form.notes, createdAt: new Date().toISOString() };
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   return (
     <div className="space-y-3">
       <div className="flex justify-end">
-        <button onClick={() => { setForm({}); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
+        <button onClick={() => { setForm({}); limparErro(); setIsOpen(true); }} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
           <Plus size={18} /> Nova Certificação
         </button>
       </div>
@@ -309,7 +315,7 @@ function CertificacoesTab({ items, onSave, onDelete }: { items: Certification[];
                 <td className="p-3 text-theme-secondary">{c.employeeName || '—'}</td>
                 <td className="p-3 font-bold text-theme-primary">{c.name}</td>
                 <td className="p-3 text-theme-secondary">{c.issueDate ? format(dataLocal(c.issueDate), 'dd/MM/yyyy') : '—'}</td>
-                <td className="p-3 text-theme-secondary">{c.expirationDate ? format(dataLocal(c.expirationDate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary"><Validade date={c.expirationDate} /></td>
                 <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(c.id)}><Trash2 size={14} className="text-red-400" /></button></td>
               </tr>
             ))}
@@ -326,7 +332,7 @@ function CertificacoesTab({ items, onSave, onDelete }: { items: Certification[];
               <Field label="Data de emissão"><input type="date" value={form.issueDate ?? ''} onChange={e => setForm({ ...form, issueDate: e.target.value })} className={inputCls} /></Field>
               <Field label="Validade"><input type="date" value={form.expirationDate ?? ''} onChange={e => setForm({ ...form, expirationDate: e.target.value })} className={inputCls} /></Field>
             </div>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -359,11 +365,64 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function SubmitRow({ onCancel }: { onCancel: () => void }) {
+// Validade de EPI/certificação com aviso: vencido ou vencendo em até 30 dias.
+function Validade({ date }: { date?: string }) {
+  if (!date) return <>—</>;
+  const venc = dataLocal(date);
+  const dias = differenceInCalendarDays(venc, new Date());
+  const texto = format(venc, 'dd/MM/yyyy');
+  if (dias < 0) {
+    return <span className="whitespace-nowrap">{texto} <span className="ml-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950/40 text-red-700 dark:text-red-300">Vencido</span></span>;
+  }
+  if (dias <= DIAS_AVISO_VALIDADE_RH) {
+    return <span className="whitespace-nowrap">{texto} <span className="ml-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">{dias === 0 ? 'Vence hoje' : `Vence em ${dias} dia(s)`}</span></span>;
+  }
+  return <>{texto}</>;
+}
+
+// O erro do Firestore chega como JSON técnico; mostra uma frase clara.
+function mensagemErroSalvar(err: unknown): string {
+  const txt = err instanceof Error ? err.message : String(err ?? '');
+  // Conta com acesso só de consulta: a mensagem do app já diz o motivo.
+  if (/somente para consulta/i.test(txt)) return txt;
+  if (/permission|insufficient/i.test(txt)) return 'Não foi possível salvar: o servidor recusou a gravação (sem permissão).';
+  if (/offline|unavailable|network|failed to fetch|deadline/i.test(txt)) return 'Não foi possível salvar: sem conexão com o servidor. Confira a internet e tente de novo.';
+  return 'Não foi possível salvar. Tente de novo.';
+}
+
+// Trava contra clique duplo + erro visível: o formulário só fecha se salvou.
+function useSalvar() {
+  const trava = useRef(false);
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  async function salvar(acao: () => Promise<void>, aoSalvar: () => void) {
+    if (trava.current) return;
+    trava.current = true;
+    setSalvando(true);
+    setErro(null);
+    try {
+      await acao();
+      aoSalvar();
+    } catch (err) {
+      setErro(mensagemErroSalvar(err));
+    } finally {
+      trava.current = false;
+      setSalvando(false);
+    }
+  }
+  return { salvando, erro, salvar, limparErro: () => setErro(null) };
+}
+
+function SubmitRow({ onCancel, salvando = false, erro = null }: { onCancel: () => void; salvando?: boolean; erro?: string | null }) {
   return (
-    <div className="flex gap-2 pt-2">
-      <button type="submit" className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm">Salvar</button>
-      <button type="button" onClick={onCancel} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary bg-theme-card text-theme-primary">Cancelar</button>
-    </div>
+    <>
+      {erro && (
+        <p role="alert" className="text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-2">{erro}</p>
+      )}
+      <div className="flex gap-2 pt-2">
+        <button type="submit" disabled={salvando} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">{salvando ? 'Salvando...' : 'Salvar'}</button>
+        <button type="button" onClick={onCancel} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary bg-theme-card text-theme-primary">Cancelar</button>
+      </div>
+    </>
   );
 }

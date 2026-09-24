@@ -36,12 +36,18 @@ async function getPaypalAccessToken(env: Env, apiBase: string): Promise<string> 
   return data.access_token;
 }
 
+// Moeda de todos os planos do PayPal criados aqui.
+const MOEDA_PLANO = 'BRL';
+
 async function getOrCreatePlanId(env: Env, apiBase: string, accessToken: string, plan: string, value: number): Promise<string> {
-  // O plano do PayPal tem preço fixo. No Agro Total cada cliente tem um
-  // valor negociado, então a chave do cache inclui o valor — antes todos
-  // os clientes Agro Total reaproveitavam o plano (e o preço) do primeiro.
+  // O plano do PayPal tem preço fixo. Por isso a chave do cache inclui
+  // o valor e a moeda em TODOS os planos: antes, nos planos de preço
+  // tabelado, a chave era só o nome ("1_fazenda") e, se PLAN_PRICES
+  // mudasse, o PayPal continuava cobrando o preço antigo. Agora um preço
+  // novo gera (uma vez) um plano novo no PayPal com o valor certo. No
+  // Agro Total isso já valia, porque cada cliente tem valor negociado.
   const base = plan.replace(/\s+/g, '_').toLowerCase();
-  const cacheKey = plan === 'Agro Total' ? `${base}_${value.toFixed(2).replace('.', '_')}` : base;
+  const cacheKey = `${base}_${MOEDA_PLANO.toLowerCase()}_${value.toFixed(2).replace('.', '_')}`;
   const cached = await firestoreGetDoc(env, 'paymentConfigPaypal', cacheKey);
   if (cached?.planId) return cached.planId;
 
@@ -82,14 +88,14 @@ async function getOrCreatePlanId(env: Env, apiBase: string, accessToken: string,
           tenure_type: 'TRIAL',
           sequence: 1,
           total_cycles: 1,
-          pricing_scheme: { fixed_price: { value: '0', currency_code: 'BRL' } },
+          pricing_scheme: { fixed_price: { value: '0', currency_code: MOEDA_PLANO } },
         },
         {
           frequency: { interval_unit: 'MONTH', interval_count: 1 },
           tenure_type: 'REGULAR',
           sequence: 2,
           total_cycles: 0, // 0 = recorrência indefinida
-          pricing_scheme: { fixed_price: { value: value.toFixed(2), currency_code: 'BRL' } },
+          pricing_scheme: { fixed_price: { value: value.toFixed(2), currency_code: MOEDA_PLANO } },
         },
       ],
       payment_preferences: {
@@ -103,7 +109,9 @@ async function getOrCreatePlanId(env: Env, apiBase: string, accessToken: string,
     throw new Error(`Falha ao criar plano no PayPal: ${JSON.stringify(planData)}`);
   }
 
-  await firestoreMergeDoc(env, 'paymentConfigPaypal', cacheKey, { productId, planId: planData.id });
+  await firestoreMergeDoc(env, 'paymentConfigPaypal', cacheKey, {
+    productId, planId: planData.id, value: Number(value.toFixed(2)), currency: MOEDA_PLANO,
+  });
   return planData.id;
 }
 

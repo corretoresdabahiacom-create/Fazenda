@@ -4,8 +4,18 @@
  */
 
 import { getMessaging, getToken, isSupported } from 'firebase/messaging';
-import { doc, setDoc, arrayUnion } from 'firebase/firestore';
+import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { app, db } from './firebase';
+
+/** Quantos aparelhos por conta recebem push (os mais recentes). */
+export const MAX_TOKENS_POR_USUARIO = 5;
+
+/** Lista nova: sem repetidos, token atual por último, no máximo MAX_TOKENS_POR_USUARIO. */
+export function tokensAtualizados(atuais: unknown, novo: string): string[] {
+  const lista = Array.isArray(atuais) ? atuais.filter((t): t is string => typeof t === 'string' && !!t) : [];
+  const sem = [...new Set(lista)].filter(t => t !== novo);
+  return [...sem, novo].slice(-MAX_TOKENS_POR_USUARIO);
+}
 
 // Pede permissão de notificação ao navegador/celular e, se aceito, gera um
 // "token" único deste aparelho — é esse token que o servidor usa depois
@@ -42,7 +52,14 @@ export async function enablePushNotifications(uid: string): Promise<{ ok: boolea
       return { ok: false, reason: 'Não foi possível gerar o token de notificação.' };
     }
 
-    await setDoc(doc(db, 'userDirectory', uid), { fcmTokens: arrayUnion(token) }, { merge: true });
+    // Antes só acrescentava (arrayUnion): o navegador troca de token de
+    // tempos em tempos e a lista crescia sem fim, cheia de tokens mortos
+    // que o envio tentava um por um. Agora o token deste aparelho vai para
+    // o fim da lista e só ficam os MAX_TOKENS_POR_USUARIO mais recentes.
+    const ref = doc(db, 'userDirectory', uid);
+    const snap = await getDoc(ref);
+    const atuais: unknown = snap.exists() ? snap.data().fcmTokens : undefined;
+    await setDoc(ref, { fcmTokens: tokensAtualizados(atuais, token) }, { merge: true });
     return { ok: true };
   } catch (err: any) {
     return { ok: false, reason: err.message || 'Erro desconhecido ao ativar notificações.' };

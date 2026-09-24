@@ -71,6 +71,16 @@ class NotificationServiceManager {
     const dueTodayCount = alerts.filter(a => a.daysRemaining === 0).length;
 
     if (overdueCount > 0 || dueTodayCount > 0) {
+      // Uma vez por dia para a mesma situação: a lista de alertas é
+      // recalculada a cada tela aberta e antes o aviso do sistema voltava
+      // 2,5 s depois de cada navegação.
+      const chave = 'aviso_obrigacoes_mostrado';
+      const d = new Date();
+      const assinatura = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}|${overdueCount}|${dueTodayCount}`;
+      try {
+        if (sessionStorage.getItem(chave) === assinatura || localStorage.getItem(chave) === assinatura) return;
+        localStorage.setItem(chave, assinatura);
+      } catch { /* armazenamento indisponível: segue sem deduplicar */ }
       let message = '';
       if (dueTodayCount > 0) {
         message += `${dueTodayCount} obrigação(ões) vencendo HOJE. `;

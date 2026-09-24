@@ -9,14 +9,19 @@ import { Animal } from '../types';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Scale, Plus, Calendar, TrendingUp } from 'lucide-react';
 import { format } from 'date-fns';
+import { useFirebase } from '../contexts/FirebaseContext';
 
 interface Props {
   animal: Animal;
   onUpdateAnimal: (updated: Animal) => Promise<void>;
-  userRole?: string;
 }
 
-export default function WeightHistoryPanel({ animal, onUpdateAnimal, userRole }: Props) {
+export default function WeightHistoryPanel({ animal, onUpdateAnimal }: Props) {
+  // O perfil vem do contexto. Antes era uma prop "userRole" que ninguém
+  // passava: o formulário aparecia para o perfil limitado, a gravação era
+  // ignorada em silêncio pelo contexto e o campo limpava como se tivesse
+  // salvo.
+  const { userRole } = useFirebase();
   const [newWeight, setNewWeight] = useState<string>('');
   const [newWeightDate, setNewWeightDate] = useState<string>(
     hojeISO()
@@ -80,7 +85,11 @@ export default function WeightHistoryPanel({ animal, onUpdateAnimal, userRole }:
       setNewWeight('');
     } catch (err) {
       console.error(err);
-      alert('Erro ao registrar pesagem.');
+      // Firestore recusou (ex.: assinatura em modo somente leitura).
+      const texto = err instanceof Error ? err.message : String(err);
+      alert(/permission|insufficient/i.test(texto)
+        ? 'Não foi possível registrar a pesagem: sua conta está sem permissão para alterar dados (somente leitura). Nada foi gravado.'
+        : 'Não foi possível registrar a pesagem. Nada foi gravado — confira a internet e tente de novo.');
     } finally {
       setIsSeeding(false);
     }

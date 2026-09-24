@@ -275,6 +275,7 @@ export interface FarmTask {
 
 export interface TransactionHistory {
   id: string;
+  propertyId?: string; // compras/vendas antigas não têm: valem pela propriedade do lote
   date: string;
   animalId: string;
   type: "Buy" | "Sell";
@@ -1019,6 +1020,9 @@ export interface FarmDocument {
   fileUrl?: string;
   fileName?: string;
   fileSize?: number;
+  // true = o arquivo fica em users/{uid}/documentFiles/{id} e só é baixado
+  // ao abrir (antes todos os arquivos vinham junto com a lista, ao abrir o app).
+  arquivoSeparado?: boolean;
   notes?: string;
   createdAt: string;
 }

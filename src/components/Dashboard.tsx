@@ -27,6 +27,7 @@ import ClimaAlertsPanel from './ClimaAlertsPanel';
 import AdCarousel from './AdCarousel';
 import AdminNotificationsBanner from './AdminNotificationsBanner';
 import { useFirebase } from '../contexts/FirebaseContext';
+import { authFetch } from '../lib/authFetch';
 
 interface DashboardProps {
   uid?: string;
@@ -78,14 +79,24 @@ export default function Dashboard({
 
   const applyDetectedLocation = useCallback(async (lat: number, lon: number) => {
     try {
-      const res = await fetch(`/api/reverse-geocode?lat=${lat}&lon=${lon}`);
-      const data = await res.json();
+      const res = await authFetch(`/api/reverse-geocode?lat=${lat}&lon=${lon}`);
+      if (res.status === 401) {
+        // A consulta da cidade exige conta logada (não funciona no modo demonstração).
+        setLocationError('Para identificar a cidade é preciso entrar com uma conta (não funciona no modo demonstração).');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.label) {
         setLocationError('Localização obtida, mas não foi possível identificar a cidade.');
         return;
       }
       if (onSaveSettings) {
-        await onSaveSettings({ ...settings, city: data.label, location: { lat, lng: lon } });
+        try {
+          await onSaveSettings({ ...settings, city: data.label, location: { lat, lng: lon } });
+        } catch {
+          // Antes caía na mensagem de "não identificou a cidade".
+          setLocationError(`Cidade identificada (${data.label}), mas não foi possível salvar — conta em somente leitura ou sem internet.`);
+        }
       }
     } catch {
       setLocationError('Não foi possível identificar a cidade a partir da localização.');
@@ -142,7 +153,7 @@ export default function Dashboard({
 
   // Funcionários cadastrados (não o número de pagamentos lançados). Sem
   // cadastro, conta os nomes diferentes que aparecem nos pagamentos.
-  const { employees = [] } = useFirebase();
+  const { employees = [], isDemoMode } = useFirebase();
   const funcionarios = useMemo(() => {
     if (employees.length > 0) {
       const ativos = employees.filter(e => e.status !== 'inactive').length;
@@ -275,38 +286,16 @@ export default function Dashboard({
       }
     });
 
-    // Also look at custom WeighingSheets for cross validation or additions
-    if (weighingSheets && weighingSheets.length > 1) {
-      const sortedSheets = [...weighingSheets].sort((a, b) => dataLocal(a.date).getTime() - dataLocal(b.date).getTime());
-      const firstSheet = sortedSheets[0];
-      const lastSheet = sortedSheets[sortedSheets.length - 1];
-      
-      const firstAvgWeight = firstSheet.rows?.reduce((acc, r) => acc + (r.weight || 0), 0) / Math.max(1, firstSheet.rows?.reduce((acc, r) => acc + (r.quantity || 0), 0));
-      const lastAvgWeight = lastSheet.rows?.reduce((acc, r) => acc + (r.weight || 0), 0) / Math.max(1, lastSheet.rows?.reduce((acc, r) => acc + (r.quantity || 0), 0));
-      
-      const sheetWeightDiff = lastAvgWeight - firstAvgWeight;
-      const sheetDaysDiff = (dataLocal(lastSheet.date).getTime() - dataLocal(firstSheet.date).getTime()) / (1000 * 60 * 60 * 24);
-      
-      if (sheetDaysDiff > 0 && sheetWeightDiff > 0) {
-        const sheetDailyGain = sheetWeightDiff / sheetDaysDiff;
-        const sheetMonthlyGain = sheetDailyGain * 30.5;
-        
-        // If no animal individual history was populated, populate primarily with worksheet progress!
-        if (!hasRealHistory) {
-          totalWeightedMonthlyGain = sheetMonthlyGain * 100; // default representative base herd
-          totalAnimalsWithHistory = 100;
-          hasRealHistory = true;
-        }
-      }
-    }
+    // As planilhas de pesagem NÃO entram: comparar a primeira com a última
+    // misturava lotes diferentes (e contava 100 cabeças fictícias). O ganho
+    // vem só do histórico de pesagens de cada lote, ponderado pelas cabeças.
 
     let averageMonthlyGainKg = 0;
     if (totalAnimalsWithHistory > 0) {
       averageMonthlyGainKg = totalWeightedMonthlyGain / totalAnimalsWithHistory;
     }
-    // Sem nenhum dado real (nem histórico de peso individual, nem
-    // planilha de pesagem com 2+ registros), não fabricamos um número —
-    // hasRealHistory continua false e o card mostra "sem dados".
+    // Sem 2+ pesagens em algum lote ativo não há número — hasRealHistory
+    // continua false e o card mostra "—".
 
     const averageMonthlyGainArrobas = averageMonthlyGainKg / 15;
 
@@ -316,7 +305,7 @@ export default function Dashboard({
       hasRealHistory,
       dailyGainGrams: (averageMonthlyGainKg / 30.5) * 1000
     };
-  }, [animals, weighingSheets]);
+  }, [animals]);
 
   const COLORS = ['#3d5a45', '#5c8a67', '#8bb193', '#b8d8be', '#e2efe4', '#f0a500', '#cf7500', '#a13100'];
 
@@ -327,7 +316,12 @@ export default function Dashboard({
       {/* Farm Location Header */}
       <div className="bg-theme-card p-4 sm:p-6 rounded-3xl border border-theme shadow-theme flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div>
-          <h2 className="text-2xl sm:text-3xl font-serif italic font-bold text-primary mb-2">{settings.farmName}</h2>
+          {/* Os números abaixo são da propriedade ativa: o título mostra o
+              nome dela (antes mostrava sempre o nome das Configurações). */}
+          <h2 className="text-2xl sm:text-3xl font-serif italic font-bold text-primary mb-2">{(!isDemoMode && activeProperty?.name) || settings.farmName || 'Minha propriedade'}</h2>
+          {!isDemoMode && activeProperty?.name && settings.farmName && activeProperty.name !== settings.farmName && (
+            <p className="text-xs text-theme-secondary -mt-1 mb-2">{settings.farmName}</p>
+          )}
           <div className="flex items-center gap-4 text-theme-secondary">
             <div className="flex items-center gap-1.5 font-medium">
               <MapPin size={16} className="text-primary" />
@@ -476,9 +470,9 @@ export default function Dashboard({
         />
         <StatCard 
           title="Ganho de Peso Mensal" 
-          value={weightGainMetrics.hasRealHistory ? `+${weightGainMetrics.averageMonthlyGainKg.toFixed(1)} kg/cab` : '—'} 
+          value={weightGainMetrics.hasRealHistory ? `${weightGainMetrics.averageMonthlyGainKg > 0 ? '+' : ''}${weightGainMetrics.averageMonthlyGainKg.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} kg/cab/mês` : '—'} 
           icon={<Scale className="text-emerald-600" />}
-          trend={weightGainMetrics.hasRealHistory ? `GMD: ${weightGainMetrics.dailyGainGrams.toFixed(0)}g/dia` : 'Registre 2+ pesagens para calcular'}
+          trend={weightGainMetrics.hasRealHistory ? `GMD: ${weightGainMetrics.dailyGainGrams.toFixed(0)} g/dia (pesagens dos lotes ativos)` : 'Registre 2+ pesagens num lote para calcular'}
           onClick={() => onNavigate?.('weighing')}
         />
         <StatCard 

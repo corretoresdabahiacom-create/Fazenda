@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { dataLocal } from '../lib/datas';
-import React, { useEffect, useRef, useState } from 'react';
+import { dataLocal, hojeISO } from '../lib/datas';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection, onSnapshot, doc, setDoc, deleteDoc, query as fsQuery,
 } from 'firebase/firestore';
-import { db, auth } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import {
   Users, DollarSign, TrendingDown, Bell, Image as ImageIcon, Receipt,
   Trash2, Plus, X, ShieldOff, ShieldAlert, Ban, CheckCircle2, Search, Database, Edit3, AlertCircle,
@@ -22,9 +22,28 @@ import {
   urlDeImagemSegura, urlDeVideoSegura,
 } from '../lib/anuncios';
 import { format } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
 import { compressImageIfNeeded, fileToDataUrl } from '../lib/imageCompression';
 import CotacoesManuais from './CotacoesManuais';
 import { authFetch } from '../lib/authFetch';
+import { testeVencido } from '../../shared/acessoAssinatura';
+import { correspondeAoFiltro, ufDeTexto } from './AdminNotificationsBanner';
+
+// Assinatura com o id do DOCUMENTO (subscriptions/{uid}). O webhook pode
+// criar o documento sem o campo userId — casar só por userId deixava a
+// conta com "—" na lista.
+type AssinaturaComId = Subscription & { docId: string };
+
+const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+// "Teste" é o valor do enum; "Trial" também conta como teste nas regras
+// de acesso (shared/acessoAssinatura.ts).
+const emTeste = (s?: Subscription) => !!s && (s.status === SubscriptionStatus.TRIAL || (s.status as string) === 'Trial');
+
+function nomeDoMes(m: number) {
+  const nome = format(new Date(2000, m - 1, 1), 'MMMM', { locale: ptBR });
+  return nome.charAt(0).toUpperCase() + nome.slice(1);
+}
 
 type Tab = 'visao_geral' | 'usuarios' | 'notificacoes' | 'anuncios' | 'avisos_erro' | 'despesas' | 'fontes_cotacoes' | 'cotacoes_manuais';
 
@@ -55,7 +74,7 @@ const TABS: { id: Tab; label: string; icon: typeof Users }[] = [
 export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
   const [tab, setTab] = useState<Tab>('visao_geral');
   const [users, setUsers] = useState<UserDirectoryEntry[]>([]);
-  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [subscriptions, setSubscriptions] = useState<AssinaturaComId[]>([]);
   const [notifications, setNotifications] = useState<AdminNotification[]>([]);
   const [ads, setAds] = useState<Advertisement[]>([]);
   const [avisos, setAvisos] = useState<ErrorReport[]>([]);
@@ -64,19 +83,29 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
   const [appExpenses, setAppExpenses] = useState<AppExpense[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Falha de leitura de cada lista. Sem isto, um erro de permissão/rede
+  // aparecia como "Nenhum ... ainda" — igual a não ter registro nenhum.
+  const [erroLeitura, setErroLeitura] = useState<{ notificacoes?: string; anuncios?: string; despesas?: string }>({});
+  const marcarErro = (chave: 'notificacoes' | 'anuncios' | 'despesas', msg: string | null) =>
+    setErroLeitura(e => ({ ...e, [chave]: msg || undefined }));
 
   useEffect(() => {
     const unsubs = [
       onSnapshot(fsQuery(collection(db, 'userDirectory')), (snap) => {
         setUsers(snap.docs.map(d => d.data() as UserDirectoryEntry));
         setLoading(false);
-      }, (err) => setError('Não foi possível carregar usuários: ' + err.message)),
+      }, (err) => {
+        setError('Não foi possível carregar usuários: ' + err.message);
+        // Sem isto a tela ficava presa em "Carregando..." e o erro nunca aparecia.
+        setLoading(false);
+      }),
       onSnapshot(fsQuery(collection(db, 'subscriptions')), (snap) => {
-        setSubscriptions(snap.docs.map(d => d.data() as Subscription));
+        setSubscriptions(snap.docs.map(d => ({ ...(d.data() as Subscription), docId: d.id })));
       }, (err) => setError('Não foi possível carregar assinaturas: ' + err.message)),
       onSnapshot(fsQuery(collection(db, 'adminNotifications')), (snap) => {
         setNotifications(snap.docs.map(d => d.data() as AdminNotification));
-      }),
+        marcarErro('notificacoes', null);
+      }, (err) => marcarErro('notificacoes', err.message || 'falha de leitura')),
       onSnapshot(fsQuery(collection(db, 'errorReports')), (snap) => {
         // Mais recentes primeiro: aviso novo é o que precisa de atenção.
         //
@@ -103,10 +132,12 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
       }),
       onSnapshot(fsQuery(collection(db, 'advertisements')), (snap) => {
         setAds(snap.docs.map(d => d.data() as Advertisement).sort((a, b) => a.order - b.order));
-      }),
+        marcarErro('anuncios', null);
+      }, (err) => marcarErro('anuncios', err.message || 'falha de leitura')),
       onSnapshot(fsQuery(collection(db, 'appExpenses')), (snap) => {
         setAppExpenses(snap.docs.map(d => d.data() as AppExpense));
-      }),
+        marcarErro('despesas', null);
+      }, (err) => marcarErro('despesas', err.message || 'falha de leitura')),
     ];
     return () => unsubs.forEach(u => u());
   }, []);
@@ -170,12 +201,12 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
         })}
       </div>
 
-      {tab === 'visao_geral' && <VisaoGeralTab users={users} subscriptions={subscriptions} appExpenses={appExpenses} />}
+      {tab === 'visao_geral' && <VisaoGeralTab users={users} subscriptions={subscriptions} appExpenses={appExpenses} erroDespesas={erroLeitura.despesas} />}
       {tab === 'usuarios' && <UsuariosTab users={users} subscriptions={subscriptions} adminEmail={adminEmail} />}
-      {tab === 'notificacoes' && <NotificacoesTab notifications={notifications} users={users} adminEmail={adminEmail} />}
-      {tab === 'anuncios' && <AnunciosTab ads={ads} adminEmail={adminEmail} />}
+      {tab === 'notificacoes' && <NotificacoesTab notifications={notifications} users={users} adminEmail={adminEmail} erroDeLeitura={erroLeitura.notificacoes} />}
+      {tab === 'anuncios' && <AnunciosTab ads={ads} adminEmail={adminEmail} erroDeLeitura={erroLeitura.anuncios} />}
       {tab === 'avisos_erro' && <AvisosDeErroTab avisos={avisos} adminEmail={adminEmail} erroDeLeitura={avisosErro} />}
-      {tab === 'despesas' && <DespesasTab expenses={appExpenses} />}
+      {tab === 'despesas' && <DespesasTab expenses={appExpenses} erroDeLeitura={erroLeitura.despesas} />}
       {tab === 'fontes_cotacoes' && <FontesCotacoesTab />}
       {tab === 'cotacoes_manuais' && <CotacoesManuais />}
     </div>
@@ -184,15 +215,36 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
 
 // ---------- Visão Geral ----------
 
-function VisaoGeralTab({ users, subscriptions, appExpenses }: {
-  users: UserDirectoryEntry[]; subscriptions: Subscription[]; appExpenses: AppExpense[];
+function AvisoErroLeitura({ oQue, erro }: { oQue: string; erro: string }) {
+  return (
+    <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-3">
+      <strong>Erro ao carregar {oQue}</strong> ({erro}). O que aparece aqui pode estar incompleto — não é o mesmo que "nenhum registro".
+    </p>
+  );
+}
+
+function VisaoGeralTab({ users, subscriptions, appExpenses, erroDespesas }: {
+  users: UserDirectoryEntry[]; subscriptions: Subscription[]; appExpenses: AppExpense[]; erroDespesas?: string;
 }) {
+  // Não é "usuários ativos": conta todo cadastro que não foi desativado,
+  // inclusive quem nunca mais abriu o app.
   const totalUsers = users.filter(u => !u.deleted).length;
   const deletedUsers = users.filter(u => u.deleted).length;
+  // Atividade real: lastLoginAt é gravado cada vez que o app abre com a
+  // conta conectada (FirebaseContext) e pela sincronização do Painel.
+  const agora = Date.now();
+  const acessaram30 = users.filter(u => {
+    if (u.deleted || !u.lastLoginAt) return false;
+    const t = Date.parse(u.lastLoginAt);
+    return Number.isFinite(t) && agora - t < 30 * 86_400_000;
+  }).length;
 
   const countByStatus = (status: SubscriptionStatus) => subscriptions.filter(s => s.status === status).length;
   const active = countByStatus(SubscriptionStatus.ATIVA);
-  const trial = countByStatus(SubscriptionStatus.TRIAL);
+  // O status continua "Teste" depois dos 10 dias — quem decide se venceu é
+  // a mesma regra que o app e o Firestore aplicam (testeVencido).
+  const trial = subscriptions.filter(s => emTeste(s) && !testeVencido(s)).length;
+  const trialVencido = subscriptions.filter(s => emTeste(s) && testeVencido(s)).length;
   const overdue = countByStatus(SubscriptionStatus.ATRASADA);
   const canceled = countByStatus(SubscriptionStatus.CANCELADA);
   const suspended = countByStatus(SubscriptionStatus.SUSPENSA);
@@ -214,9 +266,11 @@ function VisaoGeralTab({ users, subscriptions, appExpenses }: {
   const expensesThisMonth = appExpenses.filter(e => e.date.startsWith(currentMonth)).reduce((s, e) => s + e.value, 0);
 
   const cards = [
-    { label: 'Usuários ativos', value: totalUsers, icon: Users, color: 'text-blue-600 bg-blue-50' },
+    { label: 'Contas cadastradas (não desativadas)', value: totalUsers, icon: Users, color: 'text-blue-600 bg-blue-50' },
+    { label: 'Abriram o app nos últimos 30 dias', value: acessaram30, icon: Users, color: 'text-blue-600 bg-blue-50' },
     { label: 'Assinaturas ativas', value: active, icon: CheckCircle2, color: 'text-green-600 bg-green-50' },
-    { label: 'Em teste grátis', value: trial, icon: ShieldAlert, color: 'text-amber-600 bg-amber-50' },
+    { label: 'Em teste grátis (no prazo de 10 dias)', value: trial, icon: ShieldAlert, color: 'text-amber-600 bg-amber-50' },
+    { label: 'Teste vencido (somente leitura)', value: trialVencido, icon: ShieldOff, color: 'text-gray-600 bg-gray-100' },
     { label: 'Inadimplentes (atrasados)', value: overdue, icon: TrendingDown, color: 'text-red-600 bg-red-50' },
     { label: 'Cancelados', value: canceled, icon: X, color: 'text-gray-600 bg-gray-100' },
     { label: 'Suspensos', value: suspended, icon: ShieldOff, color: 'text-orange-600 bg-orange-50' },
@@ -226,7 +280,7 @@ function VisaoGeralTab({ users, subscriptions, appExpenses }: {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {cards.map(c => (
           <div key={c.label} className="bg-theme-card rounded-2xl border border-theme p-4">
             <div className={`w-8 h-8 rounded-lg flex items-center justify-center mb-2 ${c.color}`}>
@@ -243,21 +297,25 @@ function VisaoGeralTab({ users, subscriptions, appExpenses }: {
           <div className="w-8 h-8 rounded-lg flex items-center justify-center mb-2 text-green-600 bg-green-50">
             <DollarSign size={16} />
           </div>
-          <p className="text-2xl font-bold text-green-600">{revenueThisMonth.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
+          <p className="text-2xl font-bold text-green-600">{brl(revenueThisMonth)}</p>
           <p className="text-[11px] text-theme-secondary">Receita confirmada este mês ({pagantesNoMes.length} assinatura(s) com pagamento aprovado)</p>
         </div>
         <div className="bg-theme-card rounded-2xl border border-theme p-4">
           <div className="w-8 h-8 rounded-lg flex items-center justify-center mb-2 text-red-600 bg-red-50">
             <Receipt size={16} />
           </div>
-          <p className="text-2xl font-bold text-red-500">R$ {expensesThisMonth.toFixed(2)}</p>
-          <p className="text-[11px] text-theme-secondary">Despesas do app este mês</p>
+          <p className="text-2xl font-bold text-red-500">{erroDespesas ? '—' : brl(expensesThisMonth)}</p>
+          <p className="text-[11px] text-theme-secondary">
+            {erroDespesas ? `Despesas do app este mês — erro ao carregar (${erroDespesas})` : 'Despesas do app este mês'}
+          </p>
         </div>
       </div>
 
       <p className="text-xs text-theme-secondary bg-theme-secondary rounded-xl p-3">
         Receita = valor do último pagamento aprovado de cada assinatura, quando a data dele cai neste mês, como informado
         pelo Mercado Pago, Stripe ou PayPal ao app. Estornos e taxas do meio de pagamento não são descontados.
+        {' '}"Abriram o app" usa o registro de último acesso de cada conta, gravado quando o app abre com a conta conectada.
+        {' '}Teste vencido = status "Teste" criado há 10 dias ou mais, sem pagamento aprovado nos últimos 35 dias (a mesma regra que põe a conta em somente leitura).
       </p>
     </div>
   );
@@ -266,49 +324,82 @@ function VisaoGeralTab({ users, subscriptions, appExpenses }: {
 // ---------- Usuários ----------
 
 function UsuariosTab({ users, subscriptions, adminEmail }: {
-  users: UserDirectoryEntry[]; subscriptions: Subscription[]; adminEmail: string;
+  users: UserDirectoryEntry[]; subscriptions: AssinaturaComId[]; adminEmail: string;
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncFalhas, setSyncFalhas] = useState<string[]>([]);
 
+  // O servidor trata uma página de contas por chamada (limite de 50
+  // subrequests do plano gratuito do Cloudflare) e devolve `proximo`;
+  // aqui chamamos de novo até acabar, mostrando o andamento.
   async function handleSyncAll() {
     setSyncing(true);
     setSyncMessage(null);
+    setSyncFalhas([]);
+    let pagina: string | null = null;
+    let vistas = 0, sincronizadas = 0, criadas = 0, chamadas = 0;
+    const falhas: string[] = [];
+    const resumo = () =>
+      `${sincronizadas} de ${vistas} conta(s) sincronizada(s); ${criadas} assinatura(s) "Teste" criada(s) para quem não tinha nenhuma.`;
     try {
-      const idToken = await auth.currentUser?.getIdToken();
-      const res = await fetch('/api/admin-sync-users', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setSyncMessage(data.error || 'Falha ao sincronizar.');
-      } else {
-        const falhas: string[] = Array.isArray(data.falhas) ? data.falhas : [];
-        setSyncMessage(
-          `${data.totalSynced} de ${data.totalSeen} conta(s) sincronizada(s).` +
-          (falhas.length ? ` ${falhas.length} não foram mexidas por erro de leitura (tente de novo): ${falhas.slice(0, 5).join(' | ')}` : ''),
-        );
-      }
+      do {
+        const res = await authFetch('/api/admin-sync-users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(pagina ? { pagina } : {}),
+        });
+        const data = await res.json().catch(() => ({} as any));
+        if (!res.ok) {
+          setSyncMessage(`Parou com erro: ${data.error || `HTTP ${res.status}`}. Até aqui: ${resumo()} Pode tentar de novo — repetir é seguro.`);
+          return;
+        }
+        vistas += Number(data.totalSeen) || 0;
+        sincronizadas += Number(data.totalSynced) || 0;
+        criadas += Number(data.assinaturasCriadas) || 0;
+        if (Array.isArray(data.falhas)) falhas.push(...data.falhas);
+        setSyncFalhas([...falhas]);
+        const proximo: string | null = typeof data.proximo === 'string' && data.proximo ? data.proximo : null;
+        // Proteção contra laço infinito se o servidor repetir a página.
+        if (proximo && proximo === pagina) break;
+        pagina = proximo;
+        chamadas++;
+        if (pagina) setSyncMessage(`Sincronizando... ${vistas} conta(s) processada(s) até agora.`);
+      } while (pagina && chamadas < 1000);
+      setSyncMessage(`Concluído. ${resumo()}` + (falhas.length ? ` ${falhas.length} conta(s) com falha (não foram mexidas; tente de novo):` : ''));
     } catch {
-      setSyncMessage('Falha de conexão ao sincronizar.');
+      setSyncMessage(`Falha de conexão ao sincronizar. Até aqui: ${resumo()} Pode tentar de novo — repetir é seguro.`);
     } finally {
       setSyncing(false);
     }
   }
 
-  const subByUser = (uid: string) => subscriptions.find(s => s.userId === uid);
+  // Casa pelo id do documento (subscriptions/{uid}); o campo userId fica
+  // só como reserva para documentos antigos gravados com outro id.
+  const subPorUid = useMemo(() => {
+    const porDoc = new Map<string, AssinaturaComId>();
+    const porCampo = new Map<string, AssinaturaComId>();
+    for (const s of subscriptions) {
+      porDoc.set(s.docId, s);
+      if (s.userId && !porCampo.has(s.userId)) porCampo.set(s.userId, s);
+    }
+    return { porDoc, porCampo };
+  }, [subscriptions]);
+  const subByUser = (uid: string) => subPorUid.porDoc.get(uid) ?? subPorUid.porCampo.get(uid);
 
   function daysSince(dateStr?: string): number | null {
     if (!dateStr) return null;
     return Math.floor((Date.now() - dataLocal(dateStr).getTime()) / (1000 * 60 * 60 * 24));
   }
 
-  function trialPhase(sub?: Subscription): 'free' | 'extended' | null {
-    if (!sub || sub.status !== SubscriptionStatus.TRIAL) return null;
-    const d = daysSince(sub.createdAt);
+  function trialPhase(sub?: Subscription): 'free' | 'extended' | 'vencido' | null {
+    if (!emTeste(sub)) return null;
+    // Mesma regra que põe a conta em somente leitura (o status não muda
+    // sozinho depois dos 10 dias).
+    if (testeVencido(sub)) return 'vencido';
+    const d = daysSince(sub!.createdAt);
     if (d === null) return null;
     if (d < 3) return 'free';
     if (d < 10) return 'extended';
@@ -322,6 +413,7 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
       if (statusFilter === 'excluido') return !!u.deleted;
       if (statusFilter === 'teste_3d') return trialPhase(sub) === 'free';
       if (statusFilter === 'teste_7d') return trialPhase(sub) === 'extended';
+      if (statusFilter === 'teste_vencido') return trialPhase(sub) === 'vencido';
       if (statusFilter === 'inativo_30') { const d = daysSince(u.lastLoginAt); return d !== null && d >= 30; }
       if (statusFilter === 'inativo_60') { const d = daysSince(u.lastLoginAt); return d !== null && d >= 60; }
       if (statusFilter === 'inativo_90') { const d = daysSince(u.lastLoginAt); return d !== null && d >= 90; }
@@ -331,6 +423,7 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
   });
 
   const [cancelandoUid, setCancelandoUid] = useState<string | null>(null);
+  const [alterandoUid, setAlterandoUid] = useState<string | null>(null);
 
   async function updateStatus(uid: string, status: SubscriptionStatus, reason?: string) {
     // CANCELAR passa pelo servidor, que cancela NA HORA a cobrança no
@@ -369,18 +462,50 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
       return;
     }
 
+    // Um toque mudava o acesso de um cliente pagante sem perguntar nada.
+    const email = users.find(u => u.userId === uid)?.email || uid;
+    const avisoCobranca = 'A cobrança recorrente no meio de pagamento NÃO é cancelada por este botão (use "Cancelar" para isso), e um novo pagamento aprovado pode voltar a conta para "Ativa".';
+    const pergunta =
+      status === SubscriptionStatus.ATIVA
+        ? `Marcar a assinatura de ${email} como ATIVA?\n\nA conta passa a ter acesso completo agora, mesmo sem pagamento confirmado. Nenhuma cobrança é criada ou alterada no meio de pagamento.`
+        : status === SubscriptionStatus.SUSPENSA
+          ? `Suspender a conta de ${email}?\n\nA conta passa a somente leitura agora.\n\n${avisoCobranca}`
+          : status === SubscriptionStatus.BLOQUEADA
+            ? `Bloquear a conta de ${email}?\n\nA conta passa a somente leitura agora.\n\n${avisoCobranca}`
+            : `Mudar o status da assinatura de ${email} para "${status}"?`;
+    if (!window.confirm(pergunta)) return;
+
     const existing = subByUser(uid);
-    await setDoc(doc(db, 'subscriptions', uid), stripUndefined({
-      ...(existing || { userId: uid, email: users.find(u => u.userId === uid)?.email || '', plan: PlanTier.AGRO_TOTAL, createdAt: new Date().toISOString() }),
-      status,
-      suspendedReason: reason,
-      suspendedBy: adminEmail,
-      // Fora do cancelamento, o marcador de um cancelamento antigo é limpo
-      // ('' = sem marcador): um 'admin' esquecido negaria o período a um
-      // cancelamento legítimo futuro, e um 'user' esquecido daria o
-      // período a uma conta que o admin suspendesse.
-      canceledBy: '',
-    }), { merge: true });
+    // Documento já no lugar certo (subscriptions/{uid}): grava só o que
+    // muda — reescrever o resto podia desfazer uma atualização do webhook
+    // feita no meio. Sem documento (ou só um antigo com outro id), cria o
+    // de subscriptions/{uid}, que é o que o app e as regras leem.
+    let base: Record<string, any> = {};
+    if (!existing) {
+      base = { email: users.find(u => u.userId === uid)?.email || '', plan: PlanTier.AGRO_TOTAL, createdAt: new Date().toISOString() };
+    } else if (existing.docId !== uid) {
+      const { docId: _outroId, ...dados } = existing;
+      base = dados;
+    }
+    setAlterandoUid(uid);
+    try {
+      await setDoc(doc(db, 'subscriptions', uid), stripUndefined({
+        ...base,
+        userId: uid,
+        status,
+        suspendedReason: reason,
+        suspendedBy: adminEmail,
+        // Fora do cancelamento, o marcador de um cancelamento antigo é limpo
+        // ('' = sem marcador): um 'admin' esquecido negaria o período a um
+        // cancelamento legítimo futuro, e um 'user' esquecido daria o
+        // período a uma conta que o admin suspendesse.
+        canceledBy: '',
+      }), { merge: true });
+    } catch (e: any) {
+      alert(`Não foi possível mudar o status de ${email}: ${e?.message || e}. Nada foi alterado.`);
+    } finally {
+      setAlterandoUid(null);
+    }
   }
 
   // Antes só gravava deleted=true, que nada lia: a pessoa continuava
@@ -424,6 +549,43 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
     [SubscriptionStatus.BLOQUEADA]: 'bg-red-200 text-red-800',
   };
 
+  function selo(u: UserDirectoryEntry, sub?: Subscription) {
+    const fase = trialPhase(sub);
+    const texto = u.deleted ? 'Excluído'
+      : fase === 'free' ? 'Teste 3 dias'
+      : fase === 'extended' ? 'Teste 7 dias'
+      : fase === 'vencido' ? 'Teste (vencido)'
+      : sub?.status || '—';
+    const cor = fase === 'vencido' ? 'bg-gray-200 text-gray-700' : (statusColor[sub?.status || ''] || 'bg-gray-100 text-gray-500');
+    return <span className={`text-[10px] font-bold px-2 py-1 rounded-full whitespace-nowrap ${cor}`}>{texto}</span>;
+  }
+
+  function ultimaVez(u: UserDirectoryEntry) {
+    const d = daysSince(u.lastLoginAt);
+    if (d === null) return <span className="text-theme-secondary text-xs">—</span>;
+    const color = d >= 90 ? 'text-red-600' : d >= 60 ? 'text-orange-600' : d >= 30 ? 'text-amber-600' : 'text-theme-secondary';
+    return <span className={`text-xs font-semibold ${color}`}>{d === 0 ? 'Hoje' : `há ${d} dia(s)`}</span>;
+  }
+
+  // Botões com no mínimo 36px (h-9): eram ~26px, difíceis de acertar no
+  // celular. No cartão do celular vão com o nome escrito ao lado do ícone.
+  function acoes(u: UserDirectoryEntry, comRotulo: boolean) {
+    const ocupado = alterandoUid === u.userId || cancelandoUid === u.userId || desativandoUid === u.userId;
+    const btn = `h-9 min-w-9 inline-flex items-center justify-center gap-1.5 rounded-lg disabled:opacity-50 ${comRotulo ? 'px-3 text-xs font-semibold' : 'px-2'}`;
+    const tituloDesativar = u.deleted
+      ? (u.desativadoPor ? 'Reativar conta' : 'Marcada pelo botão antigo "Excluir" (que não desativava nada). Toque para limpar a marca; depois, se quiser, desative de verdade.')
+      : 'Desativar conta (para a cobrança e o login; não apaga dados)';
+    return (
+      <>
+        <button title="Ativar" aria-label="Ativar" disabled={ocupado} onClick={() => updateStatus(u.userId, SubscriptionStatus.ATIVA)} className={`${btn} bg-green-50 text-green-600 hover:bg-green-100`}><CheckCircle2 size={16} />{comRotulo && 'Ativar'}</button>
+        <button title="Suspender" aria-label="Suspender" disabled={ocupado} onClick={() => updateStatus(u.userId, SubscriptionStatus.SUSPENSA, 'Suspenso pelo admin')} className={`${btn} bg-orange-50 text-orange-600 hover:bg-orange-100`}><ShieldOff size={16} />{comRotulo && 'Suspender'}</button>
+        <button title="Bloquear" aria-label="Bloquear" disabled={ocupado} onClick={() => updateStatus(u.userId, SubscriptionStatus.BLOQUEADA, 'Bloqueado pelo admin')} className={`${btn} bg-red-50 text-red-700 hover:bg-red-100`}><Ban size={16} />{comRotulo && 'Bloquear'}</button>
+        <button title="Cancelar (também no meio de pagamento)" aria-label="Cancelar assinatura" disabled={ocupado} onClick={() => updateStatus(u.userId, SubscriptionStatus.CANCELADA)} className={`${btn} bg-gray-100 text-gray-600 hover:bg-gray-200`}><X size={16} />{comRotulo && 'Cancelar'}</button>
+        <button title={tituloDesativar} aria-label={u.deleted ? 'Reativar conta' : 'Desativar conta'} disabled={ocupado} onClick={() => toggleDeleted(u)} className={`${btn} bg-red-50 text-red-600 hover:bg-red-100`}><Trash2 size={16} />{comRotulo && (u.deleted ? 'Reativar' : 'Desativar')}</button>
+      </>
+    );
+  }
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -435,7 +597,16 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
           {syncing ? 'Sincronizando...' : 'Sincronizar todos os usuários do Firebase'}
         </button>
       </div>
-      {syncMessage && <p className="text-xs text-theme-secondary bg-theme-secondary rounded-xl p-2">{syncMessage}</p>}
+      {syncMessage && (
+        <div className="text-xs text-theme-secondary bg-theme-secondary rounded-xl p-2 space-y-1">
+          <p>{syncMessage}</p>
+          {syncFalhas.length > 0 && (
+            <ul className="list-disc pl-5 max-h-40 overflow-y-auto">
+              {syncFalhas.map((f, i) => <li key={i} className="break-words">{f}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-theme-secondary" size={16} />
@@ -452,13 +623,38 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
           <option value="excluido">Excluídos</option>
           <option value="teste_3d">Em teste grátis (3 dias)</option>
           <option value="teste_7d">Em teste estendido (7 dias)</option>
+          <option value="teste_vencido">Teste vencido (somente leitura)</option>
           <option value="inativo_30">Inativo há 30+ dias</option>
           <option value="inativo_60">Inativo há 60+ dias</option>
           <option value="inativo_90">Inativo há 90+ dias</option>
         </select>
       </div>
 
-      <div className="bg-theme-card rounded-2xl border border-theme overflow-hidden overflow-x-auto">
+      {/* Celular: um cartão por usuário, com as ações sempre à vista (na
+          tabela era preciso rolar de lado para achá-las). */}
+      <div className="sm:hidden space-y-2">
+        {filtered.map(u => {
+          const sub = subByUser(u.userId);
+          return (
+            <div key={u.userId} className={`bg-theme-card rounded-2xl border border-theme p-3 space-y-2 ${u.deleted ? 'opacity-60' : ''}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-bold text-theme-primary text-sm truncate">{u.displayName || u.email}</p>
+                  <p className="text-xs text-theme-secondary truncate">{u.email}</p>
+                </div>
+                {selo(u, sub)}
+              </div>
+              <p className="text-xs text-theme-secondary">
+                {[u.city, u.region].filter(Boolean).join(' / ') || 'Sem cidade'} · {sub?.plan || 'sem plano'} · Última vez: {ultimaVez(u)}
+              </p>
+              <div className="flex gap-2 flex-wrap">{acoes(u, true)}</div>
+            </div>
+          );
+        })}
+        {filtered.length === 0 && <p className="p-6 text-center text-theme-secondary text-sm">Nenhum usuário encontrado.</p>}
+      </div>
+
+      <div className="hidden sm:block bg-theme-card rounded-2xl border border-theme overflow-hidden overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-theme-secondary text-theme-secondary text-xs uppercase">
             <tr>
@@ -481,27 +677,10 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
                   </td>
                   <td className="p-3 text-theme-secondary">{[u.city, u.region].filter(Boolean).join(' / ') || '—'}</td>
                   <td className="p-3 text-theme-secondary">{sub?.plan || '—'}</td>
+                  <td className="p-3">{selo(u, sub)}</td>
+                  <td className="p-3">{ultimaVez(u)}</td>
                   <td className="p-3">
-                    <span className={`text-[10px] font-bold px-2 py-1 rounded-full ${statusColor[sub?.status || ''] || 'bg-gray-100 text-gray-500'}`}>
-                      {u.deleted ? 'Excluído' : trialPhase(sub) === 'free' ? 'Teste 3 dias' : trialPhase(sub) === 'extended' ? 'Teste 7 dias' : sub?.status || '—'}
-                    </span>
-                  </td>
-                  <td className="p-3">
-                    {(() => {
-                      const d = daysSince(u.lastLoginAt);
-                      if (d === null) return <span className="text-theme-secondary text-xs">—</span>;
-                      const color = d >= 90 ? 'text-red-600' : d >= 60 ? 'text-orange-600' : d >= 30 ? 'text-amber-600' : 'text-theme-secondary';
-                      return <span className={`text-xs font-semibold ${color}`}>{d === 0 ? 'Hoje' : `há ${d} dia(s)`}</span>;
-                    })()}
-                  </td>
-                  <td className="p-3">
-                    <div className="flex gap-1 justify-end flex-wrap">
-                      <button title="Ativar" onClick={() => updateStatus(u.userId, SubscriptionStatus.ATIVA)} className="p-1.5 rounded-lg bg-green-50 text-green-600 hover:bg-green-100"><CheckCircle2 size={14} /></button>
-                      <button title="Suspender" onClick={() => updateStatus(u.userId, SubscriptionStatus.SUSPENSA, 'Suspenso pelo admin')} className="p-1.5 rounded-lg bg-orange-50 text-orange-600 hover:bg-orange-100"><ShieldOff size={14} /></button>
-                      <button title="Bloquear" onClick={() => updateStatus(u.userId, SubscriptionStatus.BLOQUEADA, 'Bloqueado pelo admin')} className="p-1.5 rounded-lg bg-red-50 text-red-700 hover:bg-red-100"><Ban size={14} /></button>
-                      <button title="Cancelar (também no meio de pagamento)" disabled={cancelandoUid === u.userId} onClick={() => updateStatus(u.userId, SubscriptionStatus.CANCELADA)} className="p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 disabled:opacity-50"><X size={14} /></button>
-                      <button title={u.deleted ? (u.desativadoPor ? 'Reativar conta' : 'Marcada pelo botão antigo "Excluir" (que não desativava nada). Toque para limpar a marca; depois, se quiser, desative de verdade.') : 'Desativar conta (para a cobrança e o login; não apaga dados)'} disabled={desativandoUid === u.userId} onClick={() => toggleDeleted(u)} className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 disabled:opacity-50"><Trash2 size={14} /></button>
-                    </div>
+                    <div className="flex gap-1 justify-end flex-wrap">{acoes(u, false)}</div>
                   </td>
                 </tr>
               );
@@ -518,8 +697,8 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
 
 // ---------- Notificações ----------
 
-function NotificacoesTab({ notifications, users, adminEmail }: {
-  notifications: AdminNotification[]; users: UserDirectoryEntry[]; adminEmail: string;
+function NotificacoesTab({ notifications, users, adminEmail, erroDeLeitura }: {
+  notifications: AdminNotification[]; users: UserDirectoryEntry[]; adminEmail: string; erroDeLeitura?: string;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [title, setTitle] = useState('');
@@ -532,8 +711,42 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
   const [sending, setSending] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
 
+  const ufFiltro = filterRegion.trim() ? ufDeTexto(filterRegion) : null;
+  const filtroAtual: AdminNotification['filter'] = {
+    city: filterCity.trim() || undefined,
+    region: ufFiltro || undefined,
+    birthdayMonth: filterBirthdayMonth ? Number(filterBirthdayMonth) : undefined,
+  };
+  // Mesma regra do aviso dentro do app (correspondeAoFiltro), para a
+  // contagem aqui bater com quem realmente vê o aviso.
+  const targetUsers = users.filter(u => {
+    if (u.deleted) return false;
+    if (targetType === 'all') return true;
+    if (targetType === 'individual') return u.userId === targetUserId;
+    return correspondeAoFiltro(u, filtroAtual);
+  });
+  const comPush = targetUsers.filter(u => (u.fcmTokens || []).some(t => typeof t === 'string' && t)).length;
+
+  // Motivo para NÃO enviar (antes dava para salvar um aviso "individual"
+  // sem ninguém escolhido, ou um filtro por UF que não alcançava ninguém).
+  function motivoParaNaoEnviar(): string | null {
+    if (!message.trim() && !title.trim()) return 'Escreva um título ou uma mensagem.';
+    if (targetType === 'individual' && !targetUserId) return 'Escolha o usuário que vai receber o aviso.';
+    if (targetType === 'filtered') {
+      if (filterRegion.trim() && !ufFiltro) return `UF "${filterRegion.trim()}" não reconhecida — use a sigla (ex.: MG) ou o nome do estado.`;
+      if (!filtroAtual.city && !filtroAtual.region && !filtroAtual.birthdayMonth) return 'Preencha ao menos um filtro — ou escolha "Todos os usuários".';
+    }
+    if (targetType !== 'all' && targetUsers.length === 0) return 'Nenhum usuário (não desativado) corresponde a esse destino agora. Nada foi salvo.';
+    return null;
+  }
+
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
+    const motivo = motivoParaNaoEnviar();
+    if (motivo) {
+      setFeedback({ type: 'error', text: motivo });
+      return;
+    }
     setSending(true);
     setFeedback(null);
 
@@ -543,11 +756,7 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
       message,
       targetType,
       targetUserId: targetType === 'individual' ? targetUserId : undefined,
-      filter: targetType === 'filtered' ? {
-        city: filterCity || undefined,
-        region: filterRegion || undefined,
-        birthdayMonth: filterBirthdayMonth ? Number(filterBirthdayMonth) : undefined,
-      } : undefined,
+      filter: targetType === 'filtered' ? filtroAtual : undefined,
       createdAt: new Date().toISOString(),
       createdBy: adminEmail,
     };
@@ -564,51 +773,82 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
     // 2) Tenta mandar o push de verdade — se falhar, o aviso já foi salvo
     // (aparece dentro do app), mas o usuário precisa saber que o push em
     // si não chegou nos celulares.
-    const targetUsers = users.filter(u => {
-      if (u.deleted) return false;
-      if (targetType === 'all') return true;
-      if (targetType === 'individual') return u.userId === targetUserId;
-      if (targetType === 'filtered') {
-        if (filterCity && u.city?.toLowerCase() !== filterCity.toLowerCase()) return false;
-        if (filterRegion && u.region?.toLowerCase() !== filterRegion.toLowerCase()) return false;
-        if (filterBirthdayMonth && Number(u.birthday?.split('-')[0]) !== Number(filterBirthdayMonth)) return false;
-        return true;
+    //
+    // Um item por APARELHO (token), com as contas que o têm — o servidor
+    // usa o uid para apagar da conta o token que o Firebase disser que
+    // não existe mais.
+    const porToken = new Map<string, string[]>();
+    for (const u of targetUsers) {
+      for (const t of u.fcmTokens || []) {
+        if (typeof t !== 'string' || !t) continue;
+        if (!porToken.has(t)) porToken.set(t, []);
+        porToken.get(t)!.push(u.userId);
       }
-      return false;
-    });
-    const tokens = targetUsers.flatMap(u => u.fcmTokens || []);
+    }
+    let fila = [...porToken.entries()].map(([token, uids]) => ({ token, uids }));
+    const totalAparelhos = fila.length;
 
-    if (tokens.length === 0) {
+    if (totalAparelhos === 0) {
       setFeedback({ type: 'warning', text: `Aviso salvo e vai aparecer dentro do app para ${targetUsers.length} usuário(s) — mas nenhum deles tem notificação push configurada no celular ainda, então só o push mesmo não foi enviado.` });
     } else {
+      // O servidor processa até 40 aparelhos por chamada (limite de
+      // subrequests do Cloudflare gratuito); repetimos com o resto.
+      const soma = { enviados: 0, falhas: 0, invalidos: 0, removidos: 0 };
+      const erros = new Set<string>();
+      let interrompido: string | null = null;
       try {
-        const res = await authFetch('/api/send-push', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tokens, title: item.title, body: item.message }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          setFeedback({ type: 'warning', text: `Aviso salvo (aparece dentro do app), mas o push falhou: ${data.error || `HTTP ${res.status}`}.` });
-        } else {
-          const results: { ok: boolean }[] = data.results || [];
-          const succeeded = results.filter(r => r.ok).length;
-          const failed = results.length - succeeded;
-          if (succeeded === 0 && results.length > 0) {
-            setFeedback({ type: 'warning', text: `Aviso salvo (aparece dentro do app), mas o push falhou em todos os ${failed} dispositivo(s) — os tokens podem estar expirados ou o Firebase Cloud Messaging ainda não está totalmente configurado.` });
-          } else if (failed > 0) {
-            setFeedback({ type: 'warning', text: `Aviso salvo. Push entregue em ${succeeded} dispositivo(s), mas falhou em ${failed}.` });
-          } else {
-            setFeedback({ type: 'success', text: `Enviado com sucesso — aviso salvo e push disparado para ${tokens.length} dispositivo(s) de ${targetUsers.length} usuário(s).` });
-          }
+        while (fila.length > 0) {
+          const res = await authFetch('/api/send-push', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ alvos: fila.slice(0, 40), title: item.title, body: item.message }),
+          });
+          const data = await res.json().catch(() => ({} as any));
+          if (!res.ok) { interrompido = data.error || `HTTP ${res.status}`; break; }
+          soma.enviados += Number(data.enviados) || 0;
+          soma.falhas += Number(data.falhas) || 0;
+          soma.invalidos += Number(data.invalidos) || 0;
+          soma.removidos += Number(data.removidos) || 0;
+          for (const m of Array.isArray(data.erros) ? data.erros : []) erros.add(String(m));
+          if (data.erroLimpeza) erros.add(`limpeza dos tokens: ${data.erroLimpeza}`);
+          const feitos = Number(data.processados) || 0;
+          if (feitos <= 0) { interrompido = 'o servidor não processou nenhum aparelho'; break; }
+          fila = fila.slice(feitos);
         }
       } catch (err: any) {
-        setFeedback({ type: 'warning', text: 'Aviso salvo (aparece dentro do app), mas houve falha de conexão ao tentar enviar o push: ' + (err?.message || 'erro desconhecido') });
+        interrompido = 'falha de conexão: ' + (err?.message || 'erro desconhecido');
       }
+
+      const tentados = totalAparelhos - fila.length;
+      const partes = [`Aviso salvo (aparece dentro do app para ${targetUsers.length} usuário(s)). Push aceito pelo Firebase para ${soma.enviados} de ${totalAparelhos} aparelho(s) (a entrega no aparelho não é confirmada).`];
+      if (soma.falhas > 0) partes.push(`Falhou em ${soma.falhas}.`);
+      if (soma.invalidos > 0) {
+        partes.push(`${soma.invalidos} aparelho(s) não existem mais no Firebase` +
+          (soma.removidos > 0 ? ` — ${soma.removidos} token(s) removido(s) da lista.` : ' — não foi possível removê-los da lista agora.'));
+      }
+      if (interrompido) partes.push(`O envio parou (${interrompido}); ${totalAparelhos - tentados} aparelho(s) não foram tentados.`);
+      if (erros.size > 0) partes.push(`Motivo(s): ${[...erros].slice(0, 3).join(' | ')}`);
+      const tudoCerto = !interrompido && soma.falhas === 0 && soma.enviados === totalAparelhos;
+      setFeedback({ type: tudoCerto ? 'success' : 'warning', text: partes.join(' ') });
     }
 
     setSending(false);
     setTitle(''); setMessage(''); setTargetUserId(''); setFilterCity(''); setFilterRegion(''); setFilterBirthdayMonth('');
+  }
+
+  function descreverDestino(n: AdminNotification) {
+    if (n.targetType === 'all') return 'Todos os usuários';
+    if (n.targetType === 'individual') {
+      const u = users.find(x => x.userId === n.targetUserId);
+      return `Usuário específico${u ? ` (${u.email || u.displayName})` : ''}`;
+    }
+    const f = n.filter || {};
+    const partes = [
+      f.city ? `cidade: ${f.city}` : '',
+      f.region ? `UF: ${f.region}` : '',
+      f.birthdayMonth ? `aniversário em ${nomeDoMes(Number(f.birthdayMonth)).toLowerCase()}` : '',
+    ].filter(Boolean);
+    return `Filtrado (${partes.join(', ') || 'sem critério'})`;
   }
 
   return (
@@ -628,11 +868,12 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
             </div>
             <p className="text-xs text-theme-secondary mt-1">{n.message}</p>
             <p className="text-[10px] text-theme-secondary mt-2">
-              Destino: {n.targetType === 'all' ? 'Todos os usuários' : n.targetType === 'individual' ? `Usuário específico` : `Filtrado (${Object.entries(n.filter || {}).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join(', ')})`}
+              Destino: {descreverDestino(n)}
             </p>
           </div>
         ))}
-        {notifications.length === 0 && <p className="text-sm text-theme-secondary text-center py-8">Nenhuma notificação enviada ainda.</p>}
+        {erroDeLeitura && <AvisoErroLeitura oQue="as notificações" erro={erroDeLeitura} />}
+        {notifications.length === 0 && !erroDeLeitura && <p className="text-sm text-theme-secondary text-center py-8">Nenhuma notificação enviada ainda.</p>}
       </div>
 
       {isOpen && (
@@ -656,7 +897,7 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
                 <select value={targetType} onChange={e => setTargetType(e.target.value as any)} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm">
                   <option value="all">Todos os usuários</option>
                   <option value="individual">Usuário específico</option>
-                  <option value="filtered">Filtrado (cidade/região/aniversário)</option>
+                  <option value="filtered">Filtrado (cidade/UF/aniversário)</option>
                 </select>
               </div>
               {targetType === 'individual' && (
@@ -664,7 +905,7 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
                   <label className="text-xs font-semibold text-theme-secondary">Usuário</label>
                   <select value={targetUserId} onChange={e => setTargetUserId(e.target.value)} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm">
                     <option value="">Selecione</option>
-                    {users.map(u => <option key={u.userId} value={u.userId}>{u.displayName || u.email}</option>)}
+                    {users.filter(u => !u.deleted).map(u => <option key={u.userId} value={u.userId}>{u.displayName || u.email}</option>)}
                   </select>
                 </div>
               )}
@@ -675,19 +916,28 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
                     <input value={filterCity} onChange={e => setFilterCity(e.target.value)} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
                   </div>
                   <div>
-                    <label className="text-xs font-semibold text-theme-secondary">Região/UF</label>
-                    <input value={filterRegion} onChange={e => setFilterRegion(e.target.value)} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
+                    <label className="text-xs font-semibold text-theme-secondary">UF (estado)</label>
+                    <input value={filterRegion} onChange={e => setFilterRegion(e.target.value)} placeholder="Ex: MG" className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
                   </div>
+                  <p className="col-span-2 text-[10px] text-theme-secondary -mt-1">
+                    Cidade e UF vêm do campo "Cidade / Região" que cada usuário preencheu em Configurações. Quem não escreveu a UF junto
+                    (ex.: "Uberaba - MG" ou "Uberaba, Minas Gerais") não entra no filtro por UF.
+                  </p>
                   <div className="col-span-2">
                     <label className="text-xs font-semibold text-theme-secondary">Mês de aniversário</label>
                     <select value={filterBirthdayMonth} onChange={e => setFilterBirthdayMonth(e.target.value)} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm">
                       <option value="">Qualquer mês</option>
                       {Array.from({ length: 12 }, (_, i) => i + 1).map(m => (
-                        <option key={m} value={m}>{format(new Date(2000, m - 1, 1), 'MMMM')}</option>
+                        <option key={m} value={m}>{nomeDoMes(m)}</option>
                       ))}
                     </select>
                   </div>
                 </div>
+              )}
+              {!sending && !(targetType === 'individual' && !targetUserId) && (
+                <p className="text-[11px] text-theme-secondary">
+                  Alcance agora: {targetUsers.length} usuário(s), {comPush} com notificação push ativada.
+                </p>
               )}
               {feedback && (
                 <div className={`rounded-xl p-3 text-xs font-semibold ${
@@ -717,8 +967,13 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
 
 // ---------- Publicidade ----------
 
-function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: string }) {
+function AnunciosTab({ ads, adminEmail, erroDeLeitura }: { ads: Advertisement[]; adminEmail: string; erroDeLeitura?: string }) {
   const [isOpen, setIsOpen] = useState(false);
+  // Gravações do Firestore podem falhar (regra, rede). Sem try/catch o
+  // botão parecia simplesmente não funcionar.
+  const [falhaNaAcao, setFalhaNaAcao] = useState<string | null>(null);
+  const [erroAoSalvar, setErroAoSalvar] = useState<string | null>(null);
+  const [salvando, setSalvando] = useState(false);
   const [form, setForm] = useState<Partial<Advertisement>>(formVazio());
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -738,6 +993,7 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
   function abrirNovo() {
     setForm(formVazio());
     setUploadError(null);
+    setErroAoSalvar(null);
     setIsOpen(true);
   }
 
@@ -747,6 +1003,7 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
     // tocar no campo o tiraria do ar sem ninguém perceber.
     setForm({ ...ad, slots: ad.slots ?? [...AD_SLOT_IDS] });
     setUploadError(null);
+    setErroAoSalvar(null);
     setIsOpen(true);
   }
 
@@ -810,6 +1067,7 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
   );
   const datasCoerentes = !(form.startDate && form.endDate && form.endDate < form.startDate);
   const podeSalvar = !uploading
+    && !salvando
     && slotsSelecionados.length > 0
     && temConteudoVisivel
     && videoValido
@@ -839,13 +1097,26 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
       createdAt: existente?.createdAt || new Date().toISOString(),
       createdBy: existente?.createdBy || adminEmail,
     };
-    await setDoc(doc(db, 'advertisements', item.id), stripUndefined(item));
-    setIsOpen(false);
-    setForm(formVazio());
+    setSalvando(true);
+    setErroAoSalvar(null);
+    try {
+      await setDoc(doc(db, 'advertisements', item.id), stripUndefined(item));
+      setIsOpen(false);
+      setForm(formVazio());
+    } catch (e: any) {
+      setErroAoSalvar(`Não foi possível salvar o anúncio: ${e?.message || e}`);
+    } finally {
+      setSalvando(false);
+    }
   }
 
   async function toggleActive(ad: Advertisement) {
-    await setDoc(doc(db, 'advertisements', ad.id), { active: !ad.active }, { merge: true });
+    setFalhaNaAcao(null);
+    try {
+      await setDoc(doc(db, 'advertisements', ad.id), { active: !ad.active }, { merge: true });
+    } catch (e: any) {
+      setFalhaNaAcao(`Não foi possível ${ad.active ? 'desativar' : 'ativar'} o anúncio: ${e?.message || e}`);
+    }
   }
 
   async function moverPosicao(ad: Advertisement, delta: number) {
@@ -871,16 +1142,25 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
       .filter(({ a, pos }) => a.order !== pos);
     if (paraGravar.length === 0) return;
     setReordenando(true);
+    setFalhaNaAcao(null);
     try {
       await Promise.all(paraGravar.map(({ a, pos }) =>
         setDoc(doc(db, 'advertisements', a.id), { order: pos }, { merge: true })));
+    } catch (e: any) {
+      setFalhaNaAcao(`Não foi possível mudar a posição (a ordem pode ter ficado pela metade — confira a lista): ${e?.message || e}`);
     } finally {
       setReordenando(false);
     }
   }
 
   async function handleDelete(id: string) {
-    if (confirm('Excluir este anúncio?')) await deleteDoc(doc(db, 'advertisements', id));
+    if (!confirm('Excluir este anúncio?')) return;
+    setFalhaNaAcao(null);
+    try {
+      await deleteDoc(doc(db, 'advertisements', id));
+    } catch (e: any) {
+      setFalhaNaAcao(`Não foi possível excluir o anúncio: ${e?.message || e}`);
+    }
   }
 
   const hoje = hojeBR();
@@ -897,6 +1177,10 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
         6 segundos e <strong>para enquanto o usuário está com o mouse em cima</strong> (ou com o dedo, no celular),
         para ninguém clicar no anunciante errado. Aceita texto, banner, GIF, vídeo do YouTube/Vimeo e link de destino.
       </p>
+      {erroDeLeitura && <AvisoErroLeitura oQue="os anúncios" erro={erroDeLeitura} />}
+      {falhaNaAcao && (
+        <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-3">{falhaNaAcao}</p>
+      )}
       <div className="flex justify-end">
         <button onClick={abrirNovo} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
           <Plus size={18} /> Novo Anúncio
@@ -943,7 +1227,7 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
             </div>
           );
         })}
-        {ads.length === 0 && <p className="text-sm text-theme-secondary col-span-full text-center py-8">Nenhum anúncio cadastrado ainda.</p>}
+        {ads.length === 0 && !erroDeLeitura && <p className="text-sm text-theme-secondary col-span-full text-center py-8">Nenhum anúncio cadastrado ainda.</p>}
       </div>
 
       {isOpen && (
@@ -1082,9 +1366,10 @@ function AnunciosTab({ ads, adminEmail }: { ads: Advertisement[]; adminEmail: st
               </label>
 
               <div className="flex gap-2 pt-2">
-                <button type="submit" disabled={!podeSalvar} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">Salvar</button>
+                <button type="submit" disabled={!podeSalvar} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">{salvando ? 'Salvando...' : 'Salvar'}</button>
                 <button type="button" onClick={() => setIsOpen(false)} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary">Cancelar</button>
               </div>
+              {erroAoSalvar && <p className="text-[11px] text-red-500">{erroAoSalvar}</p>}
               {!temConteudoVisivel && (
                 <p className="text-[11px] text-theme-secondary">Preencha ao menos um título, texto, imagem válida ou vídeo válido — senão o anúncio apareceria como um cartão em branco.</p>
               )}
@@ -1276,6 +1561,7 @@ interface FonteVerificada {
 function FontesCotacoesTab() {
   const [preparedAdapters, setPreparedAdapters] = useState<{ nome: string; status: string; motivo: string; urlInvestigada: string; proximoPasso: string }[]>([]);
   const [loadingAdapters, setLoadingAdapters] = useState(true);
+  const [erroAdapters, setErroAdapters] = useState<string | null>(null);
   const [fontes, setFontes] = useState<FonteVerificada[]>([]);
   const [verificadoEm, setVerificadoEm] = useState<string | null>(null);
   const [verificando, setVerificando] = useState(true);
@@ -1288,7 +1574,9 @@ function FontesCotacoesTab() {
     // ?refresh=1: mede de novo em vez de devolver a última medição
     // guardada. A verificação consulta todas as fontes, então só o
     // clique explícito do admin refaz.
-    fetch(`/api/sources${jaVerificou.current ? '?refresh=1' : ''}`)
+    // O servidor só aceita ?refresh=1 de administrador logado (antes
+    // qualquer um forçava a raspagem das fontes) — por isso authFetch.
+    authFetch(`/api/sources${jaVerificou.current ? '?refresh=1' : ''}`)
       .then(res => res.json())
       .then(json => {
         if (json.error) { setErroFontes(json.error); return; }
@@ -1303,7 +1591,8 @@ function FontesCotacoesTab() {
   useEffect(() => {
     fetch('/api/adapters-status')
       .then(res => res.json())
-      .then(json => setPreparedAdapters(json.adapters || []))
+      .then(json => { setPreparedAdapters(json.adapters || []); setErroAdapters(null); })
+      .catch(() => setErroAdapters('Erro ao carregar a lista de adapters preparados.'))
       .finally(() => setLoadingAdapters(false));
     verificarFontes();
   }, []);
@@ -1366,6 +1655,7 @@ function FontesCotacoesTab() {
         <h2 className="text-lg font-bold text-theme-primary mb-1">Adapters Preparados — Não Ativos</h2>
         <p className="text-xs text-theme-secondary mb-3">Fontes reais, investigadas de verdade, mas que exigem algo que ainda não temos (JavaScript que não conseguimos executar, ou contrato pago). Nenhuma delas retorna preço até ser ativada.</p>
         {loadingAdapters && <p className="text-xs text-theme-secondary">Carregando...</p>}
+        {erroAdapters && <p className="text-xs text-red-600">{erroAdapters}</p>}
         <div className="space-y-2">
           {preparedAdapters.map((a, i) => (
             <div key={i} className="bg-amber-50 border border-amber-200 rounded-2xl p-3">
@@ -1385,9 +1675,12 @@ function FontesCotacoesTab() {
   );
 }
 
-function DespesasTab({ expenses }: { expenses: AppExpense[] }) {
+function DespesasTab({ expenses, erroDeLeitura }: { expenses: AppExpense[]; erroDeLeitura?: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState<Partial<AppExpense>>({});
+  const [erroAoSalvar, setErroAoSalvar] = useState<string | null>(null);
+  const [falhaNaAcao, setFalhaNaAcao] = useState<string | null>(null);
+  const [salvando, setSalvando] = useState(false);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -1396,16 +1689,30 @@ function DespesasTab({ expenses }: { expenses: AppExpense[] }) {
       description: form.description || 'Despesa',
       category: form.category || 'Geral',
       value: form.value || 0,
-      date: form.date || format(new Date(), 'yyyy-MM-dd'),
+      date: form.date || hojeISO(),
       createdAt: new Date().toISOString(),
     };
-    await setDoc(doc(db, 'appExpenses', item.id), item);
-    setIsOpen(false);
-    setForm({});
+    setSalvando(true);
+    setErroAoSalvar(null);
+    try {
+      await setDoc(doc(db, 'appExpenses', item.id), item);
+      setIsOpen(false);
+      setForm({});
+    } catch (err: any) {
+      setErroAoSalvar(`Não foi possível salvar a despesa: ${err?.message || err}`);
+    } finally {
+      setSalvando(false);
+    }
   }
 
   async function handleDelete(id: string) {
-    if (confirm('Excluir esta despesa?')) await deleteDoc(doc(db, 'appExpenses', id));
+    if (!confirm('Excluir esta despesa?')) return;
+    setFalhaNaAcao(null);
+    try {
+      await deleteDoc(doc(db, 'appExpenses', id));
+    } catch (err: any) {
+      setFalhaNaAcao(`Não foi possível excluir a despesa: ${err?.message || err}`);
+    }
   }
 
   const total = expenses.reduce((s, e) => s + e.value, 0);
@@ -1414,8 +1721,12 @@ function DespesasTab({ expenses }: { expenses: AppExpense[] }) {
     <div className="space-y-3">
       <div className="bg-theme-card rounded-2xl border border-theme p-4">
         <p className="text-xs text-theme-secondary uppercase font-bold">Total registrado</p>
-        <p className="text-2xl font-bold text-red-500">R$ {total.toFixed(2)}</p>
+        <p className="text-2xl font-bold text-red-500">{erroDeLeitura ? '—' : brl(total)}</p>
       </div>
+      {erroDeLeitura && <AvisoErroLeitura oQue="as despesas" erro={erroDeLeitura} />}
+      {falhaNaAcao && (
+        <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-3">{falhaNaAcao}</p>
+      )}
 
       <div className="flex justify-end">
         <button onClick={() => setIsOpen(true)} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-semibold text-sm">
@@ -1440,11 +1751,11 @@ function DespesasTab({ expenses }: { expenses: AppExpense[] }) {
                 <td className="p-3 text-theme-secondary">{format(dataLocal(e.date), 'dd/MM/yyyy')}</td>
                 <td className="p-3 font-bold text-theme-primary">{e.description}</td>
                 <td className="p-3 text-theme-secondary">{e.category}</td>
-                <td className="p-3 text-theme-secondary">R$ {e.value.toFixed(2)}</td>
-                <td className="p-3 text-right"><button onClick={() => handleDelete(e.id)}><Trash2 size={14} className="text-red-400" /></button></td>
+                <td className="p-3 text-theme-secondary whitespace-nowrap">{brl(e.value)}</td>
+                <td className="p-3 text-right"><button onClick={() => handleDelete(e.id)} aria-label="Excluir despesa" className="h-9 w-9 inline-flex items-center justify-center rounded-lg hover:bg-red-50"><Trash2 size={14} className="text-red-400" /></button></td>
               </tr>
             ))}
-            {expenses.length === 0 && <tr><td colSpan={5} className="p-6 text-center text-theme-secondary text-sm">Nenhuma despesa registrada ainda.</td></tr>}
+            {expenses.length === 0 && !erroDeLeitura && <tr><td colSpan={5} className="p-6 text-center text-theme-secondary text-sm">Nenhuma despesa registrada ainda.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -1476,9 +1787,10 @@ function DespesasTab({ expenses }: { expenses: AppExpense[] }) {
                 <input type="date" value={form.date ?? ''} onChange={e => setForm({ ...form, date: e.target.value })} className="w-full border border-theme bg-theme-card rounded-xl px-3 py-2 text-sm" />
               </div>
               <div className="flex gap-2 pt-2">
-                <button type="submit" className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm">Salvar</button>
+                <button type="submit" disabled={salvando} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">{salvando ? 'Salvando...' : 'Salvar'}</button>
                 <button type="button" onClick={() => setIsOpen(false)} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary">Cancelar</button>
               </div>
+              {erroAoSalvar && <p className="text-[11px] text-red-500">{erroAoSalvar}</p>}
             </form>
           </div>
         </div>

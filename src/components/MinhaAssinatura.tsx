@@ -15,6 +15,9 @@ import {
 import { format } from 'date-fns';
 import { canceladaAindaComAcesso, fimDoAcessoAposCancelamento } from '../../shared/acessoAssinatura';
 
+// "R$ 29,90" (antes "R$ 29.90", com ponto).
+const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
 const statusInfo: Record<string, { color: string; icon: typeof CheckCircle2; label: string }> = {
   [SubscriptionStatus.ATIVA]: { color: 'text-green-600 bg-green-50 border-green-200', icon: CheckCircle2, label: 'Sua assinatura está ativa.' },
   [SubscriptionStatus.ATRASADA]: { color: 'text-red-600 bg-red-50 border-red-200', icon: AlertTriangle, label: 'Seu pagamento está atrasado.' },
@@ -174,7 +177,7 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
         {price != null && (
           <div className="flex justify-between text-sm">
             <span className="text-theme-secondary">Valor mensal</span>
-            <span className="font-bold text-theme-primary">R$ {price.toFixed(2)}</span>
+            <span className="font-bold text-theme-primary">{brl(price)}</span>
           </div>
         )}
         {sub.currentPeriodEnd && (
@@ -186,7 +189,7 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
         {sub.lastPaymentDate && (
           <div className="flex justify-between text-sm">
             <span className="text-theme-secondary">Último pagamento</span>
-            <span className="font-bold text-theme-primary">{format(dataLocal(sub.lastPaymentDate), 'dd/MM/yyyy')}{sub.lastPaymentValue ? ` — R$ ${sub.lastPaymentValue.toFixed(2)}` : ''}</span>
+            <span className="font-bold text-theme-primary">{format(dataLocal(sub.lastPaymentDate), 'dd/MM/yyyy')}{sub.lastPaymentValue ? ` — ${brl(sub.lastPaymentValue)}` : ''}</span>
           </div>
         )}
       </div>
@@ -221,7 +224,7 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
                   <input type="radio" name="plan" checked={selectedPlan === plan} onChange={() => setSelectedPlan(plan)} />
                   {plan}
                 </span>
-                <span className="text-sm font-bold text-[var(--primary)]">R$ {PLAN_PRICES[plan]?.toFixed(2)}/mês</span>
+                <span className="text-sm font-bold text-[var(--primary)]">{PLAN_PRICES[plan] != null ? `${brl(PLAN_PRICES[plan])}/mês` : ''}</span>
               </label>
             ))}
           </div>

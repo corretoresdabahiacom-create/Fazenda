@@ -27,8 +27,18 @@ interface Props {
   pastures: Pasture[];
 }
 
+// Data vazia ou inválida vira null. format() de data inválida lança
+// RangeError e derrubava a tela inteira de Relatórios.
+function dataOuNull(v: string | null | undefined): Date | null {
+  if (!v) return null;
+  const d = dataLocal(v);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
 export default function Reports({ payments, expenses, animals, transactions, pastures }: Props) {
-  const { employees, fixedExpenses, inventory, settings } = useFirebase();
+  const { employees, fixedExpenses, inventory, settings, activeProperty } = useFirebase();
 
   // Primary active reports page tab
   const [activeTab, setActiveTab ] = useState<'financial' | 'employees' | 'livestock' | 'commercial'>('financial');
@@ -116,19 +126,23 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     };
   }, [dateInterval, expenses, payments, fixosPagos]);
 
+  // Cabeças ainda no pasto (lotes não vendidos).
+  const cabecasAtivas = animals.reduce((soma, a) => soma + (a.isSold ? 0 : (a.quantity || 0)), 0);
+
   // Active cattle list inside filters
   const activeAndSoldAnimals = useMemo(() => {
     return animals.map(a => {
-      const stayDays = differenceInDays(
-        a.isSold && a.saleDetails ? dataLocal(a.saleDetails.saleDate) : new Date(),
-        dataLocal(a.entryDate)
-      );
-      const entryYear = dataLocal(a.entryDate).getFullYear();
+      // Sem data de entrada válida não há como calcular tempo nem ano:
+      // fica null e a tabela mostra "—".
+      const entrada = dataOuNull(a.entryDate);
+      const saida = a.isSold && a.saleDetails ? dataOuNull(a.saleDetails.saleDate) : new Date();
+      const stayDays = entrada && saida ? differenceInDays(saida, entrada) : null;
       return {
         ...a,
+        entrada,
         stayDays,
-        stayMonths: Math.max(1, Math.round(stayDays / 30)),
-        entryYear
+        stayMonths: stayDays != null ? Math.max(1, Math.round(stayDays / 30)) : null,
+        entryYear: entrada ? entrada.getFullYear() : null
       };
     });
   }, [animals]);
@@ -139,8 +153,10 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     const categoryBreakdown: Record<string, { count: number, heads: number, costs: number }> = {};
 
     animals.forEach(a => {
-      const breed = a.breed || 'Nelore Indefinido';
-      const cat = a.category || 'Bois Gordos';
+      // Sem raça/categoria cadastrada: diz que não foi informado, em vez
+      // de inventar "Nelore" ou "Bois Gordos".
+      const breed = a.breed || 'Raça não informada';
+      const cat = a.category || 'Categoria não informada';
 
       if (!breedBreakdown[breed]) breedBreakdown[breed] = { count: 0, heads: 0, costs: 0 };
       breedBreakdown[breed].count += 1;
@@ -349,7 +365,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
         doc.setFont("helvetica", "bold");
         doc.setFontSize(8);
         doc.setTextColor(150, 150, 150);
-        doc.text("FAZENDA ONLINE • RELATÓRIO OPERACIONAL CONSOLIDADO", 15, y);
+        doc.text("AGRO GESTÃO • RELATÓRIO OPERACIONAL CONSOLIDADO", 15, y);
         doc.setDrawColor(220, 220, 220);
         doc.line(15, y + 2, 195, y + 2);
         y += 10;
@@ -368,7 +384,11 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
     doc.setTextColor(230, 243, 234);
-    doc.text(`Fazenda: ${settings?.farmName || "Agro Gestão"}  •  Cidade: ${settings?.city || "Sede Rural"}`, 22, y + 16);
+    // Os dados do relatório são os da propriedade ATIVA, então o nome
+    // também é o dela (antes saía o nome geral das Configurações, ou
+    // "Agro Gestão"/"Sede Rural" inventados quando vazio).
+    const nomePropriedade = activeProperty?.name || settings?.farmName || 'não informado';
+    doc.text(`Propriedade: ${nomePropriedade}  •  Cidade: ${settings?.city || 'não informada'}`, 22, y + 16);
     doc.text(`Período de Análise: ${format(dateInterval.start, 'dd/MM/yyyy')} a ${format(dateInterval.end, 'dd/MM/yyyy')}`, 22, y + 21);
     
     y += 33;
@@ -396,7 +416,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     doc.setTextColor(34, 53, 39);
     const totalHeadsInPasto = animals.reduce((sum, a) => sum + (a.isSold ? 0 : a.quantity), 0);
     doc.text(`${totalHeadsInPasto} Cabeças Ativas`, 20, y + 13);
-    doc.text(`R$ ${tradingAnalysis.lucroBrutoTotal.toLocaleString('pt-BR', { maximumFractionDigits: 0 })} Gross`, 80, y + 13);
+    doc.text(`${brl(tradingAnalysis.lucroBrutoTotal)} bruto`, 80, y + 13);
     
     const profitColor = tradingAnalysis.lucroLiquidoTotal >= 0 ? [22, 101, 52] : [153, 27, 27];
     doc.setTextColor(profitColor[0], profitColor[1], profitColor[2]);
@@ -465,7 +485,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8.5);
     doc.setTextColor(40, 40, 40);
-    doc.text("Carga de Gado Ativo Filtrada por Categoria:", 15, y);
+    doc.text("Lotes cadastrados por categoria (inclui vendidos):", 15, y);
     y += 6;
 
     doc.setFont("helvetica", "normal");
@@ -491,7 +511,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     cattleAnalyticsGrouped.breeds.forEach(br => {
       doc.text(`• Raça / Cruzamento: ${br.name}:`, 20, y);
       doc.setFont("helvetica", "bold");
-      doc.text(`${br.heads} Cabeças  • Compra Estimada: R$ ${br.costs.toLocaleString('pt-BR')}`, 80, y);
+      doc.text(`${br.heads} Cabeças  • Valor de compra lançado: ${brl(br.costs)}`, 80, y);
       doc.setFont("helvetica", "normal");
       y += 5;
     });
@@ -537,7 +557,8 @@ export default function Reports({ payments, expenses, animals, transactions, pas
       doc.text(`${anim.category}`, 85, y);
       doc.text(`${anim.quantity}`, 115, y);
       doc.text(`${pastureStr}`, 128, y);
-      doc.text(anim.entryDate ? format(dataLocal(anim.entryDate), 'dd/MM/yyyy') : 'N/D', 155, y);
+      const entradaPdf = dataOuNull(anim.entryDate);
+      doc.text(entradaPdf ? format(entradaPdf, 'dd/MM/yyyy') : 'N/D', 155, y);
       doc.text(`${anim.averageWeight} kg`, 178, y);
       
       y += 4.5;
@@ -549,8 +570,10 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     doc.setFont("helvetica", "italic");
     doc.setFontSize(7);
     doc.setTextColor(140, 140, 140);
-    doc.text("* Documento Oficial Automatizado gerado em conformidade com as diretivas zootécnicas locais.", 15, y);
-    doc.text(`Identificador do Relatório: UID_${Math.random().toString(36).substring(2,8).toUpperCase()}  -  Sede Central`, 15, y + 4);
+    // Antes dizia "Documento Oficial ... diretivas zootécnicas" e trazia um
+    // "identificador" sorteado (Math.random). Nenhum dos dois era verdade.
+    doc.text(`* Gerado pelo Agro Gestão em ${format(new Date(), 'dd/MM/yyyy HH:mm')}, com os dados lançados no aplicativo.`, 15, y);
+    doc.text('Não é documento oficial.', 15, y + 4);
 
     doc.save(`Fazenda_PDF_Relatorio_${hojeISO()}.pdf`);
   };
@@ -662,8 +685,9 @@ export default function Reports({ payments, expenses, animals, transactions, pas
 
       {/* Control Area: Shared date criteria filter (only applies to Financial Flow logs rendering) */}
       {activeTab === 'financial' && (
-        <div className="flex flex-col md:flex-row gap-4 items-center justify-between bg-theme-card p-5 rounded-3xl border border-theme shadow-sm animate-fade-in text-theme-primary">
-          <div className="flex items-center gap-2 bg-theme-card p-0.5 rounded-xl border">
+        <div className="flex flex-col md:flex-row gap-4 items-stretch md:items-center justify-between bg-theme-card p-4 sm:p-5 rounded-3xl border border-theme shadow-sm animate-fade-in text-theme-primary">
+          {/* flex-wrap: em 360px os três botões não cabiam numa linha. */}
+          <div className="flex flex-wrap items-center gap-2 bg-theme-card p-0.5 rounded-xl border">
             <button
               onClick={() => setReportType('monthly')}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold ${reportType === 'monthly' ? 'btn-primary' : 'text-theme-secondary'}`}
@@ -684,37 +708,41 @@ export default function Reports({ payments, expenses, animals, transactions, pas
             </button>
           </div>
 
-          <div className="flex items-center gap-2 w-full md:w-auto">
+          {/* Campo apagado ('') é ignorado: data vazia virava data inválida
+              e o format() do título do período derrubava a tela. */}
+          <div className="flex items-center gap-2 w-full md:w-auto min-w-0">
             {reportType === 'monthly' && (
-              <input 
-                type="month" 
-                className="px-4 py-2 bg-theme-card border border-theme rounded-xl font-bold text-xs text-theme-primary focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/20"
+              <input
+                type="month"
+                className="w-full md:w-auto min-w-0 px-4 py-2 bg-theme-card border border-theme rounded-xl font-bold text-xs text-theme-primary focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/20"
                 value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
+                onChange={(e) => { if (e.target.value) setSelectedMonth(e.target.value); }}
               />
             )}
             {reportType === 'daily' && (
-              <input 
-                type="date" 
-                className="px-4 py-2 bg-theme-card border border-theme rounded-xl font-bold text-xs text-theme-primary focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/20"
+              <input
+                type="date"
+                className="w-full md:w-auto min-w-0 px-4 py-2 bg-theme-card border border-theme rounded-xl font-bold text-xs text-theme-primary focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/20"
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => { if (e.target.value) setSelectedDate(e.target.value); }}
               />
             )}
             {reportType === 'custom' && (
-              <div className="flex items-center gap-2 text-xs">
-                <input 
-                  type="date" 
-                  className="px-3 py-1.5 bg-theme-card border rounded-xl font-bold focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none"
+              // No celular as duas datas ficam uma embaixo da outra: lado a
+              // lado passavam da largura da tela em 360px.
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 text-xs w-full min-w-0">
+                <input
+                  type="date"
+                  className="w-full sm:w-auto min-w-0 px-3 py-1.5 bg-theme-card border rounded-xl font-bold focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none"
                   value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
+                  onChange={(e) => { if (e.target.value) setStartDate(e.target.value); }}
                 />
                 <span className="font-bold text-theme-secondary">até</span>
-                <input 
-                  type="date" 
-                  className="px-3 py-1.5 bg-theme-card border rounded-xl font-bold focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none"
+                <input
+                  type="date"
+                  className="w-full sm:w-auto min-w-0 px-3 py-1.5 bg-theme-card border rounded-xl font-bold focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none"
                   value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
+                  onChange={(e) => { if (e.target.value) setEndDate(e.target.value); }}
                 />
               </div>
             )}
@@ -744,18 +772,26 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-6 mb-8">
-                  <div className="p-4 bg-red-50 dark:bg-red-950/30 dark:bg-red-950/30 border border-red-100 dark:border-red-800 rounded-2xl">
+                {/* 1 coluna no celular e valor menor: em 360px o text-2xl
+                    em duas colunas passava da borda do card. */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 mb-8">
+                  <div className="p-4 bg-red-50 dark:bg-red-950/30 border border-red-100 dark:border-red-800 rounded-2xl min-w-0">
                     <span className="text-[9px] font-black uppercase text-theme-secondary block">Total Desembolsos Caixa</span>
-                    <span className="text-2xl font-black text-red-600 dark:text-red-400 dark:text-red-300">R$ {reportData.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
+                    <span className="text-xl sm:text-2xl font-black text-red-600 dark:text-red-300 break-words">{brl(reportData.total)}</span>
                     <span className="text-[10px] text-red-700 dark:text-red-300 font-semibold block mt-1">{reportData.countExp + reportData.countPay} notas lançadas</span>
                   </div>
-                  <div className="p-4 bg-[var(--primary)]/10 border border-[var(--primary)]/20 rounded-2xl">
+                  <div className="p-4 bg-[var(--primary)]/10 border border-[var(--primary)]/20 rounded-2xl min-w-0">
                     <span className="text-[9px] font-black uppercase text-theme-secondary block">Custo rateado por cabeça ativa</span>
-                    <span className="text-2xl font-black text-theme-primary">
-                      R$ {animals.length > 0 ? (reportData.total / animals.reduce((a,c) => a + (c.isSold ? 0 : c.quantity), 0)).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) : 0}
+                    {/* Sem cabeça ativa (tudo vendido ou nada cadastrado) a
+                        divisão dava "R$ ∞"/NaN. Agora mostra "—" e explica. */}
+                    <span className="text-xl sm:text-2xl font-black text-theme-primary break-words">
+                      {cabecasAtivas > 0 ? brl(reportData.total / cabecasAtivas) : '—'}
                     </span>
-                    <span className="text-[10px] text-theme-primary font-semibold block mt-1">Dividido por {animals.reduce((a,c) => a + (c.isSold ? 0 : c.quantity), 0)} cabeças ativas</span>
+                    <span className="text-[10px] text-theme-primary font-semibold block mt-1">
+                      {cabecasAtivas > 0
+                        ? `Dividido por ${cabecasAtivas} cabeças ativas`
+                        : 'Sem cabeças ativas no pasto hoje (todas vendidas ou nenhuma cadastrada) — não há por quem dividir.'}
+                    </span>
                   </div>
                 </div>
 
@@ -792,13 +828,13 @@ export default function Reports({ payments, expenses, animals, transactions, pas
               {/* Month-by-month Fixed vs Variable Expenses comparative bar chart */}
               <div className="bg-theme-card p-8 rounded-3xl border border-theme shadow-sm space-y-4 text-theme-primary">
                 <div className="flex justify-between items-baseline mb-2">
-                  <h3 className="font-serif italic text-lg font-bold text-theme-primary">Comparativo Trimestral de Custos</h3>
+                  <h3 className="font-serif italic text-lg font-bold text-theme-primary">Comparativo Mensal de Custos</h3>
                   <span className="text-[10px] font-black uppercase text-theme-secondary tracking-widest">
                     Previsibilidade (Fixo vs Variável)
                   </span>
                 </div>
                 <p className="text-xs text-theme-secondary mb-4">
-                  Visualização da previsibilidade financeira. Despesas fixas recorrentes comparadas aos desembolsos variáveis de consumo e serviços lançados em cada período.
+                  Custos fixos marcados como pagos em cada mês, comparados às despesas variáveis lançadas no mesmo mês.
                 </p>
                 <div className="h-64 w-full text-xs font-semibold pt-2">
                   <ResponsiveContainer width="100%" height="100%">
@@ -825,7 +861,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                         formatter={(value) => [`R$ ${Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`]}
                       />
                       <Legend wrapperStyle={{ fontSize: '10px', paddingTop: '10px' }} />
-                      <Bar dataKey="fixed" name="Custos Fixos Comitantes" fill="#3D5A45" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="fixed" name="Custos fixos pagos" fill="#3D5A45" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="variable" name="Custos Variáveis Lançados" fill="#F59E0B" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
@@ -837,10 +873,12 @@ export default function Reports({ payments, expenses, animals, transactions, pas
             <div className="space-y-6">
               <div className="bg-[var(--primary)] p-6 rounded-3xl text-white space-y-4">
                 <span className="text-xs font-bold opacity-75 uppercase block select-none">Investimento Ativo no pasto</span>
-                <div className="text-3xl font-black">
-                  R$ {animals.reduce((a,c) => a + (c.isSold ? 0 : (c.purchasePrice || 0) * c.quantity), 0).toLocaleString('pt-BR')}
+                {/* Só lotes PRÓPRIOS não vendidos, como o texto diz (antes
+                    somava também aluguel e meia). */}
+                <div className="text-2xl sm:text-3xl font-black break-words">
+                  {brl(tradingAnalysis.ownPurchaseInvested)}
                 </div>
-                <div className="text-xs opacity-80 leading-relaxed font-medium">Representa o patrimônio vivo e estático investido nas cabeças de gado de posse própria que estão engordando na fazenda hoje.</div>
+                <div className="text-xs opacity-80 leading-relaxed font-medium">Soma do valor de compra lançado nos lotes próprios que ainda não foram vendidos. É o que foi pago na compra, não o valor de mercado de hoje.</div>
               </div>
 
               {/* Demonstrativo Geral de Caixa & Lucros */}
@@ -980,7 +1018,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                           <td className="py-3">
                             <span className={`px-2 py-0.5 rounded-full font-black text-[9px] uppercase ${
                               emp.status === 'active' ? 'bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-300' :
-                              emp.status === 'vacation' ? 'bg-sky-100 text-sky-800' :
+                              emp.status === 'vacation' ? 'bg-sky-100 dark:bg-sky-900/30 text-sky-800 dark:text-sky-300' :
                               emp.status === 'notice' ? 'bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300' : 'bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300'
                             }`}>
                               {emp.status === 'active' ? 'Ativo' : emp.status === 'vacation' ? 'Férias' : emp.status === 'notice' ? 'Aviso Prévio' : 'Desligado'}
@@ -1026,10 +1064,10 @@ export default function Reports({ payments, expenses, animals, transactions, pas
             {/* Herd classifications summary */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="bg-theme-card p-6 rounded-3xl border border-theme shadow-sm text-theme-primary">
-                <h4 className="font-serif italic text-base font-bold text-theme-primary mb-4">Lotação Total por Categoria</h4>
+                <h4 className="font-serif italic text-base font-bold text-theme-primary mb-4">Cabeças por Categoria <span className="text-[10px] not-italic font-sans font-normal text-theme-secondary">(todos os lotes cadastrados, inclusive vendidos)</span></h4>
                 <div className="space-y-2">
                   {cattleAnalyticsGrouped.categories.map(cat => (
-                    <div key={cat.name} className="flex justify-between items-center text-xs py-1.5 border-b border-neutral-50">
+                    <div key={cat.name} className="flex justify-between items-center text-xs py-1.5 border-b border-theme">
                       <span className="font-bold text-theme-primary uppercase">{cat.name}</span>
                       <span className="font-extrabold text-theme-primary">{cat.heads} cabeças <span className="text-[10px] text-theme-secondary font-normal">({cat.count} lotes)</span></span>
                     </div>
@@ -1040,9 +1078,9 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                 <h4 className="font-serif italic text-base font-bold text-theme-primary mb-4">Distribuição do Custo de Compra por Raça</h4>
                 <div className="space-y-2">
                   {cattleAnalyticsGrouped.breeds.map(b => (
-                    <div key={b.name} className="flex justify-between items-center text-xs py-1.5 border-b border-neutral-50">
+                    <div key={b.name} className="flex justify-between items-center text-xs py-1.5 border-b border-theme">
                       <span className="font-bold text-theme-primary">{b.name}</span>
-                      <span className="font-bold text-theme-primary">{b.heads} cab. • <span className="font-black text-theme-primary">R$ {b.costs.toLocaleString()}</span></span>
+                      <span className="font-bold text-theme-primary">{b.heads} cab. • <span className="font-black text-theme-primary">{brl(b.costs)}</span></span>
                     </div>
                   ))}
                 </div>
@@ -1074,7 +1112,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                       <tr key={a.id} className="border-b border-theme hover:bg-neutral-50/50 dark:hover:bg-white/5 transition-colors">
                         <td className="py-3">
                           <span className="font-extrabold text-theme-primary block text-sm">{a.lotName}</span>
-                          <span className="text-[10px] text-theme-secondary font-bold uppercase">{a.breed || 'Sem Raça'} • {a.quantity} cabeças</span>
+                          <span className="text-[10px] text-theme-secondary font-bold uppercase">{a.breed || 'Raça não informada'} • {a.quantity} cabeças</span>
                         </td>
                         <td className="py-3">
                           <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase ${
@@ -1082,19 +1120,21 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                           }`}>
                             {a.isSold ? 'Vendido' : a.type}
                           </span>
-                          <div className="text-[10px] text-theme-primary font-semibold uppercase mt-0.5">{a.category}</div>
+                          <div className="text-[10px] text-theme-primary font-semibold uppercase mt-0.5">{a.category || 'Categoria não informada'}</div>
                         </td>
                         <td className="py-3 font-semibold text-theme-primary">
-                          {format(dataLocal(a.entryDate), 'dd/MM/yyyy')}
+                          {a.entrada ? format(a.entrada, 'dd/MM/yyyy') : <span className="text-theme-secondary italic font-normal">não informada</span>}
                         </td>
                         <td className="py-3 font-bold text-theme-primary text-center">
-                          {a.entryYear}
+                          {a.entryYear ?? '—'}
                         </td>
                         <td className="py-3 text-center text-theme-primary font-bold">
-                          {a.stayMonths} meses <span className="text-[10px] text-theme-secondary font-normal">({a.stayDays} dias)</span>
+                          {a.stayDays != null ? (
+                            <>{a.stayMonths} meses <span className="text-[10px] text-theme-secondary font-normal">({a.stayDays} dias)</span></>
+                          ) : '—'}
                         </td>
                         <td className="py-3 text-right font-bold text-theme-primary">
-                          {a.averageWeight} kg
+                          {a.averageWeight != null ? `${a.averageWeight} kg` : '—'}
                         </td>
                         <td className="py-3 text-right font-black text-theme-primary">
                           {a.isSold && a.saleDetails ? (
@@ -1204,9 +1244,9 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                 <div className="space-y-2">
                   <span className="text-[10px] font-black uppercase text-theme-secondary block">Balanço do Estoque por Categoria</span>
                   {stockInventoryReport.categories.map(cat => (
-                    <div key={cat.name} className="flex justify-between items-center text-xs py-1 border-b border-neutral-50">
+                    <div key={cat.name} className="flex justify-between items-center text-xs py-1 border-b border-theme">
                       <span className="font-extrabold text-theme-primary">{cat.name}</span>
-                      <span className="font-black text-theme-primary">R$ {cat.val.toLocaleString()} <span className="text-[10px] text-theme-secondary font-normal">({cat.heads} itens)</span></span>
+                      <span className="font-black text-theme-primary">{brl(cat.val)} <span className="text-[10px] text-theme-secondary font-normal">({cat.heads} itens)</span></span>
                     </div>
                   ))}
 
@@ -1232,7 +1272,7 @@ function employeeRolesBreakdownList(roles: { role: string, value: number }[]) {
     return (
       <div key={role} className="bg-theme-card p-4.5 rounded-3xl border border-theme shadow-sm select-none text-theme-primary">
         <span className="text-[9px] font-black text-theme-secondary uppercase block leading-none mb-1">{role}</span>
-        <span className="text-base font-black text-theme-primary block">R$ {payment.toLocaleString('pt-BR')}</span>
+        <span className="text-base font-black text-theme-primary block">{brl(payment)}</span>
         <span className="text-[9px] font-semibold text-theme-primary uppercase block mt-0.5">Custo De Folha</span>
       </div>
     );

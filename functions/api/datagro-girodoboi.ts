@@ -165,6 +165,8 @@ export const onRequestGet: PagesFunction = async () => {
     if (!escolhido) {
       return new Response(JSON.stringify({
         error: 'O feed do Giro do Boi não tem nenhum boletim de indicador do boi gordo no momento — as notícias que ele devolve são de outro assunto.',
+        // A fonte respondeu; só não há boletim atual (≠ fonte fora do ar).
+        semDadoAtual: true,
         sourceUrl: rssUrl,
         tituloMaisRecente: itens[0].titulo,
         publicadoEm: itens[0].publicadoEm,
@@ -183,6 +185,7 @@ export const onRequestGet: PagesFunction = async () => {
     if (idade > IDADE_MAXIMA_DIAS) {
       return new Response(JSON.stringify({
         error: `O boletim mais recente do Giro do Boi é de ${escolhido.publicadoEm} (${idade} dias atrás) — velho demais pra mostrar como cotação atual. Preferimos avisar isso a exibir um preço desatualizado como se fosse de hoje.`,
+        semDadoAtual: true,
         sourceUrl: escolhido.link,
         titulo: escolhido.titulo,
         publicadoEm: escolhido.publicadoEm,

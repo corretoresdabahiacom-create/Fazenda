@@ -10,10 +10,11 @@ import {
   ReproductionEvent, HealthEvent, MilkProductionRecord, FarmDocument, Machine, MaintenanceRecord, InventoryItem,
 } from '../types';
 import { fetchWeatherSnapshot } from '../lib/weatherRules';
-import { answerRuralQuestion } from '../lib/ruralAdvisor';
+import { answerRuralQuestion, ehPerguntaDePreco } from '../lib/ruralAdvisor';
 import { authFetch } from '../lib/authFetch';
 import { prepararContextoIA } from '../lib/contextoConsultor';
 import AdCarousel from './AdCarousel';
+import { useFirebase } from '../contexts/FirebaseContext';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -39,6 +40,15 @@ interface Props {
   inventory: InventoryItem[];
 }
 
+// Contexto vazio: a resposta de cotação não usa os dados da fazenda.
+function contextoVazio() {
+  return {
+    weather: null, accountsPayable: [], accountsReceivable: [], talhoes: [], individualAnimals: [],
+    reproductionEvents: [], healthEvents: [], milkRecords: [], documents: [], machines: [],
+    maintenanceRecords: [], inventory: [],
+  };
+}
+
 const SUGGESTIONS = [
   'Posso pulverizar hoje?',
   'Qual o preço do boi gordo hoje?',
@@ -53,6 +63,7 @@ export default function ConsultorRuralIA({
   activeProperty, accountsPayable, accountsReceivable, talhoes, individualAnimals,
   reproductionEvents, healthEvents, milkRecords, documents, machines, maintenanceRecords, inventory,
 }: Props) {
+  const { settings } = useFirebase();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
@@ -64,10 +75,20 @@ export default function ConsultorRuralIA({
     setLoading(true);
 
     try {
+      // Cotação: a IA não recebe preços de mercado, então essas perguntas
+      // vão primeiro para o app, que busca a cotação real agora.
+      if (ehPerguntaDePreco(q)) {
+        const r = await answerRuralQuestion(q, { ...contextoVazio(), cidadeReferencia: settings?.city || null });
+        setMessages(prev => [...prev, { role: 'assistant', text: r.answer, basedOnRealData: r.basedOnRealData, origem: 'local' }]);
+        return;
+      }
+
       let weather: Awaited<ReturnType<typeof fetchWeatherSnapshot>> | null = null;
-      if (activeProperty?.location) {
+      // Sem localização na propriedade, usa a do "Detectar localização" do Painel.
+      const local = activeProperty?.location ?? settings?.location;
+      if (local) {
         try {
-          weather = await fetchWeatherSnapshot(activeProperty.location.lat, activeProperty.location.lng);
+          weather = await fetchWeatherSnapshot(local.lat, local.lng);
         } catch {
           weather = null;
         }
@@ -134,7 +155,7 @@ export default function ConsultorRuralIA({
         // própria IA dizia que era orientação geral.
         setMessages(prev => [...prev, { role: 'assistant', text: respostaIA, basedOnRealData: respostaUsouDadosReais, origem: 'ia', aviso }]);
       } else {
-        const result = await answerRuralQuestion(q, contextoFazenda);
+        const result = await answerRuralQuestion(q, { ...contextoFazenda, cidadeReferencia: settings?.city || null });
         setMessages(prev => [...prev, {
           role: 'assistant', text: result.answer, basedOnRealData: result.basedOnRealData, origem: 'local',
           aviso: paraIA ? 'A IA não respondeu agora; esta resposta veio das regras do próprio aplicativo.' : 'Seus dados são grandes demais para enviar à IA; esta resposta veio das regras do próprio aplicativo.',
@@ -152,7 +173,7 @@ export default function ConsultorRuralIA({
         <h1 className="text-xl font-bold text-theme-primary flex items-center gap-2">
           <Sparkles className="text-[var(--primary)]" size={20} /> Consultor Rural IA
         </h1>
-        <p className="text-sm text-theme-secondary">Pergunte sobre clima, financeiro, talhões ou rebanho — a resposta usa os dados já cadastrados na sua fazenda. A pergunta e esses dados (sem arquivos nem fotos) são enviados a um serviço de inteligência artificial externo para gerar a resposta; se ele não responder, o próprio aplicativo responde pelas regras dele.</p>
+        <p className="text-sm text-theme-secondary">Pergunte sobre clima, financeiro, talhões ou rebanho — a resposta usa os dados já cadastrados na sua fazenda. A pergunta e esses dados (sem arquivos nem fotos) são enviados a um serviço de inteligência artificial externo para gerar a resposta; se ele não responder, o próprio aplicativo responde pelas regras dele. Perguntas de preço/cotação são respondidas pelo próprio aplicativo, com a cotação buscada na hora (não vão para a IA).</p>
       </div>
 
       {messages.length === 0 && (
@@ -179,9 +200,12 @@ export default function ConsultorRuralIA({
             >
               <p className="whitespace-pre-wrap">{m.text}</p>
               {m.role === 'assistant' && m.basedOnRealData != null && (
-                <p className={`text-[10px] mt-2 flex items-center gap-1 ${m.basedOnRealData ? 'text-green-600' : 'text-theme-secondary'}`}>
-                  {m.basedOnRealData ? <CheckCircle2 size={10} /> : <Info size={10} />}
-                  {m.basedOnRealData ? 'Baseado em dados reais da sua fazenda' : 'Orientação geral (sem dado específico suficiente)'}
+                <p className={`text-[10px] mt-2 flex items-center gap-1 ${m.basedOnRealData && m.origem !== 'ia' ? 'text-green-600' : 'text-theme-secondary'}`}>
+                  {m.basedOnRealData && m.origem !== 'ia' ? <CheckCircle2 size={10} /> : <Info size={10} />}
+                  {/* Na IA, "usou dados reais" é o que o próprio modelo declara — o app não confere. */}
+                  {m.origem === 'ia'
+                    ? (m.basedOnRealData ? 'A IA diz ter usado seus dados (confira os números)' : 'Orientação geral, segundo a IA')
+                    : (m.basedOnRealData ? 'Baseado em dados reais' : 'Orientação geral (sem dado específico suficiente)')}
                   {m.origem && <span className="text-theme-secondary"> · {m.origem === 'ia' ? 'resposta da IA' : 'resposta do aplicativo'}</span>}
                 </p>
               )}

@@ -4,7 +4,7 @@
  */
 
 import { dataLocal } from '../lib/datas';
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Plus, Trash2, X, Tractor, Wrench } from 'lucide-react';
 import { Machine, MachineType, MaintenanceRecord, MaintenanceType } from '../types';
 import { format } from 'date-fns';
@@ -47,6 +47,7 @@ export default function Maquinas(props: Props) {
           records={props.maintenanceRecords}
           machines={props.machines}
           onSave={props.saveMaintenanceRecord}
+          onSaveMachine={props.saveMachine}
           onDelete={props.deleteMaintenanceRecord}
         />
       )}
@@ -62,33 +63,36 @@ function CadastroTab({ machines, onSave, onDelete }: {
   const [isOpen, setIsOpen] = useState(false);
   const [editing, setEditing] = useState<Machine | null>(null);
   const [form, setForm] = useState<Partial<Machine>>({ type: MachineType.TRATOR });
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   function openNew() {
     setEditing(null);
     setForm({ type: MachineType.TRATOR });
+    limparErro();
     setIsOpen(true);
   }
 
   function openEdit(m: Machine) {
     setEditing(m);
     setForm(m);
+    limparErro();
     setIsOpen(true);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const item: Machine = {
+      ...(editing || {}), // mantém campos que o formulário não mostra (ex.: propriedade)
       id: editing?.id ?? `machine_${Date.now()}`,
       type: form.type ?? MachineType.TRATOR,
       name: form.name || (form.type ?? MachineType.TRATOR),
       plate: form.plate,
       hourMeter: form.hourMeter,
       fuelConsumption: form.fuelConsumption,
-      notes: form.notes,
+      notes: form.notes || undefined,
       createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvar(() => onSave(item), () => setIsOpen(false));
   }
 
   return (
@@ -107,6 +111,7 @@ function CadastroTab({ machines, onSave, onDelete }: {
             {m.plate && <p className="text-xs text-theme-secondary">Placa: {m.plate}</p>}
             {m.hourMeter != null && <p className="text-xs text-theme-secondary">Horímetro: {m.hourMeter}h</p>}
             {m.fuelConsumption != null && <p className="text-xs text-theme-secondary">Consumo: {m.fuelConsumption} L/h</p>}
+            {m.notes && <p className="text-xs text-theme-secondary whitespace-pre-wrap">{m.notes}</p>}
             <div className="flex gap-2 pt-2">
               <button onClick={() => openEdit(m)} className="text-xs font-semibold text-theme-secondary">Editar</button>
               <button onClick={() => confirm('Excluir?') && onDelete(m.id)} className="text-xs font-semibold text-red-400 ml-auto flex items-center gap-1"><Trash2 size={12} /> Excluir</button>
@@ -140,7 +145,8 @@ function CadastroTab({ machines, onSave, onDelete }: {
             <Field label="Consumo médio (L/h)">
               <input type="number" step="0.1" value={form.fuelConsumption ?? ''} onChange={e => setForm({ ...form, fuelConsumption: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
             </Field>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            <NotesField value={form.notes} onChange={notes => setForm({ ...form, notes })} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -148,24 +154,31 @@ function CadastroTab({ machines, onSave, onDelete }: {
   );
 }
 
-function ManutencaoTab({ records, machines, onSave, onDelete }: {
+function ManutencaoTab({ records, machines, onSave, onSaveMachine, onDelete }: {
   records: MaintenanceRecord[];
   machines: Machine[];
   onSave: (r: MaintenanceRecord) => Promise<void>;
+  onSaveMachine: (m: Machine) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState<Partial<MaintenanceRecord>>({ type: MaintenanceType.PREVENTIVA });
+  // Id fixo enquanto o formulário está aberto: tentar de novo após um erro
+  // regrava o mesmo registro em vez de criar outro.
+  const [novoId, setNovoId] = useState('');
+  const { salvando, erro, salvar, limparErro } = useSalvar();
 
   function openNew() {
     setForm({ type: MaintenanceType.PREVENTIVA, date: format(new Date(), 'yyyy-MM-dd') });
+    setNovoId(`maint_${Date.now()}`);
+    limparErro();
     setIsOpen(true);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const item: MaintenanceRecord = {
-      id: `maint_${Date.now()}`,
+      id: novoId || `maint_${Date.now()}`,
       machineId: form.machineId,
       type: form.type ?? MaintenanceType.PREVENTIVA,
       date: form.date || format(new Date(), 'yyyy-MM-dd'),
@@ -173,11 +186,23 @@ function ManutencaoTab({ records, machines, onSave, onDelete }: {
       cost: form.cost,
       hourMeterAtService: form.hourMeterAtService,
       nextServiceHourMeter: form.nextServiceHourMeter,
-      notes: form.notes,
+      notes: form.notes || undefined,
       createdAt: new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvar(async () => {
+      await onSave(item);
+      // Leitura maior que o horímetro cadastrado vira o horímetro atual da
+      // máquina (antes ficava desatualizado e a revisão nunca "vencia").
+      const machine = machines.find(m => m.id === item.machineId);
+      const leitura = item.hourMeterAtService;
+      if (machine && leitura != null && Number.isFinite(leitura) && (machine.hourMeter == null || leitura > machine.hourMeter)) {
+        try {
+          await onSaveMachine({ ...machine, hourMeter: leitura });
+        } catch {
+          throw new Error(`A manutenção foi salva, mas não foi possível atualizar o horímetro de "${machine.name}". Tente salvar de novo ou atualize em Cadastro → Editar.`);
+        }
+      }
+    }, () => setIsOpen(false));
   }
 
   function machineName(id?: string) {
@@ -211,7 +236,7 @@ function ManutencaoTab({ records, machines, onSave, onDelete }: {
                 <td className="p-3 font-bold text-theme-primary">{machineName(r.machineId)}</td>
                 <td className="p-3 text-theme-secondary">{r.type}</td>
                 <td className="p-3 text-theme-secondary">{r.description || '—'}</td>
-                <td className="p-3 text-theme-secondary">{r.cost != null ? `R$ ${r.cost.toFixed(2)}` : '—'}</td>
+                <td className="p-3 text-theme-secondary">{r.cost != null ? r.cost.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—'}</td>
                 <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(r.id)}><Trash2 size={14} className="text-red-400" /></button></td>
               </tr>
             ))}
@@ -255,7 +280,14 @@ function ManutencaoTab({ records, machines, onSave, onDelete }: {
             <Field label="Próxima revisão (horímetro)">
               <input type="number" step="0.1" value={form.nextServiceHourMeter ?? ''} onChange={e => setForm({ ...form, nextServiceHourMeter: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
             </Field>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            {form.machineId && form.hourMeterAtService != null && (() => {
+              const atual = machines.find(m => m.id === form.machineId)?.hourMeter;
+              return atual == null || form.hourMeterAtService! > atual
+                ? <p className="text-[11px] text-theme-secondary">Ao salvar, o horímetro atual da máquina passa a ser {form.hourMeterAtService}h.</p>
+                : null;
+            })()}
+            <NotesField value={form.notes} onChange={notes => setForm({ ...form, notes })} />
+            <SubmitRow onCancel={() => setIsOpen(false)} salvando={salvando} erro={erro} />
           </form>
         </Modal>
       )}
@@ -288,11 +320,58 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function SubmitRow({ onCancel }: { onCancel: () => void }) {
+function NotesField({ value, onChange }: { value?: string; onChange: (v: string) => void }) {
   return (
-    <div className="flex gap-2 pt-2">
-      <button type="submit" className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm">Salvar</button>
-      <button type="button" onClick={onCancel} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary bg-theme-card text-theme-primary">Cancelar</button>
-    </div>
+    <Field label="Observações">
+      <textarea value={value ?? ''} onChange={e => onChange(e.target.value)} rows={2} className={inputCls} />
+    </Field>
+  );
+}
+
+// O erro do Firestore chega como JSON técnico; mostra uma frase clara.
+function mensagemErroSalvar(err: unknown): string {
+  const txt = err instanceof Error ? err.message : String(err ?? '');
+  // Conta com acesso só de consulta: a mensagem do app já diz o motivo.
+  if (/somente para consulta/i.test(txt)) return txt;
+  if (txt.startsWith('A manutenção foi salva')) return txt;
+  if (/permission|insufficient/i.test(txt)) return 'Não foi possível salvar: o servidor recusou a gravação (sem permissão).';
+  if (/offline|unavailable|network|failed to fetch|deadline/i.test(txt)) return 'Não foi possível salvar: sem conexão com o servidor. Confira a internet e tente de novo.';
+  return 'Não foi possível salvar. Tente de novo.';
+}
+
+// Trava contra clique duplo + erro visível: o formulário só fecha se salvou.
+function useSalvar() {
+  const trava = useRef(false);
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  async function salvar(acao: () => Promise<void>, aoSalvar: () => void) {
+    if (trava.current) return;
+    trava.current = true;
+    setSalvando(true);
+    setErro(null);
+    try {
+      await acao();
+      aoSalvar();
+    } catch (err) {
+      setErro(mensagemErroSalvar(err));
+    } finally {
+      trava.current = false;
+      setSalvando(false);
+    }
+  }
+  return { salvando, erro, salvar, limparErro: () => setErro(null) };
+}
+
+function SubmitRow({ onCancel, salvando = false, erro = null }: { onCancel: () => void; salvando?: boolean; erro?: string | null }) {
+  return (
+    <>
+      {erro && (
+        <p role="alert" className="text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-2">{erro}</p>
+      )}
+      <div className="flex gap-2 pt-2">
+        <button type="submit" disabled={salvando} className="flex-1 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-60">{salvando ? 'Salvando...' : 'Salvar'}</button>
+        <button type="button" onClick={onCancel} className="flex-1 border border-theme py-2.5 rounded-xl font-semibold text-sm text-theme-secondary bg-theme-card text-theme-primary">Cancelar</button>
+      </div>
+    </>
   );
 }

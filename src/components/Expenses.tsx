@@ -158,6 +158,14 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
     setIsAddingCustomType(false);
   };
 
+  // Antes a lixeira apagava na hora, sem perguntar.
+  const handleDeleteExpense = async (expense: Expense) => {
+    const valor = (expense.value || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    if (confirm(`Excluir a despesa "${expense.description}" (${valor})?`)) {
+      await onDelete(expense.id);
+    }
+  };
+
   const handleDeleteFixed = async (id: string) => {
     if (confirm('Deseja excluir esta despesa fixa?')) {
       await deleteFixedExpense(id);
@@ -268,7 +276,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
             </div>
             <div>
               <span className="text-[10px] font-bold text-white/80 uppercase block">Custo Fixo por Cabeça (Mês)</span>
-              <span className="text-xl font-black">R$ {fixedCostPerHead.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} / animal</span>
+              <span className="text-xl font-black">{totalActiveHeads > 0 ? `${fixedCostPerHead.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} / animal` : '— (sem animais ativos)'}</span>
             </div>
           </div>
         </div>
@@ -314,15 +322,15 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
                     <td className="px-6 py-4">
                       <div className="font-bold text-theme-primary text-xs uppercase tracking-tight">{e.provider || '-'}</div>
                     </td>
-                    <td className="px-6 py-4 font-bold text-theme-primary">
-                      R$ {e.value.toLocaleString('pt-BR')}
+                    <td className="px-6 py-4 font-bold text-theme-primary whitespace-nowrap">
+                      {(e.value || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
                     </td>
                     <td className="px-6 py-4 text-right">
                       <div className="flex items-center justify-end gap-2">
                         <button onClick={() => handleEditExpense(e)} className="p-2 hover:bg-theme-secondary rounded-lg transition-colors text-theme-secondary">
                           <Edit3 size={18} />
                         </button>
-                        <button onClick={() => onDelete(e.id)} className="p-2 hover:bg-red-50 dark:bg-red-950/30 rounded-lg transition-colors text-red-400">
+                        <button onClick={() => handleDeleteExpense(e)} className="p-2 hover:bg-red-50 dark:bg-red-950/30 rounded-lg transition-colors text-red-400">
                           <Trash2 size={18} />
                         </button>
                       </div>
@@ -358,7 +366,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
 
               <div className="pt-3 border-t border-theme flex justify-between items-center text-xs text-theme-secondary font-bold bg-theme-card text-theme-primary">
                 <span className="flex items-center gap-1"><Clock size={14} className="text-theme-primary" /> Dia Vencimento: {f.dueDate}</span>
-                <span className="bg-theme-card px-2 py-1 rounded text-[10px] text-theme-primary font-extrabold uppercase border border-theme">Suporta R$ {(totalActiveHeads > 0 ? f.value / totalActiveHeads : 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}/animal</span>
+                <span className="bg-theme-card px-2 py-1 rounded text-[10px] text-theme-primary font-extrabold uppercase border border-theme">{totalActiveHeads > 0 ? `Suporta ${(f.value / totalActiveHeads).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}/animal` : 'Sem animais ativos'}</span>
               </div>
 
               <div className="absolute bottom-4 right-4 flex gap-1.5 opacity-80 hover:opacity-100">

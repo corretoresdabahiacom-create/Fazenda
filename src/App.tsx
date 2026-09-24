@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mensagemDeErro } from './lib/mensagemErro';
 import { dataLocal, hojeISO } from './lib/datas';
 import React, { useState, useEffect } from 'react';
 import { 
@@ -365,7 +366,7 @@ export default function App() {
   const activeAlerts = computeObligations(
     tasks || [], expenses || [], fixedExpenses || [], settings || { farmName: '', city: '' }, animals || [],
     healthEvents || [], cropPlans || [], accountsPayable || [], accountsReceivable || [], reproductionEvents || [], pastures || [],
-    breedingSeasons || [], scheduledSprays || []
+    breedingSeasons || [], scheduledSprays || [], ppeItems || [], certifications || []
   );
   const activeAlertsCount = activeAlerts.length;
   const hasOverdue = activeAlerts.some(a => a.daysRemaining < 0);
@@ -404,7 +405,8 @@ export default function App() {
     } else if (
       alert.type === 'vaccine' || alert.type === 'crop_planting' ||
       alert.type === 'crop_harvest' || alert.type === 'weaning' || alert.type === 'pasture_rotation' ||
-      alert.type === 'breeding_season' || alert.type === 'scheduled_spray'
+      alert.type === 'breeding_season' || alert.type === 'scheduled_spray' ||
+      alert.type === 'ppe_expiration' || alert.type === 'certification_expiration'
     ) {
       // Eventos de ocorrência única (não recorrentes todo mês) — usa o
       // próprio id do alerta como chave de conclusão.
@@ -466,6 +468,35 @@ export default function App() {
     setScanMode(false);
     if (isMobile) setIsSidebarOpen(false);
   };
+
+  // Botões de excluir chamam "confirm() && onDelete()" sem tratar erro: na
+  // conta só de consulta a recusa sumia sem nenhum aviso. Mostra o motivo.
+  useEffect(() => {
+    const aoRecusar = (ev: PromiseRejectionEvent) => {
+      const msg = ev.reason instanceof Error ? ev.reason.message : '';
+      if (/somente para consulta/i.test(msg)) { ev.preventDefault(); alert(msg); }
+    };
+    window.addEventListener('unhandledrejection', aoRecusar);
+    // Gravação que o servidor recusou DEPOIS de a tela dizer "salvo"
+    // (internet lenta/sem sinal na hora de salvar).
+    // No máximo um aviso a cada 10 s (várias gravações recusadas de uma vez
+    // abririam uma janela por gravação).
+    let ultimoAviso = 0;
+    const aoRecusarTarde = (ev: Event) => {
+      const agora = Date.now();
+      if (agora - ultimoAviso < 10000) return;
+      ultimoAviso = agora;
+      const motivo = String((ev as CustomEvent).detail || '');
+      alert(/permission|insufficient/i.test(motivo)
+        ? 'Uma alteração feita há pouco NÃO foi salva: o servidor recusou (conta sem permissão para alterar dados). Ela foi desfeita.'
+        : 'Uma alteração feita há pouco NÃO foi salva: o servidor recusou a gravação. Ela foi desfeita — confira e tente de novo.');
+    };
+    window.addEventListener('agro:gravacao-recusada', aoRecusarTarde);
+    return () => {
+      window.removeEventListener('unhandledrejection', aoRecusar);
+      window.removeEventListener('agro:gravacao-recusada', aoRecusarTarde);
+    };
+  }, []);
 
   const handleLogout = async () => {
     limparAceiteDoLogin();
@@ -942,7 +973,12 @@ export default function App() {
             activeAlerts={activeAlerts}
             onOpenObligations={() => setIsObligationsOpen(true)}
             onToggleTaskCompletion={async (task) => {
-              await saveTask({ ...task, completed: !task.completed });
+              if (somenteLeitura) { alert('Conta em somente leitura: não é possível alterar tarefas.'); return; }
+              try {
+                await saveTask({ ...task, completed: !task.completed });
+              } catch (err) {
+                alert(mensagemDeErro(err, 'Não foi possível salvar a tarefa. Verifique a internet e tente de novo.'));
+              }
             }}
           />
         );
@@ -996,7 +1032,12 @@ export default function App() {
             activeAlerts={activeAlerts}
             onOpenObligations={() => setIsObligationsOpen(true)}
             onToggleTaskCompletion={async (task) => {
-              await saveTask({ ...task, completed: !task.completed });
+              if (somenteLeitura) { alert('Conta em somente leitura: não é possível alterar tarefas.'); return; }
+              try {
+                await saveTask({ ...task, completed: !task.completed });
+              } catch (err) {
+                alert(mensagemDeErro(err, 'Não foi possível salvar a tarefa. Verifique a internet e tente de novo.'));
+              }
             }}
           />
         );
@@ -1132,7 +1173,7 @@ export default function App() {
                   ? 'text-white shadow-md' 
                   : 'text-theme-secondary bg-theme-card hover:bg-theme-secondary'
               }`}
-              style={activeView === item.id ? { background: 'var(--primary)' } : undefined}
+              style={activeView === item.id ? { background: 'var(--primary)', color: 'var(--text-on-primary)' } : undefined}
             >
               {/* O selo fica sobre o ícone, e não ao lado do texto,
                   porque no computador, com a barra recolhida, o texto
@@ -1177,8 +1218,11 @@ export default function App() {
           className="sticky top-0 z-10 shrink-0 bg-theme-card border-b border-theme shadow-theme"
           style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
         >
-          <div className="px-4 md:px-6 py-2 flex items-center justify-between">
-            <div className="flex items-center gap-3">
+          <div className="px-4 md:px-6 py-2 flex items-center justify-between gap-2">
+            {/* min-w-0 + flex-1: no celular este grupo encolhe (título e
+                seletor cortam com "...") em vez de empurrar os botões da
+                direita para fora da tela. */}
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
               {isMobile && (
                 <button 
                   onClick={() => setIsSidebarOpen(true)}
@@ -1210,14 +1254,16 @@ export default function App() {
                 </button>
               )}
 
-              <h2 className="text-sm md:text-base font-bold text-theme-primary capitalize truncate max-w-[120px] sm:max-w-none">
+              <h2 className={`text-sm md:text-base font-bold text-theme-primary capitalize truncate min-w-0 max-w-[120px] sm:max-w-none ${properties.length > 1 && !isDemoMode ? 'hidden min-[420px]:block' : ''}`}>
                 {/* todosNavItems, não navItems: em somente leitura a lista
                     filtrada não tem Cotações nem Consultor IA, e o título do
                     cabeçalho ficava em branco por cima da tela de aviso. */}
                 {todosNavItems.find(n => n.id === activeView)?.label}
               </h2>
 
-              {properties.length > 0 && (
+              {/* No modo demonstração os dados não são separados por
+                  propriedade: o seletor não mudaria nada. */}
+              {properties.length > 0 && !isDemoMode && (
                 properties.length === 1 ? (
                   <span className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 bg-theme-secondary text-theme-secondary rounded-full text-[11px] font-semibold">
                     <Building2 size={11} /> {properties[0].name}
@@ -1226,7 +1272,9 @@ export default function App() {
                   <select
                     value={activePropertyId ?? ''}
                     onChange={(e) => setActivePropertyId(e.target.value)}
-                    className="hidden sm:block bg-theme-secondary text-theme-secondary text-[11px] font-semibold rounded-full px-2.5 py-1 border-0"
+                    // Visível também no celular: com duas ou mais propriedades,
+                    // é o único lugar para trocar a propriedade ativa.
+                    className="block min-w-0 max-w-[140px] sm:max-w-none truncate bg-theme-secondary text-theme-secondary text-[11px] font-semibold rounded-full px-2.5 py-1 border-0"
                     title="Propriedade ativa"
                   >
                     {properties.map((p) => (
@@ -1237,7 +1285,7 @@ export default function App() {
               )}
             </div>
             
-            <div className="flex items-center gap-1 sm:gap-2">
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
               {/* Conta logada. Substituiu o dia da semana, que não dizia
                   nada útil — com mais de uma conta (a do dono e a de
                   teste, por exemplo) era impossível saber de qual se
@@ -1420,7 +1468,7 @@ export default function App() {
           {!isBootstrapAdmin && !somenteLeitura && inExtendedTrialWindow && activeView !== 'minha-assinatura' && activeView !== 'clima' && (
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-xs text-amber-800 font-semibold">
-                🎁 Seus 3 dias grátis acabaram — assine um plano para ganhar mais 7 dias de teste, podendo cancelar a qualquer momento sem cobrança. Faltam {10 - trialDaysUsed} dia(s) para a conta passar a somente leitura (seus dados continuam disponíveis para consulta).
+                🎁 Seus 3 dias grátis acabaram. O acesso completo continua até o 10º dia do teste — faltam {10 - trialDaysUsed} dia(s). Para a conta não passar a somente leitura depois disso, assine um plano: a primeira mensalidade só é cobrada no fim do teste e dá para cancelar antes sem pagar nada (seus dados continuam disponíveis para consulta de qualquer forma).
               </p>
               <button onClick={() => setActiveView('minha-assinatura')} className="text-xs font-bold text-amber-800 underline shrink-0">
                 Assinar plano
@@ -1458,7 +1506,16 @@ export default function App() {
         isOpen={isObligationsOpen}
         onClose={() => setIsObligationsOpen(false)}
         alerts={activeAlerts}
-        onMarkConcluded={handleMarkObligationConcluded}
+        onMarkConcluded={async (a) => {
+          // Em somente leitura a gravação é recusada: avisa em vez de
+          // parecer que o botão não funciona.
+          if (somenteLeitura) { alert('Conta em somente leitura: não é possível concluir obrigações.'); return; }
+          try {
+            await handleMarkObligationConcluded(a);
+          } catch (err) {
+            alert(mensagemDeErro(err, 'Não foi possível concluir. Verifique a internet e tente de novo.'));
+          }
+        }}
       />
     </div>
   );

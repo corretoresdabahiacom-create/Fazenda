@@ -3,7 +3,8 @@
 // 2) Recebimento de notificações push (Firebase Cloud Messaging) mesmo
 //    com o app fechado.
 
-const CACHE_NAME = 'agrogestao-shell-v2';
+// v3: descarta o cache antigo, que guardava tudo (inclusive /api/ e sites de fora).
+const CACHE_NAME = 'agrogestao-shell-v3';
 const APP_SHELL = ['/', '/index.html', '/manifest.json', '/icon-192.png?v=2', '/icon-512.png?v=2'];
 
 self.addEventListener('install', (event) => {
@@ -22,19 +23,29 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Estratégia "network-first": tenta buscar da rede primeiro (pra nunca
-// mostrar conteúdo desatualizado), e só usa o cache se estiver realmente
-// offline.
+// Estratégia "network-first": tenta a rede primeiro (pra nunca mostrar
+// conteúdo desatualizado) e só usa o cache sem internet.
+// Guarda SÓ os arquivos do próprio app (páginas, JS, CSS, ícones). Não
+// guarda /api/ (cotações, clima: sem internet, mostrar valor antigo como
+// se fosse de agora seria dado falso), nem Firestore ou sites de fora
+// (antes guardava tudo, sem limite, e o armazenamento só crescia).
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/dados/')) return;
   event.respondWith(
-    fetch(event.request)
+    fetch(req)
       .then((response) => {
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+        if (response.ok && response.type === 'basic') {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
+        }
         return response;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() =>
+        caches.match(req).then((hit) => hit || (req.mode === 'navigate' ? caches.match('/index.html') : undefined))
+      )
   );
 });
 

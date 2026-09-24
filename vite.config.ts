@@ -181,13 +181,14 @@ async function analyzeImageLocal(base64Image: string, prompt: string, fallbackTe
     // 7. Pollinations AI (Keyless, fallback)
     {
       name: "Pollinations",
-      key: "always_active",
+      // Igual à produção: só com chave ou liberação explícita.
+      key: env.POLLINATIONS_API_KEY || (env.AI_PERMITIR_POLLINATIONS === 'true' ? 'liberado' : ''),
       fn: async () => {
         const res = await fetch("https://text.pollinations.ai/openai", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            messages: [{ role: "user", content: `${prompt}\n\nGenerate beautiful simulated response conforming strictly to standard JSON.` }]
+            messages: [{ role: "user", content: prompt }]
           })
         });
         if (!res.ok) throw new Error(await res.text());
@@ -197,7 +198,11 @@ async function analyzeImageLocal(base64Image: string, prompt: string, fallbackTe
     }
   ];
 
+  // Análise de FOTO: só provedores que recebem a imagem. Deepseek e
+  // Pollinations recebem só o texto e "inventavam" o resultado.
+  const semImagem = new Set(['Deepseek', 'Pollinations']);
   for (const provider of providers) {
+    if (semImagem.has(provider.name)) continue;
     if (provider.key) {
       try {
         console.log(`Local dev-server: trying ${provider.name}...`);
@@ -329,7 +334,8 @@ async function generateTextLocal(prompt: string, fallbackTemplate: string, env: 
     // 7. Pollinations AI (Keyless, fallback)
     {
       name: "Pollinations",
-      key: "always_active",
+      // Igual à produção: só com chave ou liberação explícita.
+      key: env.POLLINATIONS_API_KEY || (env.AI_PERMITIR_POLLINATIONS === 'true' ? 'liberado' : ''),
       fn: async () => {
         const res = await fetch("https://text.pollinations.ai/openai", {
           method: "POST",
@@ -398,15 +404,16 @@ Format your response strictly as a JSON object matching this schema:
   "technicalDetails": "string"
 }`;
 
-                    const fallbackResponseTemplate = JSON.stringify({
-                      quantity: 12,
-                      type: "Nelore",
-                      estimatedWeight: 410,
-                      confidence: 80,
-                      technicalDetails: "Lote uniforme de bovinos Nelore. Presença de bons indicadores de rendimento de carcaça."
-                    });
+                    // Sem IA configurada, NÃO devolve dados de exemplo como se fossem
+                    // resultado (igual ao servidor de produção): responde erro.
+                    const fallbackResponseTemplate = JSON.stringify({ __semIA: true });
 
                     const responseResult = await analyzeImageLocal(base64Data, prompt, fallbackResponseTemplate, env);
+                    if (responseResult?.__semIA) {
+                      res.writeHead(422, { 'Content-Type': 'application/json' });
+                      res.end(JSON.stringify({ error: 'A IA não respondeu (nenhuma chave de IA configurada no servidor local). Nada foi preenchido.' }));
+                      return;
+                    }
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify(responseResult));
 
@@ -441,22 +448,16 @@ Format your response strictly as a JSON object matching this schema:
   "confidence": number
 }`;
 
-                    const fallbackResponseTemplate = JSON.stringify({
-                      grassType: "Brachiaria brizantha cv. Marandu",
-                      heightCm: 28,
-                      quality: "Excelente",
-                      isGoodToPutCattle: true,
-                      isTimeToTakeOutCattle: false,
-                      nutrients: ["Nitrogênio", "Fósforo"],
-                      crudeProtein: "9.5%",
-                      ndt: "58%",
-                      recommendedAnimalSize: "Recria",
-                      objective: "Pastejo Rotacionado",
-                      technicalJustification: "Altura ideal de entrada de 28cm garante ótimo rendimento e conservação foliar.",
-                      confidence: 85
-                    });
+                    // Sem IA configurada, NÃO devolve dados de exemplo como se fossem
+                    // resultado (igual ao servidor de produção): responde erro.
+                    const fallbackResponseTemplate = JSON.stringify({ __semIA: true });
 
                     const responseResult = await analyzeImageLocal(base64Data, prompt, fallbackResponseTemplate, env);
+                    if (responseResult?.__semIA) {
+                      res.writeHead(422, { 'Content-Type': 'application/json' });
+                      res.end(JSON.stringify({ error: 'A IA não respondeu (nenhuma chave de IA configurada no servidor local). Nada foi preenchido.' }));
+                      return;
+                    }
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify(responseResult));
 
@@ -482,13 +483,16 @@ Format response strictly as JSON:
   "justification": "string"
 }`;
 
-                    const fallbackResponseTemplate = JSON.stringify({
-                      capacityAguas: Math.round(size * 1.8),
-                      capacitySeca: Math.round(size * 0.5),
-                      justification: `Cálculo de taxa de lotação para ${size} ha com pasto do tipo ${grassTypes.join(', ')}. Estima-se lotação otimizada no período de águas e redução técnica no período seco para manter produtividade.`
-                    });
+                    // Sem IA configurada, NÃO devolve dados de exemplo como se fossem
+                    // resultado (igual ao servidor de produção): responde erro.
+                    const fallbackResponseTemplate = JSON.stringify({ __semIA: true });
 
                     const responseResult = await generateTextLocal(payloadPrompt, fallbackResponseTemplate, env);
+                    if (responseResult?.__semIA) {
+                      res.writeHead(422, { 'Content-Type': 'application/json' });
+                      res.end(JSON.stringify({ error: 'A IA não respondeu (nenhuma chave de IA configurada no servidor local). Nada foi preenchido.' }));
+                      return;
+                    }
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify(responseResult));
 

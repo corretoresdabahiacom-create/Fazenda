@@ -11,18 +11,8 @@ import {
   Save, 
   MapPin, 
   Building2, 
-  CloudSun, 
-  Thermometer, 
-  Droplets, 
-  CloudRain, 
   Bell,
-  Sun, 
-  CloudLightning, 
-  Cloud,
-  X, 
   CheckCircle2,
-  CalendarDays,
-  ChevronRight,
   RefreshCcw,
   Download,
   UploadCloud
@@ -36,110 +26,28 @@ interface Props {
   uid?: string;
 }
 
-// Deterministic mock meteorological algorithm to return consistent actual weather values per location
-function getWeatherData(city: string) {
-  const cleanCity = (city || 'Goiânia, GO').trim();
-  const lowerCity = cleanCity.toLowerCase();
-  
-  // Simple seed hash from string
-  let hash = 0;
-  for (let i = 0; i < lowerCity.length; i++) {
-    hash = lowerCity.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  hash = Math.abs(hash);
-
-  // Determine region indicators
-  const isSouthOrSudeste = lowerCity.includes('sp') || lowerCity.includes('rj') || lowerCity.includes('mg') || lowerCity.includes('rs') || lowerCity.includes('sc') || lowerCity.includes('pr') || lowerCity.includes('curitiba') || lowerCity.includes('porto') || lowerCity.includes('rio');
-  const isNordeste = lowerCity.includes('ba') || lowerCity.includes('ce') || lowerCity.includes('pe') || lowerCity.includes('al') || lowerCity.includes('se') || lowerCity.includes('rn') || lowerCity.includes('pb') || lowerCity.includes('ma') || lowerCity.includes('pi') || lowerCity.includes('salvador');
-  
-  let baseTemp = 24.5;
-  let baseRain = 1450;
-  
-  if (isSouthOrSudeste) {
-    baseTemp = 18.2 + (hash % 6) + (hash % 10) / 10; // cooler
-    baseRain = 1100 + (hash % 10) * 80;
-  } else if (isNordeste) {
-    baseTemp = 26.5 + (hash % 4) + (hash % 10) / 10; // warmer
-    baseRain = 650 + (hash % 8) * 90;
-  } else {
-    // Default Mid-West / Central (e.g. Goiania, Mato Grosso)
-    baseTemp = 22.5 + (hash % 5) + (hash % 10) / 10;
-    baseRain = 1250 + (hash % 9) * 100;
-  }
-
-  // Derive daily 15-day forecast starting from today (dynamic dates)
-  const forecast = Array.from({ length: 15 }, (_, index) => {
-    const daySeed = hash + index * 37;
-    const tempVar = (daySeed % 5) - 2; // -2 to +2 variation
-    const minTemp = Math.round(baseTemp - 4 + (daySeed % 3));
-    const maxTemp = Math.round(baseTemp + 4 + tempVar);
-    
-    // Rain in mm
-    let rainProbability = daySeed % 100;
-    let rainVolume = 0;
-    if (rainProbability > 45) {
-      rainVolume = Math.round((daySeed % 20) + 1);
-    } else {
-      rainProbability = Math.round(rainProbability * 0.4);
-    }
-    
-    // Weather condition
-    let condition: 'sunny' | 'cloudy' | 'rainy' | 'storm' = 'cloudy';
-    if (rainVolume > 12) {
-      condition = 'storm';
-    } else if (rainVolume > 0) {
-      condition = 'rainy';
-    } else if (rainProbability < 20) {
-      condition = 'sunny';
-    }
-
-    // Date
-    const d = new Date();
-    d.setDate(d.getDate() + index);
-    const dayStr = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-    const weekdayStr = d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
-
-    return {
-      dayStr,
-      weekdayStr,
-      minTemp,
-      maxTemp,
-      rainProbability,
-      rainVolume,
-      condition
-    };
-  });
-
-  return {
-    annualPrecipitation: baseRain,
-    averageTemperature: baseTemp.toFixed(1),
-    forecast
-  };
-}
+// O gerador de "previsão do tempo" falsa (getWeatherData) e o modal que
+// o exibia foram removidos: o modal nunca abria e os números eram
+// inventados a partir do nome da cidade.
 
 export default function FarmSettingsComp({ settings, setSettings, uid }: Props) {
   const { 
     removerDadosDemonstracao,
     importBackupData,
+    montarBackup,
     isDemoMode, 
     userRole,
     animals,
     pastures,
-    expenses,
-    payments,
     tasks,
-    transactions,
-    inventory,
     employees,
     fixedExpenses,
-    weighingSheets
   } = useFirebase();
   // Sync prop updates asynchronously
   const [formData, setFormData] = useState<FarmSettings>(settings);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
-  const [isWeatherModalOpen, setIsWeatherModalOpen] = useState(false);
   const [pushStatus, setPushStatus] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle');
   const [pushError, setPushError] = useState<string | null>(null);
 
@@ -147,30 +55,25 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
     setFormData(settings);
   }, [settings]);
 
-  const handleExportBackup = () => {
-    const backupObj = {
-      version: "1.0",
-      timestamp: new Date().toISOString(),
-      settings,
-      animals,
-      pastures,
-      expenses,
-      payments,
-      tasks,
-      transactions,
-      inventory,
-      employees,
-      fixedExpenses,
-      weighingSheets
-    };
+  const handleExportBackup = async () => {
+    let backupObj: Record<string, unknown>;
+    try {
+      backupObj = await montarBackup();
+    } catch {
+      alert('Não foi possível montar o backup (arquivos dos documentos não baixaram). Verifique a internet e tente de novo.');
+      return;
+    }
     
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(backupObj, null, 2));
+    // Blob em vez de data: URL — backup com documentos anexados passa do
+    // limite de tamanho de um link data: em vários navegadores.
+    const url = URL.createObjectURL(new Blob([JSON.stringify(backupObj, null, 2)], { type: 'application/json' }));
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute("download", `backup_fazenda_online_${hojeISO()}.json`);
+    downloadAnchor.setAttribute("href", url);
+    downloadAnchor.setAttribute("download", `backup_agro_gestao_${hojeISO()}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
   };
 
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -179,21 +82,31 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
     if (!file) return;
     
     fileReader.onload = async (event) => {
+      let parsed: any;
       try {
-        const parsed = JSON.parse(event.target?.result as string);
-        if (!parsed.settings && !parsed.animals && !parsed.pastures) {
+        parsed = JSON.parse(event.target?.result as string);
+      } catch {
+        alert("Arquivo JSON inválido. Certifique-se de que é um arquivo de backup do Agro Gestão.");
+        e.target.value = '';
+        return;
+      }
+      try {
+        if (!parsed || typeof parsed !== 'object' || (!parsed.settings && !parsed.animals && !parsed.pastures && !parsed.properties)) {
           alert("Arquivo JSON inválido. Certifique-se de que é um arquivo de backup do Agro Gestão.");
           return;
         }
         
-        if (window.confirm("Aviso: Restaurar este backup irá sobrescrever ou mesclar com seus registros atuais. Deseja prosseguir?")) {
+        if (window.confirm("Restaurar este backup grava os registros do arquivo na sua conta: registros com o mesmo código são substituídos pela versão do arquivo e os demais continuam como estão. Deseja prosseguir?")) {
           setIsSeeding(true);
           await importBackupData(parsed);
           alert("Backup restaurado com sucesso!");
         }
       } catch (err) {
-        console.error("Erro ao ler backup", err);
-        alert("Falha ao processar o arquivo de backup. Verifique se o arquivo está corrompido.");
+        // Erro na GRAVAÇÃO (o arquivo foi lido): mostra o motivo real, que
+        // diz quanto já foi restaurado — não é arquivo corrompido.
+        console.error("Erro ao restaurar backup", err);
+        const msg = err instanceof Error && err.message && !err.message.startsWith('{') ? err.message : 'Não foi possível restaurar o backup. Verifique a internet e tente de novo.';
+        alert(msg);
       } finally {
         setIsSeeding(false);
         e.target.value = '';
@@ -246,24 +159,6 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
     }
   };
 
-  // Get dynamical current metrics of specified city (or settings fallback)
-  const currentCityForWeather = (formData.city || '').trim() || (settings.city || '').trim() || 'Goiânia, GO';
-  const weatherData = getWeatherData(currentCityForWeather);
-
-  // Render weather icons nicely
-  const renderWeatherIcon = (condition: 'sunny' | 'cloudy' | 'rainy' | 'storm', size = 20) => {
-    switch (condition) {
-      case 'sunny':
-        return <Sun size={size} className="text-amber-500 fill-amber-300/30 animate-pulse" />;
-      case 'rainy':
-        return <CloudRain size={size} className="text-blue-500 dark:text-blue-300" />;
-      case 'storm':
-        return <CloudLightning size={size} className="text-indigo-600" />;
-      default:
-        return <Cloud size={size} className="text-theme-secondary" />;
-    }
-  };
-
   return (
     <div className="space-y-6 max-w-2xl mx-auto pb-12 legacy-light">
       <div className="bg-theme-card p-8 rounded-3xl border border-theme shadow-sm space-y-6 text-theme-primary">
@@ -312,18 +207,32 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
               />
             </div>
             <p className="text-[10px] text-theme-secondary mt-2 italic px-1">
-              * A cidade informada é utilizada para o cálculo climático e taxas de lotação ideais.
+              * A cidade aparece no Painel e no relatório em PDF, já vem preenchida na busca de Cotações e permite que o administrador envie avisos por cidade. Ela não é usada no clima: os alertas de clima usam a localização cadastrada em Propriedades.
             </p>
           </div>
 
           <div>
             <label className="text-xs font-bold uppercase text-theme-secondary mb-1 block">Data de Aniversário (opcional)</label>
-            <input
-              type="date"
-              className="w-full px-4 py-3 border border-theme rounded-xl bg-theme-card text-theme-primary focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none placeholder:text-theme-secondary font-bold"
-              value={formData.ownerBirthday ? `2000-${formData.ownerBirthday}` : ''}
-              onChange={(e) => setFormData({...formData, ownerBirthday: e.target.value ? e.target.value.slice(5) : undefined})}
-            />
+            {/* Apagar grava '' (e não undefined): o salvamento usa
+                merge e descarta campos undefined, então a data antiga
+                continuava gravada e não havia como removê-la. */}
+            <div className="flex gap-2">
+              <input
+                type="date"
+                className="flex-1 min-w-0 px-4 py-3 border border-theme rounded-xl bg-theme-card text-theme-primary focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none placeholder:text-theme-secondary font-bold"
+                value={formData.ownerBirthday ? `2000-${formData.ownerBirthday}` : ''}
+                onChange={(e) => setFormData({...formData, ownerBirthday: e.target.value ? e.target.value.slice(5) : ''})}
+              />
+              {formData.ownerBirthday && (
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, ownerBirthday: '' })}
+                  className="btn-outline px-3 text-xs shrink-0"
+                >
+                  Remover
+                </button>
+              )}
+            </div>
             <p className="text-[10px] text-theme-secondary mt-2 italic px-1">
               * Guardamos só o dia e o mês (não o ano) — usado apenas para eventuais mensagens de aniversário. Nunca é obrigatório.
             </p>
@@ -368,7 +277,7 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
               </span>
             </label>
             <p className="text-[10px] text-theme-secondary mt-1 italic px-1">
-              * Ligado por padrão. Desmarque aqui se preferir ativar manualmente (pelo botão acima) ou não usar notificações push. Não precisa salvar separado — some junto com o botão "Salvar" no fim da tela.
+              * Ligado por padrão. Desmarque aqui se preferir ativar manualmente (pelo botão acima) ou não usar notificações push. Não precisa salvar separado — é gravado junto, pelo botão "Salvar Dados da Fazenda" logo abaixo.
             </p>
           </div>
         </div>
@@ -408,7 +317,7 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
             <div>
               <h4 className="text-xs font-bold text-theme-primary uppercase tracking-wider mb-1">Backup de Segurança</h4>
               <p className="text-xs text-theme-secondary leading-relaxed">
-                Exporte uma cópia completa dos registros da fazenda para seu computador ou restaure um arquivo salvo anteriormente.
+                Exporte para seu computador uma cópia de todos os registros de todas as propriedades (inclusive arquivos anexados em Documentos e as configurações) ou restaure um arquivo salvo anteriormente.
               </p>
             </div>
             
@@ -439,101 +348,8 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
         )}
       </div>
 
-      <div className="bg-theme-card p-6 rounded-3xl border border-theme flex flex-col md:flex-row items-center gap-6 text-theme-primary">
-        <div className="bg-[var(--primary)]/10 p-4 rounded-2xl flex-shrink-0">
-          <CloudSun className="text-theme-primary w-8 h-8" />
-        </div>
-        <div>
-          <h4 className="font-bold text-theme-primary mb-1">Nota sobre Gestão Geográfica</h4>
-          <p className="text-sm text-theme-secondary leading-relaxed">
-            As taxas de Unidade Animal (UA) por hectare são influenciadas pelo bioma da sua região. 
-            Mantenha a cidade atualizada para receber estimativas mais precisas de suporte de pastagem.
-          </p>
-        </div>
-      </div>
-
-      {/* Meteorological Forecast Modal - 15 Days */}
-      <AnimatePresence>
-        {isWeatherModalOpen && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95, y: 15 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              className="bg-theme-card rounded-3xl border border-theme shadow-2xl overflow-hidden max-w-2xl w-full flex flex-col max-h-[90vh] text-theme-primary"
-            >
-              {/* Header */}
-              <div className="bg-[var(--primary)] text-white p-6 relative">
-                <button 
-                  onClick={() => setIsWeatherModalOpen(false)}
-                  className="absolute right-4 top-4 text-white/80 hover:text-white p-1 rounded-full hover:bg-theme-card/10 transition-colors cursor-pointer"
-                >
-                  <X size={20} />
-                </button>
-                <div className="flex items-center gap-3 mb-2">
-                  <CalendarDays size={24} className="text-amber-400" />
-                  <h3 className="text-xl font-bold font-serif italic">Meteorologia Regional</h3>
-                </div>
-                <p className="text-white/90 text-sm">
-                  Previsão Climática dos próximos 15 dias estruturada para <strong>{currentCityForWeather}</strong>
-                </p>
-              </div>
-
-              {/* Forecast Content Area */}
-              <div className="p-6 overflow-y-auto space-y-4 max-h-[60vh] custom-scrollbar">
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
-                  {weatherData.forecast.map((day, idx) => (
-                    <div 
-                      key={idx} 
-                      className="bg-theme-card p-3 rounded-2xl border border-theme text-center flex flex-col justify-between shadow-xs hover:border-[var(--primary)]/30 hover:shadow-xs transition-shadow text-theme-primary"
-                    >
-                      <div>
-                        <div className="text-[10px] font-black uppercase text-theme-secondary">
-                          {day.weekdayStr}
-                        </div>
-                        <div className="text-xs font-black text-theme-primary mb-2">
-                          {day.dayStr}
-                        </div>
-                      </div>
-
-                      <div className="my-2 flex justify-center">
-                        {renderWeatherIcon(day.condition, 24)}
-                      </div>
-
-                      <div className="mt-2 space-y-1">
-                        {/* Temps */}
-                        <div className="text-xs font-bold text-[#222]">
-                          {day.minTemp}°C / {day.maxTemp}°C
-                        </div>
-                        {/* Rain Probability/Volume */}
-                        <div className="flex items-center justify-center gap-1 text-[10px] text-blue-600 dark:text-blue-300 font-bold">
-                          <Droplets size={10} />
-                          {day.rainVolume > 0 ? `${day.rainVolume} mm` : `${day.rainProbability}%`}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="bg-theme-card p-4 rounded-2xl border border-theme text-center md:flex items-center justify-between gap-4 shadow-theme text-theme-primary">
-                  <div className="text-left">
-                    <span className="text-[10px] uppercase font-bold text-theme-primary block">Capacidade Estimativa</span>
-                    <p className="text-[11px] text-theme-secondary font-medium max-w-md leading-relaxed">
-                      Este modelo simula dados com base no histórico local brasileiro da cidade configurada, refinando sua UA/ha automaticamente.
-                    </p>
-                  </div>
-                  <button 
-                    onClick={() => setIsWeatherModalOpen(false)}
-                    className="btn-primary mt-3 md:mt-0 px-5 py-2 text-xs"
-                  >
-                    Entendido
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {/* A "Nota sobre Gestão Geográfica" dizia que a cidade refinava a
+          lotação (UA/ha). Nenhum cálculo usa a cidade — saiu. */}
     </div>
   );
 }

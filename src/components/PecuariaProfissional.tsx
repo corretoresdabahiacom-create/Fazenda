@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mensagemDeErro } from '../lib/mensagemErro';
 import { dataLocal } from '../lib/datas';
 import React, { useState } from 'react';
 import { Plus, Edit3, Trash2, X, Tag, Heart, Syringe, Milk, Users, CalendarRange } from 'lucide-react';
@@ -16,7 +17,6 @@ import {
   BreedingSeason, BreedingMethod, BreedingSeasonStatus,
 } from '../types';
 import { format, addDays } from 'date-fns';
-import Animals from './Animals';
 
 interface Props {
   individualAnimals: IndividualAnimal[];
@@ -34,8 +34,9 @@ interface Props {
   breedingSeasons: BreedingSeason[];
   saveBreedingSeason: (b: BreedingSeason) => Promise<void>;
   deleteBreedingSeason: (id: string) => Promise<void>;
-  // Cadastro por Lote (reaproveita a tela "Animais" já existente, sem
-  // duplicar código — os dois lugares mostram e editam os mesmos dados)
+  // Cadastro por Lote: a aba só aponta para o menu "Animais" (antes
+  // repetia a tela inteira aqui dentro). Estas props continuam no tipo
+  // porque o App ainda as envia; não são mais usadas nesta tela.
   animals: Animal[];
   saveAnimal: (a: Animal) => Promise<void>;
   deleteAnimal: (id: string) => Promise<void>;
@@ -80,14 +81,18 @@ export default function PecuariaProfissional(props: Props) {
       </div>
 
       {tab === 'lotes' && (
-        <Animals
-          animals={props.animals}
-          onAdd={props.saveAnimal}
-          onDelete={props.deleteAnimal}
-          pastures={props.pastures}
-          transactions={props.transactions}
-          onAddTransaction={props.saveTransaction}
-        />
+        // A aba mostrava a tela "Animais" inteira de novo (mesmo componente,
+        // mesmos dados) — duas portas para o mesmo cadastro. Agora só indica
+        // onde fica.
+        <div className="bg-theme-card rounded-2xl border border-theme p-5 shadow-theme text-theme-primary space-y-2">
+          <p className="text-sm font-bold text-theme-primary flex items-center gap-2">
+            <Users size={16} /> O cadastro por lote fica no menu "Animais"
+          </p>
+          <p className="text-xs text-theme-secondary">
+            Lá você cadastra, move de pasto, pesa e vende os lotes. Aqui em Pecuária Profissional ficam o cadastro individual (por brinco),
+            reprodução, estação de monta, sanidade e produção leiteira.
+          </p>
+        </div>
       )}
       {tab === 'animais' && (
         <AnimaisTab
@@ -173,8 +178,7 @@ function AnimaisTab({ animals, onSave, onDelete }: {
       notes: form.notes,
       createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
   }
 
   return (
@@ -231,7 +235,7 @@ function AnimaisTab({ animals, onSave, onDelete }: {
           <form onSubmit={handleSubmit} className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <Field label="Brinco *">
-                <input value={form.earTag ?? ''} onChange={e => setForm({ ...form, earTag: e.target.value })} className={inputCls} />
+                <input required value={form.earTag ?? ''} onChange={e => setForm({ ...form, earTag: e.target.value })} className={inputCls} />
               </Field>
               <Field label="RFID">
                 <input value={form.rfid ?? ''} onChange={e => setForm({ ...form, rfid: e.target.value })} className={inputCls} />
@@ -250,12 +254,13 @@ function AnimaisTab({ animals, onSave, onDelete }: {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Sexo *">
-                <select value={form.sex} onChange={e => setForm({ ...form, sex: e.target.value as AnimalSex })} className={inputCls}>
+                <select required value={form.sex} onChange={e => setForm({ ...form, sex: e.target.value as AnimalSex })} className={inputCls}>
                   {Object.values(AnimalSex).map(s => <option key={s} value={s} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>{s}</option>)}
                 </select>
               </Field>
               <Field label="Categoria *">
-                <select value={form.category ?? ''} onChange={e => setForm({ ...form, category: e.target.value as AnimalCategory })} className={inputCls}>
+                {/* required: sem escolher, antes salvava "Vaca" sem o produtor ter marcado. */}
+                <select required value={form.category ?? ''} onChange={e => setForm({ ...form, category: e.target.value as AnimalCategory })} className={inputCls}>
                   <option value="" style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>Selecione</option>
                   {Object.values(AnimalCategory).map(c => <option key={c} value={c} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>{c}</option>)}
                 </select>
@@ -327,8 +332,7 @@ function ReproducaoTab({ events, animals, onSave, onDelete }: {
       weaningWeight: form.weaningWeight,
       notes: form.notes,
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
   }
 
   const needsSire = [ReproductionEventType.COBERTURA, ReproductionEventType.INSEMINACAO, ReproductionEventType.IATF].includes(form.type as ReproductionEventType);
@@ -380,16 +384,16 @@ function ReproducaoTab({ events, animals, onSave, onDelete }: {
         <Modal title="Novo Evento Reprodutivo" onClose={() => setIsOpen(false)}>
           <form onSubmit={handleSubmit} className="space-y-3">
             <Field label="Tipo de evento *">
-              <select value={form.type} onChange={e => setForm({ ...form, type: e.target.value as ReproductionEventType })} className={inputCls}>
+              <select required value={form.type} onChange={e => setForm({ ...form, type: e.target.value as ReproductionEventType })} className={inputCls}>
                 {Object.values(ReproductionEventType).map(t => <option key={t} value={t} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>{t}</option>)}
               </select>
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Brinco da fêmea *">
-                <input list="animais-list" value={form.animalEarTag ?? ''} onChange={e => setForm({ ...form, animalEarTag: e.target.value })} className={inputCls} />
+                <input required list="animais-list" value={form.animalEarTag ?? ''} onChange={e => setForm({ ...form, animalEarTag: e.target.value })} className={inputCls} />
               </Field>
               <Field label="Data *">
-                <input type="date" value={form.date ?? ''} onChange={e => setForm({ ...form, date: e.target.value })} className={inputCls} />
+                <input required type="date" value={form.date ?? ''} onChange={e => setForm({ ...form, date: e.target.value })} className={inputCls} />
               </Field>
             </div>
             <datalist id="animais-list">
@@ -425,7 +429,7 @@ function ReproducaoTab({ events, animals, onSave, onDelete }: {
 
             {isDesmama && (
               <Field label="Peso à desmama (kg)">
-                <input type="number" step="0.1" value={form.weaningWeight ?? ''} onChange={e => setForm({ ...form, weaningWeight: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
+                <input type="number" step="0.1" min="0" value={form.weaningWeight ?? ''} onChange={e => setForm({ ...form, weaningWeight: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
               </Field>
             )}
 
@@ -486,8 +490,7 @@ function EstacaoMontaTab({ seasons, reproductionEvents, onSave, onDelete }: {
       notes: form.notes,
       createdAt: editing?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
   }
 
   // Taxa de prenhez calculada automaticamente: entre os diagnósticos de
@@ -557,7 +560,7 @@ function EstacaoMontaTab({ seasons, reproductionEvents, onSave, onDelete }: {
                 <input type="date" value={form.startDate ?? ''} onChange={e => setForm({ ...form, startDate: e.target.value })} className={inputCls} />
               </Field>
               <Field label="Duração (dias)">
-                <input type="number" value={form.durationDays ?? 90} onChange={e => setForm({ ...form, durationDays: Number(e.target.value) })} className={inputCls} />
+                <input type="number" min="1" value={form.durationDays ?? 90} onChange={e => setForm({ ...form, durationDays: Number(e.target.value) })} className={inputCls} />
               </Field>
             </div>
             <p className="text-[11px] text-theme-secondary">Usual entre 60 e 120 dias — 90 dias é o mais recomendado para maximizar resultados reprodutivos e produtivos.</p>
@@ -581,7 +584,7 @@ function EstacaoMontaTab({ seasons, reproductionEvents, onSave, onDelete }: {
                 <input value={form.femaleLotGroup ?? ''} onChange={e => setForm({ ...form, femaleLotGroup: e.target.value })} className={inputCls} />
               </Field>
               <Field label="Nº de fêmeas expostas">
-                <input type="number" value={form.femaleCount ?? ''} onChange={e => setForm({ ...form, femaleCount: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
+                <input type="number" min="0" value={form.femaleCount ?? ''} onChange={e => setForm({ ...form, femaleCount: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
               </Field>
             </div>
             <label className="flex items-center gap-2 text-xs text-theme-secondary">
@@ -631,8 +634,7 @@ function SanidadeTab({ events, animals, onSave, onDelete }: {
       cost: form.cost,
       notes: form.notes,
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
   }
 
   const today = format(new Date(), 'yyyy-MM-dd');
@@ -691,23 +693,23 @@ function SanidadeTab({ events, animals, onSave, onDelete }: {
         <Modal title="Novo Registro de Sanidade" onClose={() => setIsOpen(false)}>
           <form onSubmit={handleSubmit} className="space-y-3">
             <Field label="Tipo *">
-              <select value={form.type} onChange={e => setForm({ ...form, type: e.target.value as HealthEventType })} className={inputCls}>
+              <select required value={form.type} onChange={e => setForm({ ...form, type: e.target.value as HealthEventType })} className={inputCls}>
                 {Object.values(HealthEventType).map(t => <option key={t} value={t} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>{t}</option>)}
               </select>
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Brinco do animal *">
-                <input list="animais-list-2" value={form.animalEarTag ?? ''} onChange={e => setForm({ ...form, animalEarTag: e.target.value })} className={inputCls} />
+                <input required list="animais-list-2" value={form.animalEarTag ?? ''} onChange={e => setForm({ ...form, animalEarTag: e.target.value })} className={inputCls} />
               </Field>
               <Field label="Data *">
-                <input type="date" value={form.date ?? ''} onChange={e => setForm({ ...form, date: e.target.value })} className={inputCls} />
+                <input required type="date" value={form.date ?? ''} onChange={e => setForm({ ...form, date: e.target.value })} className={inputCls} />
               </Field>
             </div>
             <datalist id="animais-list-2">
               {animals.map(a => <option key={a.id} value={a.earTag} />)}
             </datalist>
             <Field label="Produto/Nome *">
-              <input value={form.productName ?? ''} onChange={e => setForm({ ...form, productName: e.target.value })} className={inputCls} placeholder="Ex: Vacina Aftosa, Ivermectina..." />
+              <input required value={form.productName ?? ''} onChange={e => setForm({ ...form, productName: e.target.value })} className={inputCls} placeholder="Ex: Vacina Aftosa, Ivermectina..." />
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Dosagem">
@@ -722,7 +724,7 @@ function SanidadeTab({ events, animals, onSave, onDelete }: {
                 <input value={form.veterinarian ?? ''} onChange={e => setForm({ ...form, veterinarian: e.target.value })} className={inputCls} />
               </Field>
               <Field label="Custo (R$)">
-                <input type="number" step="0.01" value={form.cost ?? ''} onChange={e => setForm({ ...form, cost: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
+                <input type="number" step="0.01" min="0" value={form.cost ?? ''} onChange={e => setForm({ ...form, cost: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
               </Field>
             </div>
             <SubmitRow onCancel={() => setIsOpen(false)} />
@@ -762,8 +764,7 @@ function LeiteTab({ records, animals, onSave, onDelete }: {
       cbt: form.cbt,
       notes: form.notes,
     };
-    await onSave(item);
-    setIsOpen(false);
+    await salvarOuAvisar(() => onSave(item), () => setIsOpen(false));
   }
 
   const totalMes = records
@@ -822,7 +823,7 @@ function LeiteTab({ records, animals, onSave, onDelete }: {
           <form onSubmit={handleSubmit} className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <Field label="Data *">
-                <input type="date" value={form.date ?? ''} onChange={e => setForm({ ...form, date: e.target.value })} className={inputCls} />
+                <input required type="date" value={form.date ?? ''} onChange={e => setForm({ ...form, date: e.target.value })} className={inputCls} />
               </Field>
               <Field label="Período">
                 <select value={form.period} onChange={e => setForm({ ...form, period: e.target.value as any })} className={inputCls}>
@@ -839,14 +840,14 @@ function LeiteTab({ records, animals, onSave, onDelete }: {
               {animals.map(a => <option key={a.id} value={a.earTag} />)}
             </datalist>
             <Field label="Litros *">
-              <input type="number" step="0.1" value={form.liters ?? ''} onChange={e => setForm({ ...form, liters: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
+              <input required type="number" step="0.1" min="0" value={form.liters ?? ''} onChange={e => setForm({ ...form, liters: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="CCS (mil cél/mL)">
-                <input type="number" value={form.ccs ?? ''} onChange={e => setForm({ ...form, ccs: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
+                <input type="number" min="0" value={form.ccs ?? ''} onChange={e => setForm({ ...form, ccs: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
               </Field>
               <Field label="CBT (UFC/mL)">
-                <input type="number" value={form.cbt ?? ''} onChange={e => setForm({ ...form, cbt: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
+                <input type="number" min="0" value={form.cbt ?? ''} onChange={e => setForm({ ...form, cbt: e.target.value ? Number(e.target.value) : undefined })} className={inputCls} />
               </Field>
             </div>
             <SubmitRow onCancel={() => setIsOpen(false)} />
@@ -882,6 +883,24 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
       </div>
     </div>
   );
+}
+
+// Salva e só fecha o formulário se deu certo; senão avisa (antes fechava
+// como se tivesse salvo, mesmo com a gravação recusada).
+// Um formulário aberto por vez: a trava impede o toque duplo (criava dois
+// registros com códigos diferentes).
+let salvandoAgora = false;
+async function salvarOuAvisar(salvar: () => Promise<void>, fechar: () => void) {
+  if (salvandoAgora) return;
+  salvandoAgora = true;
+  try {
+    await salvar();
+    fechar();
+  } catch (err) {
+    alert(mensagemDeErro(err, 'Não foi possível salvar. Verifique a internet e tente de novo.'));
+  } finally {
+    salvandoAgora = false;
+  }
 }
 
 function SubmitRow({ onCancel }: { onCancel: () => void }) {

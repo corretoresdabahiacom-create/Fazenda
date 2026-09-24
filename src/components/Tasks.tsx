@@ -4,7 +4,7 @@
  */
 
 import { dataLocal, hojeISO } from '../lib/datas';
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { 
   Plus, CheckCircle2, Circle, Clock, Trash2, Calendar, AlertCircle, X, 
   ArrowLeft, UserCheck, MapPin, Tag, ShieldCheck, Flag, Edit3
@@ -14,6 +14,9 @@ import { format, isPast, isToday } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { motion, AnimatePresence } from 'motion/react';
 import { useFirebase } from '../contexts/FirebaseContext';
+
+// Prioridade é gravada em inglês ("High"...) — na tela, sempre em português.
+const PRIORIDADE_PT: Record<FarmTask['priority'], string> = { High: 'Alta', Medium: 'Média', Low: 'Baixa' };
 
 interface Props {
   tasks: FarmTask[];
@@ -25,6 +28,10 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
   const { employees } = useFirebase();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<FarmTask | null>(null);
+  // Trava contra clique duplo + erro visível: o formulário só fecha se salvou.
+  const travaSalvar = useRef(false);
+  const [salvando, setSalvando] = useState(false);
+  const [erroSalvar, setErroSalvar] = useState<string | null>(null);
 
   const [formData, setFormData] = useState<Partial<FarmTask>>({
     title: '',
@@ -52,12 +59,15 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
   const handleEditTask = (task: FarmTask) => {
     setEditingTask(task);
     setFormData(task);
+    setErroSalvar(null);
     setIsFormOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (travaSalvar.current) return;
     const newTask: FarmTask = {
+      ...(editingTask || {}), // mantém campos que o formulário não mostra (ex.: propriedade)
       id: editingTask?.id || Date.now().toString(),
       title: formData.title || '',
       description: formData.description || '',
@@ -68,7 +78,23 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
       executionLocation: formData.executionLocation || undefined
     };
 
-    await onSave(newTask);
+    travaSalvar.current = true;
+    setSalvando(true);
+    setErroSalvar(null);
+    try {
+      await onSave(newTask);
+    } catch (err) {
+      const txt = err instanceof Error ? err.message : String(err ?? '');
+      setErroSalvar(/somente para consulta/i.test(txt) ? txt : /permission|insufficient/i.test(txt)
+        ? 'Não foi possível salvar: o servidor recusou a gravação (sem permissão).'
+        : /offline|unavailable|network|failed to fetch|deadline/i.test(txt)
+          ? 'Não foi possível salvar: sem conexão com o servidor. Confira a internet e tente de novo.'
+          : 'Não foi possível salvar a tarefa. Tente de novo.');
+      return;
+    } finally {
+      travaSalvar.current = false;
+      setSalvando(false);
+    }
     setIsFormOpen(false);
     setEditingTask(null);
     setFormData({ 
@@ -89,7 +115,7 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
 
   return (
     <div className="max-w-3xl mx-auto space-y-6 legacy-light">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-black text-theme-primary">Painel de Tarefas Fazenda</h2>
           <p className="text-sm text-theme-secondary">Acompanhe o que precisa ser feito pelo pessoal.</p>
@@ -106,6 +132,7 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
               assignedTo: '',
               executionLocation: ''
             });
+            setErroSalvar(null);
             setIsFormOpen(true);
           }}
           className="btn-primary flex items-center gap-2 text-sm"
@@ -135,23 +162,24 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
                 {task.completed ? <CheckCircle2 size={24} className="stroke-2" /> : <Circle size={24} className="stroke-2" />}
               </button>
 
-              <div className="flex-1">
-                <div className="flex items-center justify-between mb-1.5">
-                  <h3 className={`font-black text-base ${task.completed ? 'line-through text-theme-secondary' : 'text-theme-primary'}`}>
+              <div className="flex-1 min-w-0">
+                {/* Em tela estreita (360px) o selo e os botões descem para a linha de baixo. */}
+                <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1 mb-1.5">
+                  <h3 className={`font-black text-base min-w-0 flex-1 basis-40 break-words ${task.completed ? 'line-through text-theme-secondary' : 'text-theme-primary'}`}>
                     {task.title}
                   </h3>
-                  <div className="flex items-center gap-1.5 opacity-80 group-hover:opacity-100 transition-opacity">
+                  <div className="flex items-center gap-1.5 shrink-0 opacity-80 group-hover:opacity-100 transition-opacity">
                     <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase ${
-                      task.priority === 'High' ? 'bg-red-50 dark:bg-red-950/30 text-red-600 border border-red-100 dark:border-red-800' : 
-                      task.priority === 'Medium' ? 'bg-orange-50 dark:bg-orange-950/30 text-orange-600 border border-orange-100 dark:border-orange-800' : 
-                      'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300 border border-blue-100'
+                      task.priority === 'High' ? 'bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-300 border border-red-100 dark:border-red-800' : 
+                      task.priority === 'Medium' ? 'bg-orange-50 dark:bg-orange-950/30 text-orange-600 dark:text-orange-300 border border-orange-100 dark:border-orange-800' : 
+                      'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300 border border-blue-100 dark:border-blue-800'
                     }`}>
-                      Prioridade: {task.priority}
+                      Prioridade: {PRIORIDADE_PT[task.priority] ?? task.priority}
                     </span>
-                    <button onClick={() => handleEditTask(task)} className="p-1 hover:bg-theme-secondary rounded-lg text-theme-secondary">
+                    <button onClick={() => handleEditTask(task)} className="p-1 hover:bg-theme-secondary rounded-lg text-theme-secondary" title="Editar">
                       <Edit3 size={15} />
                     </button>
-                    <button onClick={() => handleDeleteTask(task.id)} className="p-1 hover:bg-red-50 dark:bg-red-950/30 text-red-500 rounded-lg">
+                    <button onClick={() => handleDeleteTask(task.id)} className="p-1 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-500 rounded-lg" title="Excluir">
                       <Trash2 size={15} />
                     </button>
                   </div>
@@ -169,14 +197,14 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
                   </div>
 
                   {task.assignedTo && (
-                    <div className="flex items-center gap-1.5 text-theme-primary bg-neutral-100/70 px-2.5 py-0.5 rounded-full border border-neutral-200">
+                    <div className="flex items-center gap-1.5 text-theme-primary bg-neutral-100/70 dark:bg-white/10 px-2.5 py-0.5 rounded-full border border-neutral-200 dark:border-white/15 max-w-full break-words">
                       <UserCheck size={13} className="text-theme-primary" />
                       Designado: <span className="font-extrabold">{task.assignedTo}</span>
                     </div>
                   )}
 
                   {task.executionLocation && (
-                    <div className="flex items-center gap-1.5 text-theme-primary bg-neutral-100/70 px-2.5 py-0.5 rounded-full border border-neutral-200">
+                    <div className="flex items-center gap-1.5 text-theme-primary bg-neutral-100/70 dark:bg-white/10 px-2.5 py-0.5 rounded-full border border-neutral-200 dark:border-white/15 max-w-full break-words">
                       <MapPin size={13} className="text-theme-primary" />
                       Local: <span className="font-extrabold">{task.executionLocation}</span>
                     </div>
@@ -320,6 +348,9 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
                 </div>
               </div>
 
+              {erroSalvar && (
+                <p role="alert" className="text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-2">{erroSalvar}</p>
+              )}
               <div className="pt-4 flex gap-3">
                 <button 
                   type="button" 
@@ -330,9 +361,10 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
                 </button>
                 <button 
                   type="submit"
-                  className="btn-primary flex-1"
+                  disabled={salvando}
+                  className="btn-primary flex-1 disabled:opacity-60"
                 >
-                  Salvar Tarefa
+                  {salvando ? 'Salvando...' : 'Salvar Tarefa'}
                 </button>
               </div>
             </form>

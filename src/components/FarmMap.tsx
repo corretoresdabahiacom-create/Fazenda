@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Pasture, Animal, Property, OccurrencePin as OcorrenciaMapa } from '../types';
+import { ehBovino } from '../lib/bovinos';
 
 interface Props {
   pastures: Pasture[];
@@ -100,13 +101,14 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
     });
   };
 
-  // Calculate stocking rates
+  // Lotes no pasto (todos) e lotação de BOVINOS — a capacidade cadastrada
+  // é em cabeças de bovinos (igual à tela Pastos).
   const getPastureAnimals = (pastureId: string) => {
     return animals.filter(a => a.currentPastureId === pastureId && !a.isSold);
   };
 
   const getPastureStockingCount = (pastureId: string) => {
-    return getPastureAnimals(pastureId).reduce((acc, curr) => acc + curr.quantity, 0);
+    return getPastureAnimals(pastureId).filter(ehBovino).reduce((acc, curr) => acc + (curr.quantity || 0), 0);
   };
 
   // Convert map click to coordinate positioning
@@ -320,10 +322,10 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
         </div>
 
         {/* Season Selector with visuals */}
-        <div className="flex items-center gap-3 bg-theme-secondary p-1 rounded-2xl border border-theme self-start md:self-auto text-theme-primary">
+        <div className="flex w-full md:w-auto items-center gap-1 sm:gap-3 bg-theme-secondary p-1 rounded-2xl border border-theme self-start md:self-auto text-theme-primary">
           <button 
             onClick={() => setActiveSeason('aguas')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${
+            className={`flex flex-1 md:flex-none min-w-0 items-center justify-center gap-2 px-2 sm:px-4 py-2.5 rounded-xl text-xs font-bold leading-tight text-center transition-all ${
               activeSeason === 'aguas' 
                 ? 'bg-theme-card text-theme-primary shadow-sm border border-theme' 
                 : 'text-theme-secondary hover:bg-theme-secondary'
@@ -335,7 +337,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
           
           <button 
             onClick={() => setActiveSeason('seca')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${
+            className={`flex flex-1 md:flex-none min-w-0 items-center justify-center gap-2 px-2 sm:px-4 py-2.5 rounded-xl text-xs font-bold leading-tight text-center transition-all ${
               activeSeason === 'seca' 
                 ? 'bg-theme-card text-theme-primary shadow-sm border border-theme' 
                 : 'text-theme-secondary hover:bg-theme-secondary'

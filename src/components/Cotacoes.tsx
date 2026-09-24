@@ -19,6 +19,7 @@ import { mencionaNome, mencionaUf } from '../lib/estadoMatch';
 import { dataDaTabela, dataParaIso, formatarDataBR, isLinhaRodape, resumirAtualidadeTabelas } from '../lib/dataCotacao';
 import { formatarPreco, precoComUnidade, precoTextoComMoeda, unidadeSemMoeda } from '../lib/formatoPreco';
 import AdCarousel from './AdCarousel';
+import { authFetch } from '../lib/authFetch';
 
 interface ProductDef { id: string; label: string; backendKey: string; filter?: RegExp }
 
@@ -624,10 +625,20 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
-          const res = await fetch(`/api/reverse-geocode?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`);
-          const json = await res.json();
+          const res = await authFetch(`/api/reverse-geocode?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`);
+          if (res.status === 401) {
+            alert('Para identificar a cidade é preciso entrar com uma conta (não funciona no modo demonstração). Escolha o estado e a cidade na lista.');
+            return;
+          }
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok || (!json.state && !json.city)) {
+            alert('Não foi possível identificar sua cidade agora. Escolha o estado e a cidade na lista.');
+            return;
+          }
           if (json.state && ESTADOS.includes(json.state)) setEstado(json.state);
           if (json.city) setCidade(json.city);
+        } catch {
+          alert('Não foi possível identificar sua cidade agora (sem internet?). Escolha o estado e a cidade na lista.');
         } finally {
           setDetectingLocal(false);
         }
