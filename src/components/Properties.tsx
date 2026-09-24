@@ -12,7 +12,8 @@ interface Props {
   activePropertyId: string | null;
   onSetActive: (id: string) => void;
   onSave: (property: Property) => Promise<void>;
-  onDelete: (id: string) => Promise<void>;
+  onDelete: (id: string, moverParaId?: string) => Promise<void>;
+  contarRegistros: (id: string) => number;
 }
 
 const emptyForm: Partial<Property> = {
@@ -27,7 +28,7 @@ const emptyForm: Partial<Property> = {
   partnerName: '',
 };
 
-export default function Properties({ properties, activePropertyId, onSetActive, onSave, onDelete }: Props) {
+export default function Properties({ properties, activePropertyId, onSetActive, onSave, onDelete, contarRegistros }: Props) {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editing, setEditing] = useState<Property | null>(null);
   const [formData, setFormData] = useState<Partial<Property>>(emptyForm);
@@ -48,6 +49,8 @@ export default function Properties({ properties, activePropertyId, onSetActive, 
     e.preventDefault();
     if (!formData.name || !formData.type) return;
     const property: Property = {
+      // Mantém o que o formulário não edita (mapa e ocorrências do mapa).
+      ...(editing || {}),
       id: editing?.id ?? `prop_${Date.now()}`,
       name: formData.name!,
       type: formData.type as PropertyType,
@@ -66,12 +69,28 @@ export default function Properties({ properties, activePropertyId, onSetActive, 
   }
 
   async function handleDelete(id: string) {
-    const isLast = properties.length <= 1;
-    const message = isLast
-      ? 'Esta é sua única propriedade. Ao excluir, uma nova propriedade vazia ("Minha Propriedade") será criada automaticamente. Os registros vinculados a esta (animais, pastos, despesas etc.) não serão apagados, mas deixarão de aparecer até serem migrados manualmente. Continuar?'
-      : 'Excluir esta propriedade? Os registros vinculados a ela (animais, pastos, despesas etc.) não serão apagados, mas deixarão de aparecer até serem migrados manualmente.';
-    if (confirm(message)) {
-      await onDelete(id);
+    const outras = properties.filter(p => p.id !== id);
+    const registros = contarRegistros(id);
+    let destino: Property | undefined;
+    // A única propriedade não pode ser excluída: o app não cria outra
+    // sozinho depois, e tudo ficaria sem propriedade.
+    if (outras.length === 0) {
+      alert('Esta é sua única propriedade e não pode ser excluída. Para mudar nome, tipo ou área, use "Editar".');
+      return;
+    }
+    if (registros === 0) {
+      if (!confirm('Excluir esta propriedade? Ela não tem registros vinculados.')) return;
+    } else {
+      destino = outras.find(p => p.id === activePropertyId) || outras[0];
+      const msg = `Esta propriedade tem ${registros} registro(s) (animais, pastos, despesas etc.). `
+        + `Eles serão transferidos para "${destino.name}" e depois a propriedade será excluída.\n\n`
+        + 'Para mandar para outra propriedade, cancele, ative a propriedade de destino e exclua de novo.';
+      if (!confirm(msg)) return;
+    }
+    try {
+      await onDelete(id, destino?.id);
+    } catch (err) {
+      alert(err instanceof Error && !err.message.startsWith('{') ? err.message : 'Não foi possível excluir a propriedade. Nada foi apagado; tente de novo.');
     }
   }
 

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import { Wallet, Sprout, Beef, Tractor, FileText } from 'lucide-react';
 import { AccountPayable, AccountReceivable, Talhao, IndividualAnimal, Machine, FarmDocument, AccountStatus } from '../types';
 import { differenceInCalendarDays } from 'date-fns';
@@ -38,7 +39,7 @@ export default function ModulosResumo({
   const today = new Date();
   const docsVencendo = documents.filter(d => {
     if (!d.expirationDate) return false;
-    return differenceInCalendarDays(new Date(d.expirationDate), today) <= 30;
+    return differenceInCalendarDays(dataLocal(d.expirationDate), today) <= 30;
   }).length;
 
   const cards = [

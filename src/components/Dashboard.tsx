@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import { 
   BarChart, 
@@ -25,6 +26,7 @@ import ModulosResumo from './ModulosResumo';
 import ClimaAlertsPanel from './ClimaAlertsPanel';
 import AdCarousel from './AdCarousel';
 import AdminNotificationsBanner from './AdminNotificationsBanner';
+import { useFirebase } from '../contexts/FirebaseContext';
 
 interface DashboardProps {
   uid?: string;
@@ -132,9 +134,29 @@ export default function Dashboard({
     return expensesTotal + paymentsTotal;
   }, [expenses, payments]);
 
+  // Só o rebanho atual: lote vendido não está mais na fazenda.
+  const lotesAtivos = useMemo(() => animals.filter(a => !a.isSold), [animals]);
   const totalAnimals = useMemo(() => {
-    return animals.reduce((acc, curr) => acc + curr.quantity, 0);
-  }, [animals]);
+    return lotesAtivos.reduce((acc, curr) => acc + (curr.quantity || 0), 0);
+  }, [lotesAtivos]);
+
+  // Funcionários cadastrados (não o número de pagamentos lançados). Sem
+  // cadastro, conta os nomes diferentes que aparecem nos pagamentos.
+  const { employees = [] } = useFirebase();
+  const funcionarios = useMemo(() => {
+    if (employees.length > 0) {
+      const ativos = employees.filter(e => e.status !== 'inactive').length;
+      return { valor: ativos, detalhe: `${employees.length - ativos} inativo(s) · ${payments.length} pagamento(s) lançados` };
+    }
+    const nomes = new Set(payments.map(p => (p.employeeName || '').trim().toLowerCase()).filter(Boolean)).size;
+    return { valor: nomes, detalhe: nomes ? `Nomes nos ${payments.length} pagamento(s) lançados` : 'Nenhum funcionário cadastrado' };
+  }, [employees, payments]);
+
+  // Próximas = não concluídas, da data mais próxima para a mais distante.
+  const proximasTarefas = useMemo(() => tasks
+    .filter(t => !t.completed)
+    .sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'))
+    .slice(0, 3), [tasks]);
 
   const pendingTasks = useMemo(() => {
     return tasks.filter(t => !t.completed).length;
@@ -151,18 +173,21 @@ export default function Dashboard({
     const salariesTotal = payments.reduce((acc, curr) => acc + (curr.totalValue || 0), 0);
     if (salariesTotal > 0) data['Salários'] = salariesTotal;
 
-    return Object.entries(data).map(([name, value]) => ({ name, value }));
+    // Maiores primeiro: a lista mostra só as 5 primeiras.
+    return Object.entries(data).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
   }, [expenses, payments]);
 
   const monthlyEvolution = useMemo(() => {
+    // Chave ano-mês (antes era só o nome do mês: setembro de 2025 e de
+    // 2026 somavam juntos, e a ordem do gráfico era a de inserção).
     const data: Record<string, { despesas: number; pagamentos: number; total: number }> = {};
     
     expenses.forEach(e => {
       if (!e || !e.date) return;
       try {
-        const d = new Date(e.date);
+        const d = dataLocal(e.date);
         if (isNaN(d.getTime())) return;
-        const month = format(d, 'MMM', { locale: ptBR });
+        const month = format(d, 'yyyy-MM');
         if (!data[month]) data[month] = { despesas: 0, pagamentos: 0, total: 0 };
         data[month].despesas += e.value || 0;
         data[month].total += e.value || 0;
@@ -174,9 +199,9 @@ export default function Dashboard({
     payments.forEach(p => {
       if (!p || !p.date) return;
       try {
-        const d = new Date(p.date);
+        const d = dataLocal(p.date);
         if (isNaN(d.getTime())) return;
-        const month = format(d, 'MMM', { locale: ptBR });
+        const month = format(d, 'yyyy-MM');
         if (!data[month]) data[month] = { despesas: 0, pagamentos: 0, total: 0 };
         data[month].pagamentos += p.totalValue || 0;
         data[month].total += p.totalValue || 0;
@@ -185,7 +210,11 @@ export default function Dashboard({
       }
     });
 
-    return Object.entries(data).map(([name, values]) => ({ name, ...values }));
+    // Últimos 12 meses com lançamento, em ordem cronológica.
+    return Object.entries(data)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-12)
+      .map(([chave, values]) => ({ name: format(dataLocal(`${chave}-01`), 'MMM/yy', { locale: ptBR }), ...values }));
   }, [expenses, payments]);
 
   // Custo por Cabeça calculation (Operating cost per animal head)
@@ -228,12 +257,12 @@ export default function Dashboard({
     animals.filter(a => !a.isSold).forEach(animal => {
       const history = animal.weightHistory || [];
       if (history.length > 1) {
-        const sortedHistory = [...history].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+        const sortedHistory = [...history].sort((a, b) => dataLocal(a.date).getTime() - dataLocal(b.date).getTime());
         const first = sortedHistory[0];
         const last = sortedHistory[sortedHistory.length - 1];
         
         const weightDiff = last.weight - first.weight;
-        const daysDiff = (new Date(last.date).getTime() - new Date(first.date).getTime()) / (1000 * 60 * 60 * 24);
+        const daysDiff = (dataLocal(last.date).getTime() - dataLocal(first.date).getTime()) / (1000 * 60 * 60 * 24);
         
         if (daysDiff > 0) {
           const dailyGain = weightDiff / daysDiff; // kg/day
@@ -248,7 +277,7 @@ export default function Dashboard({
 
     // Also look at custom WeighingSheets for cross validation or additions
     if (weighingSheets && weighingSheets.length > 1) {
-      const sortedSheets = [...weighingSheets].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      const sortedSheets = [...weighingSheets].sort((a, b) => dataLocal(a.date).getTime() - dataLocal(b.date).getTime());
       const firstSheet = sortedSheets[0];
       const lastSheet = sortedSheets[sortedSheets.length - 1];
       
@@ -256,7 +285,7 @@ export default function Dashboard({
       const lastAvgWeight = lastSheet.rows?.reduce((acc, r) => acc + (r.weight || 0), 0) / Math.max(1, lastSheet.rows?.reduce((acc, r) => acc + (r.quantity || 0), 0));
       
       const sheetWeightDiff = lastAvgWeight - firstAvgWeight;
-      const sheetDaysDiff = (new Date(lastSheet.date).getTime() - new Date(firstSheet.date).getTime()) / (1000 * 60 * 60 * 24);
+      const sheetDaysDiff = (dataLocal(lastSheet.date).getTime() - dataLocal(firstSheet.date).getTime()) / (1000 * 60 * 60 * 24);
       
       if (sheetDaysDiff > 0 && sheetWeightDiff > 0) {
         const sheetDailyGain = sheetWeightDiff / sheetDaysDiff;
@@ -388,7 +417,7 @@ export default function Dashboard({
               let alertBadge = "";
 
               if (isOverdue) {
-                bgStyle = "bg-red-50 dark:bg-red-950/30/60 border-red-100 dark:border-red-800 text-red-900 dark:text-red-200";
+                bgStyle = "bg-red-50 dark:bg-red-950/30 border-red-100 dark:border-red-800 text-red-900 dark:text-red-200";
                 textStyle = "text-red-700 dark:text-red-300 font-bold";
                 alertBadge = `Atrasado ${Math.abs(alert.daysRemaining)}d!`;
               } else if (isToday) {
@@ -435,7 +464,7 @@ export default function Dashboard({
           title="Animais Totais" 
           value={totalAnimals.toString()} 
           icon={<Beef className="text-primary" />}
-          trend={`${animals.length} lotes ativos`}
+          trend={`${lotesAtivos.length} lote(s) ativo(s)`}
           onClick={() => onNavigate?.('animals')}
         />
         <StatCard 
@@ -461,9 +490,9 @@ export default function Dashboard({
         />
         <StatCard 
           title="Funcionários" 
-          value={payments.length.toString()} 
+          value={funcionarios.valor.toString()} 
           icon={<Users className="text-blue-500 dark:text-blue-300" />}
-          trend="Folha de pagamento"
+          trend={funcionarios.detalhe}
           onClick={() => onNavigate?.('payments')}
         />
       </div>
@@ -534,7 +563,7 @@ export default function Dashboard({
       <div className="bg-theme-card p-4 sm:p-6 rounded-3xl border border-theme shadow-theme">
         <h3 className="text-lg font-bold mb-4 text-theme-primary">Tarefas Próximas</h3>
         <div className="space-y-4">
-          {tasks.slice(0, 3).map(task => (
+          {proximasTarefas.map(task => (
             <div key={task.id} className="flex items-center justify-between p-4 bg-theme-secondary rounded-2xl border border-theme">
               <div className="flex items-center gap-4">
                 <div className={`w-2 h-10 rounded-full ${
@@ -542,7 +571,7 @@ export default function Dashboard({
                 }`} />
                 <div>
                   <h4 className="font-semibold text-sm text-theme-primary">{task.title}</h4>
-                  <p className="text-xs text-theme-secondary">{format(new Date(task.dueDate), "dd 'de' MMMM", { locale: ptBR })}</p>
+                  <p className="text-xs text-theme-secondary">{format(dataLocal(task.dueDate), "dd 'de' MMMM", { locale: ptBR })}</p>
                 </div>
               </div>
               <button 
@@ -555,8 +584,8 @@ export default function Dashboard({
               </button>
             </div>
           ))}
-          {tasks.length === 0 && (
-            <p className="text-center py-8 text-theme-secondary italic text-sm">Nenhuma tarefa agendada.</p>
+          {proximasTarefas.length === 0 && (
+            <p className="text-center py-8 text-theme-secondary italic text-sm">{tasks.length === 0 ? 'Nenhuma tarefa agendada.' : 'Nenhuma tarefa pendente.'}</p>
           )}
         </div>
       </div>

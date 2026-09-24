@@ -1,6 +1,12 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap');
 @import "tailwindcss";
 
+/* As classes dark: do Tailwind passam a seguir o BOTÃO de tema do app
+   (classe .dark no <html>). Sem isto elas seguiam o modo claro/escuro do
+   CELULAR: com o app escuro e o celular claro, cards como "Atrasado"
+   ficavam claros com texto claro, ilegíveis. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
@@ -128,12 +134,15 @@ html, body, #root {
    cor de texto definida herdam a cor de texto do tema geral (que fica
    clara no modo escuro), ficando ilegíveis dentro dessas caixas sempre
    claras. */
-.legacy-light {
+/* Só no tema CLARO. Essas telas hoje usam as cores do tema (fundo escuro
+   no modo escuro); forçar texto escuro nos campos também no modo escuro
+   deixava o que se digita praticamente invisível. */
+html:not(.dark) .legacy-light {
   color: #2d2a26;
 }
-.legacy-light input,
-.legacy-light textarea,
-.legacy-light select {
+html:not(.dark) .legacy-light input,
+html:not(.dark) .legacy-light textarea,
+html:not(.dark) .legacy-light select {
   color: #2d2a26;
 }
 

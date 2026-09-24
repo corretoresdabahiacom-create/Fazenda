@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import { useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { authFetch } from '../lib/authFetch';
@@ -120,7 +121,7 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
   const price = sub.customPrice ?? (sub.plan ? PLAN_PRICES[sub.plan as PlanTier] : null);
   const isTrial = sub.status === SubscriptionStatus.TRIAL;
   const trialDaysUsed = isTrial
-    ? Math.floor((Date.now() - new Date(sub.createdAt).getTime()) / (1000 * 60 * 60 * 24))
+    ? Math.floor((Date.now() - dataLocal(sub.createdAt).getTime()) / (1000 * 60 * 60 * 24))
     : 0;
   // Em teste, só pagamento CONFIRMADO conta (e ele muda o status para
   // Ativa). Um id de checkout aberto e abandonado não é forma de pagamento.
@@ -144,7 +145,7 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
     info = {
       color: 'text-gray-700 bg-gray-100 border-gray-200',
       icon: XCircle,
-      label: `Sua assinatura foi cancelada. Você mantém o acesso completo até ${fim ? format(new Date(fim), 'dd/MM/yyyy') : 'o fim do período já pago'}; depois disso a conta passa a somente leitura.`,
+      label: `Sua assinatura foi cancelada. Você mantém o acesso completo até ${fim ? format(dataLocal(fim), 'dd/MM/yyyy') : 'o fim do período já pago'}; depois disso a conta passa a somente leitura.`,
     };
   } else if (sub.status === SubscriptionStatus.CANCELADA) {
     info = { ...statusInfo[SubscriptionStatus.CANCELADA], label: 'Sua assinatura foi cancelada. A conta está em somente leitura: seus dados continuam disponíveis para consulta.' };
@@ -179,13 +180,13 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
         {sub.currentPeriodEnd && (
           <div className="flex justify-between text-sm">
             <span className="text-theme-secondary">Válido até</span>
-            <span className="font-bold text-theme-primary">{format(new Date(sub.currentPeriodEnd), 'dd/MM/yyyy')}</span>
+            <span className="font-bold text-theme-primary">{format(dataLocal(sub.currentPeriodEnd), 'dd/MM/yyyy')}</span>
           </div>
         )}
         {sub.lastPaymentDate && (
           <div className="flex justify-between text-sm">
             <span className="text-theme-secondary">Último pagamento</span>
-            <span className="font-bold text-theme-primary">{format(new Date(sub.lastPaymentDate), 'dd/MM/yyyy')}{sub.lastPaymentValue ? ` — R$ ${sub.lastPaymentValue.toFixed(2)}` : ''}</span>
+            <span className="font-bold text-theme-primary">{format(dataLocal(sub.lastPaymentDate), 'dd/MM/yyyy')}{sub.lastPaymentValue ? ` — R$ ${sub.lastPaymentValue.toFixed(2)}` : ''}</span>
           </div>
         )}
       </div>

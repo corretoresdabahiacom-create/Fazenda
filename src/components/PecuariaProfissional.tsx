@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useState } from 'react';
 import { Plus, Edit3, Trash2, X, Tag, Heart, Syringe, Milk, Users, CalendarRange } from 'lucide-react';
 import {
@@ -310,7 +311,7 @@ function ReproducaoTab({ events, animals, onSave, onDelete }: {
     const item0date = form.date || format(new Date(), 'yyyy-MM-dd');
     let expectedBirthDate: string | undefined;
     if ([ReproductionEventType.COBERTURA, ReproductionEventType.INSEMINACAO, ReproductionEventType.IATF].includes(form.type)) {
-      expectedBirthDate = format(addDays(new Date(item0date), GESTACAO_BOVINA_DIAS), 'yyyy-MM-dd');
+      expectedBirthDate = format(addDays(dataLocal(item0date), GESTACAO_BOVINA_DIAS), 'yyyy-MM-dd');
     }
 
     const item: ReproductionEvent = {
@@ -357,11 +358,11 @@ function ReproducaoTab({ events, animals, onSave, onDelete }: {
           <tbody className="divide-y divide-theme">
             {[...events].sort((a, b) => b.date.localeCompare(a.date)).map((ev) => (
               <tr key={ev.id}>
-                <td className="p-3 text-theme-secondary">{format(new Date(ev.date), 'dd/MM/yyyy')}</td>
+                <td className="p-3 text-theme-secondary">{format(dataLocal(ev.date), 'dd/MM/yyyy')}</td>
                 <td className="p-3 font-bold text-theme-primary">{ev.animalEarTag}</td>
                 <td className="p-3 text-theme-secondary">{ev.type}</td>
                 <td className="p-3 text-theme-secondary text-xs">
-                  {ev.expectedBirthDate && `Previsão de parto: ${format(new Date(ev.expectedBirthDate), 'dd/MM/yyyy')}`}
+                  {ev.expectedBirthDate && `Previsão de parto: ${format(dataLocal(ev.expectedBirthDate), 'dd/MM/yyyy')}`}
                   {ev.pregnancyResult && `Resultado: ${ev.pregnancyResult}`}
                   {ev.offspringEarTag && `Cria: ${ev.offspringEarTag}`}
                 </td>
@@ -468,10 +469,10 @@ function EstacaoMontaTab({ seasons, reproductionEvents, onSave, onDelete }: {
     e.preventDefault();
     const startDate = form.startDate || format(new Date(), 'yyyy-MM-dd');
     const durationDays = form.durationDays ?? 90;
-    const endDate = format(addDays(new Date(startDate), durationDays), 'yyyy-MM-dd');
+    const endDate = format(addDays(dataLocal(startDate), durationDays), 'yyyy-MM-dd');
     const item: BreedingSeason = {
       id: editing?.id ?? `season_${Date.now()}`,
-      name: form.name || `Estação de Monta ${new Date(startDate).getFullYear()}`,
+      name: form.name || `Estação de Monta ${dataLocal(startDate).getFullYear()}`,
       startDate,
       durationDays,
       endDate,
@@ -494,7 +495,7 @@ function EstacaoMontaTab({ seasons, reproductionEvents, onSave, onDelete }: {
   // após o fim, tempo para o diagnóstico ser feito), qual % deu positivo.
   function pregnancyRate(season: BreedingSeason): { rate: number; total: number } | null {
     if (!season.endDate) return null;
-    const windowEnd = format(addDays(new Date(season.endDate), 30), 'yyyy-MM-dd');
+    const windowEnd = format(addDays(dataLocal(season.endDate), 30), 'yyyy-MM-dd');
     const diagnostics = reproductionEvents.filter(
       e => e.type === ReproductionEventType.DIAGNOSTICO_PRENHEZ &&
         e.date >= season.startDate && e.date <= windowEnd &&
@@ -526,7 +527,7 @@ function EstacaoMontaTab({ seasons, reproductionEvents, onSave, onDelete }: {
                 <h3 className="font-bold text-theme-primary">{s.name}</h3>
                 <span className="text-[10px] font-bold px-2 py-1 rounded-full bg-theme-secondary text-theme-secondary">{s.status}</span>
               </div>
-              <p className="text-xs text-theme-secondary">{format(new Date(s.startDate), 'dd/MM/yyyy')} → {s.endDate ? format(new Date(s.endDate), 'dd/MM/yyyy') : '—'} ({s.durationDays} dias)</p>
+              <p className="text-xs text-theme-secondary">{format(dataLocal(s.startDate), 'dd/MM/yyyy')} → {s.endDate ? format(dataLocal(s.endDate), 'dd/MM/yyyy') : '—'} ({s.durationDays} dias)</p>
               <p className="text-xs text-theme-secondary">Método: {s.method}</p>
               {s.bullEarTags && <p className="text-xs text-theme-secondary">Touro(s): {s.bullEarTags}{s.bullToCowRatio ? ` (${s.bullToCowRatio})` : ''}</p>}
               {s.femaleLotGroup && <p className="text-xs text-theme-secondary">Lote de fêmeas: {s.femaleLotGroup}{s.femaleCount ? ` (${s.femaleCount} cab.)` : ''}</p>}
@@ -644,7 +645,7 @@ function SanidadeTab({ events, animals, onSave, onDelete }: {
           <p className="text-xs font-bold text-amber-700 dark:text-amber-300 mb-1">Próximos reforços/vencimentos</p>
           {upcoming.slice(0, 5).map(e => (
             <p key={e.id} className="text-xs text-amber-700 dark:text-amber-300">
-              {e.animalEarTag} — {e.productName} em {format(new Date(e.nextDoseDate!), 'dd/MM/yyyy')}
+              {e.animalEarTag} — {e.productName} em {format(dataLocal(e.nextDoseDate!), 'dd/MM/yyyy')}
             </p>
           ))}
         </div>
@@ -671,11 +672,11 @@ function SanidadeTab({ events, animals, onSave, onDelete }: {
           <tbody className="divide-y divide-theme">
             {[...events].sort((a, b) => b.date.localeCompare(a.date)).map((ev) => (
               <tr key={ev.id}>
-                <td className="p-3 text-theme-secondary">{format(new Date(ev.date), 'dd/MM/yyyy')}</td>
+                <td className="p-3 text-theme-secondary">{format(dataLocal(ev.date), 'dd/MM/yyyy')}</td>
                 <td className="p-3 font-bold text-theme-primary">{ev.animalEarTag}</td>
                 <td className="p-3 text-theme-secondary">{ev.type}</td>
                 <td className="p-3 text-theme-secondary">{ev.productName}</td>
-                <td className="p-3 text-theme-secondary">{ev.nextDoseDate ? format(new Date(ev.nextDoseDate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary">{ev.nextDoseDate ? format(dataLocal(ev.nextDoseDate), 'dd/MM/yyyy') : '—'}</td>
                 <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(ev.id)}><Trash2 size={14} className="text-red-400" /></button></td>
               </tr>
             ))}
@@ -800,7 +801,7 @@ function LeiteTab({ records, animals, onSave, onDelete }: {
           <tbody className="divide-y divide-theme">
             {[...records].sort((a, b) => b.date.localeCompare(a.date)).map((r) => (
               <tr key={r.id}>
-                <td className="p-3 text-theme-secondary">{format(new Date(r.date), 'dd/MM/yyyy')}</td>
+                <td className="p-3 text-theme-secondary">{format(dataLocal(r.date), 'dd/MM/yyyy')}</td>
                 <td className="p-3 font-bold text-theme-primary">{r.animalEarTag || r.lotGroup || '—'}</td>
                 <td className="p-3 text-theme-secondary capitalize">{r.period}</td>
                 <td className="p-3 text-theme-secondary">{r.liters} L</td>

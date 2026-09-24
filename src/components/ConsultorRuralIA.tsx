@@ -12,12 +12,16 @@ import {
 import { fetchWeatherSnapshot } from '../lib/weatherRules';
 import { answerRuralQuestion } from '../lib/ruralAdvisor';
 import { authFetch } from '../lib/authFetch';
+import { prepararContextoIA } from '../lib/contextoConsultor';
 import AdCarousel from './AdCarousel';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   basedOnRealData?: boolean;
+  // De onde veio a resposta: IA (provedor externo) ou regras do próprio app.
+  origem?: 'ia' | 'local';
+  aviso?: string;
 }
 
 interface Props {
@@ -60,8 +64,6 @@ export default function ConsultorRuralIA({
     setLoading(true);
 
     try {
-      // Motor de regras local — não chama nenhuma API de IA externa, então
-      // funciona sempre, de graça, sem depender de nenhuma chave configurada.
       let weather: Awaited<ReturnType<typeof fetchWeatherSnapshot>> | null = null;
       if (activeProperty?.location) {
         try {
@@ -96,11 +98,16 @@ export default function ConsultorRuralIA({
       // vazia. Assim nada quebra se a IA estiver fora do ar.
       let respostaIA: string | null = null;
       let respostaUsouDadosReais = false;
+      let aviso: string | undefined;
+      // Para a IA vão só os dados (sem arquivos/fotos), dentro do limite
+      // de tamanho do servidor; se precisar encurtar, o produtor é avisado.
+      const paraIA = prepararContextoIA(contextoFazenda as unknown as Record<string, unknown>);
       try {
+        if (!paraIA) throw new Error('dados grandes demais');
         const res = await authFetch('/api/consultor-rural', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ question: q, context: contextoFazenda }),
+          body: JSON.stringify({ question: q, context: paraIA.contexto }),
         });
         if (res.ok) {
           const json = await res.json();
@@ -115,6 +122,7 @@ export default function ConsultorRuralIA({
           if (texto && !ehRespostaGenerica) {
             respostaIA = texto;
             respostaUsouDadosReais = json?.basedOnRealData === true;
+            if (paraIA?.cortado) aviso = 'Sua fazenda tem muitos registros: a IA recebeu só parte de cada lista (os últimos cadastrados).';
           }
         }
       } catch {
@@ -124,10 +132,13 @@ export default function ConsultorRuralIA({
       if (respostaIA) {
         // Antes marcava SEMPRE "baseado em dados reais", mesmo quando a
         // própria IA dizia que era orientação geral.
-        setMessages(prev => [...prev, { role: 'assistant', text: respostaIA, basedOnRealData: respostaUsouDadosReais }]);
+        setMessages(prev => [...prev, { role: 'assistant', text: respostaIA, basedOnRealData: respostaUsouDadosReais, origem: 'ia', aviso }]);
       } else {
         const result = await answerRuralQuestion(q, contextoFazenda);
-        setMessages(prev => [...prev, { role: 'assistant', text: result.answer, basedOnRealData: result.basedOnRealData }]);
+        setMessages(prev => [...prev, {
+          role: 'assistant', text: result.answer, basedOnRealData: result.basedOnRealData, origem: 'local',
+          aviso: paraIA ? 'A IA não respondeu agora; esta resposta veio das regras do próprio aplicativo.' : 'Seus dados são grandes demais para enviar à IA; esta resposta veio das regras do próprio aplicativo.',
+        }]);
       }
     } finally {
       setLoading(false);
@@ -141,7 +152,7 @@ export default function ConsultorRuralIA({
         <h1 className="text-xl font-bold text-theme-primary flex items-center gap-2">
           <Sparkles className="text-[var(--primary)]" size={20} /> Consultor Rural IA
         </h1>
-        <p className="text-sm text-theme-secondary">Pergunte sobre clima, financeiro, talhões ou rebanho — a resposta usa os dados reais já cadastrados na sua fazenda (sem depender de nenhuma IA externa).</p>
+        <p className="text-sm text-theme-secondary">Pergunte sobre clima, financeiro, talhões ou rebanho — a resposta usa os dados já cadastrados na sua fazenda. A pergunta e esses dados (sem arquivos nem fotos) são enviados a um serviço de inteligência artificial externo para gerar a resposta; se ele não responder, o próprio aplicativo responde pelas regras dele.</p>
       </div>
 
       {messages.length === 0 && (
@@ -171,7 +182,11 @@ export default function ConsultorRuralIA({
                 <p className={`text-[10px] mt-2 flex items-center gap-1 ${m.basedOnRealData ? 'text-green-600' : 'text-theme-secondary'}`}>
                   {m.basedOnRealData ? <CheckCircle2 size={10} /> : <Info size={10} />}
                   {m.basedOnRealData ? 'Baseado em dados reais da sua fazenda' : 'Orientação geral (sem dado específico suficiente)'}
+                  {m.origem && <span className="text-theme-secondary"> · {m.origem === 'ia' ? 'resposta da IA' : 'resposta do aplicativo'}</span>}
                 </p>
+              )}
+              {m.role === 'assistant' && m.aviso && (
+                <p className="text-[10px] mt-1 text-amber-700 dark:text-amber-400">{m.aviso}</p>
               )}
             </div>
           </div>

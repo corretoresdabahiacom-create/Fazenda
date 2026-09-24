@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { hojeISO } from '../lib/datas';
 import React, { useState, useEffect } from 'react';
 import { FarmSettings } from '../types';
 import { enablePushNotifications } from '../lib/pushNotifications';
@@ -166,7 +167,7 @@ export default function FarmSettingsComp({ settings, setSettings, uid }: Props) 
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(backupObj, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute("download", `backup_fazenda_online_${new Date().toISOString().slice(0,10)}.json`);
+    downloadAnchor.setAttribute("download", `backup_fazenda_online_${hojeISO()}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();

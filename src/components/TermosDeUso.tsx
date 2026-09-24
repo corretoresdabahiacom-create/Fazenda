@@ -19,7 +19,7 @@ import { APP_VERSAO, EM_BETA, EMAIL_SUPORTE } from '../lib/versao';
  * usuário logado cuja versão aceita for diferente é obrigado a aceitar
  * de novo antes de continuar usando o app.
  */
-export const VERSAO_DOS_TERMOS = '2026-09-23';
+export const VERSAO_DOS_TERMOS = '2026-09-24';
 
 // ACEITE FEITO NA TELA DE LOGIN.
 // A caixa "Li e aceito" é marcada ANTES de existir um uid. Guardamos a
@@ -99,7 +99,7 @@ export function TextoDosTermos() {
 
       <p><strong>5. Localização (GPS).</strong> Algumas funções (como alertas climáticos e o Consultor Rural) precisam saber onde fica sua propriedade, e por isso podem solicitar acesso à sua localização ou pedir que você a cadastre manualmente. Esse acesso é sempre opcional e usado exclusivamente para o funcionamento dessas funções — se você não permitir o acesso, apenas essas funções específicas ficam indisponíveis; o restante do aplicativo continua funcionando normalmente.</p>
 
-      <p><strong>6. Privacidade e LGPD.</strong> Tratamos seus dados pessoais em conformidade com a Lei Geral de Proteção de Dados (Lei nº 13.709/2018). Coletamos apenas os dados necessários para o funcionamento do aplicativo (como e-mail, nome da propriedade, cidade e, se você informar, data de aniversário). Você pode solicitar a qualquer momento a exclusão da sua conta e dos seus dados, entrando em contato pelo e-mail de suporte abaixo.</p>
+      <p><strong>6. Privacidade e LGPD.</strong> Tratamos seus dados pessoais em conformidade com a Lei Geral de Proteção de Dados (Lei nº 13.709/2018). Coletamos apenas os dados necessários para o funcionamento do aplicativo (como e-mail, nome da propriedade, cidade e, se você informar, data de aniversário). Você pode solicitar a qualquer momento a exclusão da sua conta e dos seus dados, entrando em contato pelo e-mail de suporte abaixo. <strong>Inteligência artificial:</strong> quando você usa o Consultor Rural IA, a análise de foto de animais ou de pasto, ou a sugestão de capacidade de pasto, o conteúdo é transmitido a um serviço de inteligência artificial de terceiros apenas para gerar a resposta: no Consultor, a pergunta e os dados cadastrados da propriedade ativa (contas a pagar e a receber, talhões, animais cadastrados individualmente, reprodução, sanidade, leite, dados dos documentos como título e vencimento, máquinas, manutenções, estoque e o clima do local) — sem seu e-mail, senha e sem os arquivos ou fotos dos documentos; nas análises, a foto enviada; na capacidade, o tamanho do pasto, as gramíneas, a categoria dos animais e o objetivo. Conforme a configuração do serviço, o provedor pode ser Google (Gemini), OpenAI, Anthropic, Groq, Mistral, DeepSeek, Hugging Face ou Pollinations, e os dados podem ser processados fora do Brasil. Se não quiser esse envio, não use essas funções — o restante do aplicativo funciona sem elas.</p>
 
       <p><strong>7. O que NÃO coletamos nem guardamos.</strong> O Agro Gestão não solicita, não processa e não armazena dados bancários, número de cartão de crédito, CVV, senhas de banco ou qualquer dado sensível de pagamento — essas informações, quando aplicável, são digitadas diretamente nas telas seguras dos gateways de pagamento parceiros (Mercado Pago, PayPal, processadoras de cartão), nunca dentro do nosso próprio sistema. Também não coletamos dados sensíveis (como origem racial, convicção religiosa, opinião política, dado de saúde ou biometria) além do estritamente necessário ao uso do aplicativo.</p>
 

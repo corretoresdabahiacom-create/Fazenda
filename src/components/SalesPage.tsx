@@ -82,7 +82,7 @@ const BENEFITS = [
   {
     icon: Sparkles,
     title: 'Consultor Rural sempre à mão',
-    text: 'Pergunte sobre seus próprios dados — financeiro, rebanho, talhões — e receba uma resposta na hora, sem depender de internet de IA nem custo extra.',
+    text: 'Pergunte sobre seus próprios dados — financeiro, rebanho, talhões — e receba uma resposta cruzando o que você já cadastrou, sem custo extra.',
   },
   {
     icon: Smartphone,

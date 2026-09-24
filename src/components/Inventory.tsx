@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useState } from 'react';
 import { 
   Plus, Search, Edit3, Trash2, Package, Archive, X, ArrowLeft, 
@@ -86,7 +87,10 @@ export default function Inventory({ inventory, onAdd, onDelete }: Props) {
       ];
     }
 
+    const numeroOuNada = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
     const newItem: InventoryItem = {
+      // Mantém campos que o formulário não mostra (ex.: propriedade).
+      ...(editingItem || {}),
       id: editingItem?.id || Date.now().toString(),
       name: formData.name || '',
       category: formData.category || 'Supply',
@@ -98,6 +102,11 @@ export default function Inventory({ inventory, onAdd, onDelete }: Props) {
       storeName: formData.storeName || undefined,
       contactPhone: formData.contactPhone || undefined,
       responsiblePerson: formData.responsiblePerson || undefined,
+      // Sem estes campos os alertas de estoque baixo/crítico e de validade
+      // (topo da tela e Consultor Rural) nunca disparavam.
+      minStock: numeroOuNada(formData.minStock),
+      criticalStock: numeroOuNada(formData.criticalStock),
+      expirationDate: formData.expirationDate || undefined,
       history
     };
 
@@ -251,7 +260,7 @@ export default function Inventory({ inventory, onAdd, onDelete }: Props) {
 
               <div className="mt-4 pt-3 border-t border-theme flex justify-between items-center text-[10px] text-theme-secondary font-bold uppercase bg-theme-card text-theme-primary">
                 <span>Última Entrada</span>
-                <span>{format(new Date(item.lastUpdated), 'dd/MM/yyyy HH:mm')}</span>
+                <span>{format(dataLocal(item.lastUpdated), 'dd/MM/yyyy HH:mm')}</span>
               </div>
             </motion.div>
           ))}
@@ -296,7 +305,7 @@ export default function Inventory({ inventory, onAdd, onDelete }: Props) {
                         <div className="font-bold text-theme-primary">
                           {log.changeType === 'add' ? '🆕 Registro Inicial' : log.changeType === 'edit' ? '✏️ Dados Modificados' : '📊 Ajuste de Quantidade'}
                         </div>
-                        <p className="text-theme-secondary font-medium">{format(new Date(log.date), 'dd/MM/yyyy HH:mm')}</p>
+                        <p className="text-theme-secondary font-medium">{format(dataLocal(log.date), 'dd/MM/yyyy HH:mm')}</p>
                         {log.quantity !== 0 && (
                           <p className="font-bold text-theme-primary mt-1">
                             Ajuste: {log.quantity > 0 ? '+' : ''}{log.quantity} {selectedItemForHistory.unit}
@@ -443,6 +452,39 @@ export default function Inventory({ inventory, onAdd, onDelete }: Props) {
                     R$ {((formData.quantity || 0) * (formData.unitPrice || 0)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                   </div>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-theme-secondary mb-1 block">Estoque mínimo</label>
+                  <input
+                    type="number" min={0} step="any"
+                    className="w-full px-3 py-2 border border-theme rounded-xl focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none bg-theme-card text-theme-primary placeholder:text-theme-secondary"
+                    value={formData.minStock ?? ''}
+                    onChange={(e) => setFormData({ ...formData, minStock: e.target.value === '' ? undefined : Number(e.target.value) })}
+                    placeholder="Opcional"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-theme-secondary mb-1 block">Estoque crítico</label>
+                  <input
+                    type="number" min={0} step="any"
+                    className="w-full px-3 py-2 border border-theme rounded-xl focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none bg-theme-card text-theme-primary placeholder:text-theme-secondary"
+                    value={formData.criticalStock ?? ''}
+                    onChange={(e) => setFormData({ ...formData, criticalStock: e.target.value === '' ? undefined : Number(e.target.value) })}
+                    placeholder="Opcional"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-theme-secondary mb-1 block">Validade</label>
+                  <input
+                    type="date"
+                    className="w-full px-3 py-2 border border-theme rounded-xl focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none bg-theme-card text-theme-primary"
+                    value={formData.expirationDate || ''}
+                    onChange={(e) => setFormData({ ...formData, expirationDate: e.target.value || undefined })}
+                  />
+                </div>
+                <p className="col-span-3 text-[10px] text-theme-secondary">Com estoque mínimo/crítico ou validade preenchidos, o aviso aparece no topo do Estoque (validade: 30 dias antes).</p>
               </div>
 
               {/* Advanced Tracking Custom fields */}

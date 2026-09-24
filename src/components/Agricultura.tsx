@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, X, Sprout, CalendarRange, NotebookPen, Bug, Droplets, AlertTriangle, Syringe } from 'lucide-react';
 import {
@@ -292,8 +293,8 @@ function PlanejamentoTab({ cropPlans, talhoes, onSave, onDelete }: {
                 <td className="p-3 font-bold text-theme-primary">{c.cultura}</td>
                 <td className="p-3 text-theme-secondary">{talhaoName(c.talhaoId)}</td>
                 <td className="p-3 text-theme-secondary">{c.safra || '—'}</td>
-                <td className="p-3 text-theme-secondary">{c.plantingDateEstimate ? format(new Date(c.plantingDateEstimate), 'dd/MM/yyyy') : '—'}</td>
-                <td className="p-3 text-theme-secondary">{c.harvestDateEstimate ? format(new Date(c.harvestDateEstimate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary">{c.plantingDateEstimate ? format(dataLocal(c.plantingDateEstimate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary">{c.harvestDateEstimate ? format(dataLocal(c.harvestDateEstimate), 'dd/MM/yyyy') : '—'}</td>
                 <td className="p-3"><span className="text-[10px] font-bold px-2 py-1 rounded-full bg-theme-secondary text-theme-secondary">{c.status}</span></td>
                 <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(c.id)}><Trash2 size={14} className="text-red-400" /></button></td>
               </tr>
@@ -443,7 +444,7 @@ function CadernoTab({ entries, talhoes, onSave, onDelete, activeProperty }: {
           <tbody className="divide-y divide-theme">
             {[...entries].sort((a, b) => b.date.localeCompare(a.date)).map((e) => (
               <tr key={e.id}>
-                <td className="p-3 text-theme-secondary">{format(new Date(e.date), 'dd/MM/yyyy')}</td>
+                <td className="p-3 text-theme-secondary">{format(dataLocal(e.date), 'dd/MM/yyyy')}</td>
                 <td className="p-3 font-bold text-theme-primary">{e.type}</td>
                 <td className="p-3 text-theme-secondary">{talhaoName(e.talhaoId)}</td>
                 <td className="p-3 text-theme-secondary">{e.responsavel || '—'}</td>
@@ -586,7 +587,7 @@ function PragasTab({ records, talhoes, onSave, onDelete }: {
           <tbody className="divide-y divide-theme">
             {[...records].sort((a, b) => b.date.localeCompare(a.date)).map((r) => (
               <tr key={r.id}>
-                <td className="p-3 text-theme-secondary">{format(new Date(r.date), 'dd/MM/yyyy')}</td>
+                <td className="p-3 text-theme-secondary">{format(dataLocal(r.date), 'dd/MM/yyyy')}</td>
                 <td className="p-3 font-bold text-theme-primary">{r.pestType}</td>
                 <td className="p-3 text-theme-secondary">{talhaoName(r.talhaoId)}</td>
                 <td className="p-3"><span className={`text-[10px] font-bold px-2 py-1 rounded-full ${levelColor[r.infestationLevel]}`}>{r.infestationLevel}</span></td>
@@ -737,7 +738,7 @@ function PulverizacaoTab({ sprays, talhoes, activeProperty, onSave, onDelete }: 
                 <h3 className="font-bold text-theme-primary">{s.product || 'Produto não informado'}</h3>
                 <span className={`text-[10px] font-bold px-2 py-1 rounded-full ${statusColor[s.status]}`}>{s.status}</span>
               </div>
-              <p className="text-xs text-theme-secondary">{format(new Date(s.scheduledDate), 'dd/MM/yyyy')}{talhao ? ` — ${talhao.name}` : ''}</p>
+              <p className="text-xs text-theme-secondary">{format(dataLocal(s.scheduledDate), 'dd/MM/yyyy')}{talhao ? ` — ${talhao.name}` : ''}</p>
               {s.target && <p className="text-xs text-theme-secondary">Alvo: {s.target}</p>}
               {s.dosage && <p className="text-xs text-theme-secondary">Dose: {s.dosage}{s.sprayVolumePerHa ? ` | ${s.sprayVolumePerHa} L/ha` : ''}</p>}
               {(s.preHarvestIntervalDays || s.reentryIntervalHours) && (
@@ -889,7 +890,7 @@ function IrrigacaoTab({ records, talhoes, onSave, onDelete }: {
           <tbody className="divide-y divide-theme">
             {[...records].sort((a, b) => b.date.localeCompare(a.date)).map((r) => (
               <tr key={r.id}>
-                <td className="p-3 text-theme-secondary">{format(new Date(r.date), 'dd/MM/yyyy')}</td>
+                <td className="p-3 text-theme-secondary">{format(dataLocal(r.date), 'dd/MM/yyyy')}</td>
                 <td className="p-3 font-bold text-theme-primary">{r.method}</td>
                 <td className="p-3 text-theme-secondary">{talhaoName(r.talhaoId)}</td>
                 <td className="p-3 text-theme-secondary">{r.durationHours != null ? `${r.durationHours}h` : '—'}</td>

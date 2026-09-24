@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import { AlertTriangle } from 'lucide-react';
 import { InventoryItem } from '../types';
 import { format, differenceInCalendarDays } from 'date-fns';
@@ -16,7 +17,7 @@ export default function StockAlerts({ items }: { items: InventoryItem[] }) {
   const today = new Date();
   const expiringSoon = items.filter(i => {
     if (!i.expirationDate) return false;
-    const days = differenceInCalendarDays(new Date(i.expirationDate), today);
+    const days = differenceInCalendarDays(dataLocal(i.expirationDate), today);
     return days <= 30;
   });
 
@@ -50,7 +51,7 @@ export default function StockAlerts({ items }: { items: InventoryItem[] }) {
             <AlertTriangle size={14} /> Vencendo em até 30 dias
           </p>
           {expiringSoon.map(i => (
-            <p key={i.id} className="text-xs text-orange-700">{i.name}: vence em {format(new Date(i.expirationDate!), 'dd/MM/yyyy')}</p>
+            <p key={i.id} className="text-xs text-orange-700">{i.name}: vence em {format(dataLocal(i.expirationDate!), 'dd/MM/yyyy')}</p>
           ))}
         </div>
       )}

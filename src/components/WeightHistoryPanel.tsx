@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal, hojeISO } from '../lib/datas';
 import React, { useState, useMemo } from 'react';
 import { Animal } from '../types';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
@@ -18,7 +19,7 @@ interface Props {
 export default function WeightHistoryPanel({ animal, onUpdateAnimal, userRole }: Props) {
   const [newWeight, setNewWeight] = useState<string>('');
   const [newWeightDate, setNewWeightDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
+    hojeISO()
   );
   const [isSeeding, setIsSeeding] = useState(false);
 
@@ -27,9 +28,9 @@ export default function WeightHistoryPanel({ animal, onUpdateAnimal, userRole }:
   const chartData = useMemo(() => {
     if (animal.weightHistory && animal.weightHistory.length > 0) {
       return [...animal.weightHistory]
-        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+        .sort((a, b) => dataLocal(a.date).getTime() - dataLocal(b.date).getTime())
         .map(h => ({
-          formattedDate: format(new Date(h.date), 'dd/MM/yy'),
+          formattedDate: format(dataLocal(h.date), 'dd/MM/yy'),
           peso: h.weight,
           rawDate: h.date
         }));
@@ -62,7 +63,7 @@ export default function WeightHistoryPanel({ animal, onUpdateAnimal, userRole }:
     });
 
     // Chronological order sorting
-    updatedHistory.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    updatedHistory.sort((a, b) => dataLocal(a.date).getTime() - dataLocal(b.date).getTime());
 
     // Update lot with latest weight as current avg weight
     const latestRecord = updatedHistory[updatedHistory.length - 1];

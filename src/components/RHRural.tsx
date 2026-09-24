@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useState } from 'react';
 import { Plus, Trash2, X, Users2, CalendarClock, GraduationCap, HardHat, Award } from 'lucide-react';
 import { Team, WorkSchedule, Training, PPEItem, Certification } from '../types';
@@ -199,7 +200,7 @@ function TreinamentosTab({ items, onSave, onDelete }: { items: Training[]; onSav
           <tbody className="divide-y divide-theme">
             {items.map((t) => (
               <tr key={t.id}>
-                <td className="p-3 text-theme-secondary">{t.date ? format(new Date(t.date), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary">{t.date ? format(dataLocal(t.date), 'dd/MM/yyyy') : '—'}</td>
                 <td className="p-3 text-theme-secondary">{t.employeeName || '—'}</td>
                 <td className="p-3 font-bold text-theme-primary">{t.title}</td>
                 <td className="p-3 text-theme-secondary">{t.provider || '—'}</td>
@@ -254,8 +255,8 @@ function EpisTab({ items, onSave, onDelete }: { items: PPEItem[]; onSave: (p: PP
               <tr key={p.id}>
                 <td className="p-3 text-theme-secondary">{p.employeeName || '—'}</td>
                 <td className="p-3 font-bold text-theme-primary">{p.itemName}</td>
-                <td className="p-3 text-theme-secondary">{p.deliveryDate ? format(new Date(p.deliveryDate), 'dd/MM/yyyy') : '—'}</td>
-                <td className="p-3 text-theme-secondary">{p.expirationDate ? format(new Date(p.expirationDate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary">{p.deliveryDate ? format(dataLocal(p.deliveryDate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary">{p.expirationDate ? format(dataLocal(p.expirationDate), 'dd/MM/yyyy') : '—'}</td>
                 <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(p.id)}><Trash2 size={14} className="text-red-400" /></button></td>
               </tr>
             ))}
@@ -307,8 +308,8 @@ function CertificacoesTab({ items, onSave, onDelete }: { items: Certification[];
               <tr key={c.id}>
                 <td className="p-3 text-theme-secondary">{c.employeeName || '—'}</td>
                 <td className="p-3 font-bold text-theme-primary">{c.name}</td>
-                <td className="p-3 text-theme-secondary">{c.issueDate ? format(new Date(c.issueDate), 'dd/MM/yyyy') : '—'}</td>
-                <td className="p-3 text-theme-secondary">{c.expirationDate ? format(new Date(c.expirationDate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary">{c.issueDate ? format(dataLocal(c.issueDate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary">{c.expirationDate ? format(dataLocal(c.expirationDate), 'dd/MM/yyyy') : '—'}</td>
                 <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(c.id)}><Trash2 size={14} className="text-red-400" /></button></td>
               </tr>
             ))}

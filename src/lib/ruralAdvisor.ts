@@ -8,6 +8,7 @@
 // responde com os dados reais já cadastrados no sistema. 100% gratuito,
 // instantâneo, e nunca depende de nenhuma chave de API configurada.
 
+import { dataLocal } from './datas';
 import { WeatherSnapshot } from './weatherRules';
 import {
   AccountPayable, AccountReceivable, Talhao, IndividualAnimal, TalhaoStatus, AccountStatus,
@@ -258,9 +259,9 @@ export async function answerRuralQuestion(question: string, ctx: AdvisorContext)
       return { answer: 'Não encontrei nenhuma previsão de parto futura cadastrada. Registre uma cobertura, inseminação ou IATF em Pecuária Profissional → Reprodução para eu calcular isso automaticamente.', basedOnRealData: true };
     }
     const next = upcoming[0];
-    const dias = differenceInCalendarDays(new Date(next.expectedBirthDate!), new Date());
+    const dias = differenceInCalendarDays(dataLocal(next.expectedBirthDate!), new Date());
     return {
-      answer: `A próxima com previsão de parto é o animal ${next.animalEarTag}, previsto para ${format(new Date(next.expectedBirthDate!), 'dd/MM/yyyy')} (em ${dias} dias). ${upcoming.length > 1 ? `Tem mais ${upcoming.length - 1} previsão(ões) futura(s).` : ''}`,
+      answer: `A próxima com previsão de parto é o animal ${next.animalEarTag}, previsto para ${format(dataLocal(next.expectedBirthDate!), 'dd/MM/yyyy')} (em ${dias} dias). ${upcoming.length > 1 ? `Tem mais ${upcoming.length - 1} previsão(ões) futura(s).` : ''}`,
       basedOnRealData: true,
     };
   }
@@ -276,7 +277,7 @@ export async function answerRuralQuestion(question: string, ctx: AdvisorContext)
     }
     const next = upcoming[0];
     return {
-      answer: `O próximo reforço é para o animal ${next.animalEarTag} (${next.productName}), em ${format(new Date(next.nextDoseDate!), 'dd/MM/yyyy')}. ${upcoming.length > 1 ? `Tem mais ${upcoming.length - 1} pendente(s).` : ''}`,
+      answer: `O próximo reforço é para o animal ${next.animalEarTag} (${next.productName}), em ${format(dataLocal(next.nextDoseDate!), 'dd/MM/yyyy')}. ${upcoming.length > 1 ? `Tem mais ${upcoming.length - 1} pendente(s).` : ''}`,
       basedOnRealData: true,
     };
   }
@@ -295,12 +296,12 @@ export async function answerRuralQuestion(question: string, ctx: AdvisorContext)
   // ---- Documentos vencendo ----
   if (q.includes('documento') || q.includes('car') || q.includes('licenca') || q.includes('itr') || q.includes('ccir')) {
     const today = new Date();
-    const expiring = ctx.documents.filter(d => d.expirationDate && differenceInCalendarDays(new Date(d.expirationDate), today) <= 30);
+    const expiring = ctx.documents.filter(d => d.expirationDate && differenceInCalendarDays(dataLocal(d.expirationDate), today) <= 30);
     if (expiring.length === 0) {
       return { answer: `Você tem ${ctx.documents.length} documento(s) cadastrado(s), nenhum vencendo nos próximos 30 dias.`, basedOnRealData: true };
     }
     return {
-      answer: `Atenção: ${expiring.map(d => `${d.title} vence em ${format(new Date(d.expirationDate!), 'dd/MM/yyyy')}`).join('; ')}.`,
+      answer: `Atenção: ${expiring.map(d => `${d.title} vence em ${format(dataLocal(d.expirationDate!), 'dd/MM/yyyy')}`).join('; ')}.`,
       basedOnRealData: true,
     };
   }
@@ -325,7 +326,15 @@ export async function answerRuralQuestion(question: string, ctx: AdvisorContext)
     const critical = ctx.inventory.filter(i => i.criticalStock != null && i.quantity <= i.criticalStock);
     const low = ctx.inventory.filter(i => i.minStock != null && i.quantity <= i.minStock && !critical.includes(i));
     if (critical.length === 0 && low.length === 0) {
-      return { answer: `Estoque de ${ctx.inventory.length} item(ns), sem nenhum alerta de mínimo/crítico no momento.`, basedOnRealData: true };
+      const comLimite = ctx.inventory.filter(i => i.minStock != null || i.criticalStock != null).length;
+      if (ctx.inventory.length === 0) {
+        return { answer: 'Não há itens cadastrados no Estoque.', basedOnRealData: true };
+      }
+      if (comLimite === 0) {
+        // Sem limite cadastrado não dá para dizer que o estoque está "ok".
+        return { answer: `Há ${ctx.inventory.length} item(ns) no Estoque, mas nenhum tem estoque mínimo ou crítico cadastrado — não consigo dizer se algo está baixo. Preencha esses campos no cadastro do item.`, basedOnRealData: true };
+      }
+      return { answer: `Dos ${comLimite} item(ns) com estoque mínimo/crítico cadastrado, nenhum está abaixo do limite.${comLimite < ctx.inventory.length ? ` Outros ${ctx.inventory.length - comLimite} item(ns) não têm limite cadastrado.` : ''}`, basedOnRealData: true };
     }
     return {
       answer: `Atenção no estoque: ${critical.map(i => `${i.name} (crítico: ${i.quantity} ${i.unit})`).join(', ')}${critical.length && low.length ? '; ' : ''}${low.map(i => `${i.name} (baixo: ${i.quantity} ${i.unit})`).join(', ')}.`,

@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useState, useRef, useEffect } from 'react';
 import { 
   Upload, X, Check, Plus, Edit3, Map as MapIcon, Sun, CloudRain, Sparkles, Beef, 
   ChevronRight, Info, Layers, Settings2, Maximize2, FileText, Move, Trash2, HelpCircle 
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Pasture, Animal } from '../types';
+import { Pasture, Animal, Property, OccurrencePin as OcorrenciaMapa } from '../types';
 
 interface Props {
   pastures: Pasture[];
@@ -17,9 +18,17 @@ interface Props {
   onUpdatePasture: (pasture: Pasture) => Promise<void>;
   farmSettings: any;
   onUpdateSettings: (settings: any) => Promise<void>;
+  // O mapa e as ocorrências ficam no documento da propriedade ativa: cada
+  // fazenda tem o seu. Sem propriedade (não deve acontecer — há sempre uma
+  // padrão), usa as configurações do usuário como antes.
+  activeProperty?: Property | null;
+  onSaveProperty?: (property: Property) => Promise<void>;
+  // O mapa antigo (um só, nas configurações do usuário) é da propriedade
+  // original: só ela o herda. As outras começam sem mapa.
+  usarMapaAntigo?: boolean;
 }
 
-export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettings, onUpdateSettings }: Props) {
+export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettings, onUpdateSettings, activeProperty, onSaveProperty, usarMapaAntigo = true }: Props) {
   const [activeSeason, setActiveSeason] = useState<'aguas' | 'seca'>('aguas');
   const [selectedPasture, setSelectedPasture] = useState<Pasture | null>(null);
   const [positioningPastureId, setPositioningPastureId] = useState<string | null>(null);
@@ -44,10 +53,52 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Active Map background selection
-  // Fallback to our stunning vector-designed farm SVG if none uploaded
-  const mapUrl = farmSettings?.farmMapUrl || '';
-  const mapFileName = farmSettings?.farmMapFileName || '';
+  // Mapa desta propriedade. Enquanto a propriedade ainda não tiver mapa
+  // próprio (campo ausente), mostra o que estava salvo nas configurações
+  // antigas (um mapa por usuário) — na primeira alteração ele passa a ser
+  // gravado na propriedade. "pdf-placeholder" era gravado quando se enviava
+  // PDF: o arquivo nunca foi guardado, então conta como "sem mapa".
+  const porPropriedade = !!(activeProperty && onSaveProperty);
+  const herdaAntigo = !porPropriedade || usarMapaAntigo;
+  const legadoUrl = !herdaAntigo || farmSettings?.farmMapUrl === 'pdf-placeholder' ? '' : (farmSettings?.farmMapUrl || '');
+  const pdfAntigoDescartado = herdaAntigo && farmSettings?.farmMapUrl === 'pdf-placeholder' && !(porPropriedade && activeProperty?.mapaUrl !== undefined);
+  const mapUrl = porPropriedade && activeProperty!.mapaUrl !== undefined ? activeProperty!.mapaUrl : legadoUrl;
+  const mapFileName = porPropriedade && activeProperty!.mapaUrl !== undefined
+    ? (activeProperty!.mapaArquivo || '')
+    : (legadoUrl ? (farmSettings?.farmMapFileName || '') : '');
+  const ocorrencias: OcorrenciaMapa[] = porPropriedade && activeProperty!.ocorrenciasMapa !== undefined
+    ? activeProperty!.ocorrenciasMapa
+    : (herdaAntigo ? (farmSettings?.occurrences || []) : []);
+
+  // Proporção real da imagem: os pinos são gravados em % da imagem, não da
+  // caixa — senão mudam de lugar quando a tela muda de tamanho.
+  const [proporcao, setProporcao] = useState<number | null>(null);
+  useEffect(() => {
+    setProporcao(null);
+    if (!mapUrl) return;
+    const img = new Image();
+    img.onload = () => { if (img.naturalWidth && img.naturalHeight) setProporcao(img.naturalWidth / img.naturalHeight); };
+    img.src = mapUrl;
+  }, [mapUrl]);
+
+  const salvarMapa = async (mudancas: { mapaUrl?: string; mapaArquivo?: string; ocorrenciasMapa?: OcorrenciaMapa[]; mapaPinosConferidos?: boolean }) => {
+    if (porPropriedade) {
+      await onSaveProperty!({
+        ...activeProperty!,
+        mapaUrl: mapUrl,
+        mapaArquivo: mapFileName,
+        ocorrenciasMapa: ocorrencias,
+        ...mudancas,
+      });
+      return;
+    }
+    await onUpdateSettings({
+      ...farmSettings,
+      ...(mudancas.mapaUrl !== undefined ? { farmMapUrl: mudancas.mapaUrl } : {}),
+      ...(mudancas.mapaArquivo !== undefined ? { farmMapFileName: mudancas.mapaArquivo } : {}),
+      ...(mudancas.ocorrenciasMapa !== undefined ? { occurrences: mudancas.ocorrenciasMapa } : {}),
+    });
+  };
 
   // Calculate stocking rates
   const getPastureAnimals = (pastureId: string) => {
@@ -72,7 +123,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
       const x = ((e.clientX - rect.left) / rect.width) * 100;
       const y = ((e.clientY - rect.top) / rect.height) * 100;
 
-      const newOcc = {
+      const newOcc: OcorrenciaMapa = {
         id: Date.now().toString(),
         type: occType,
         title: occTitle.trim(),
@@ -82,13 +133,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
         createdAt: new Date().toISOString()
       };
 
-      const existingOccurrences = farmSettings?.occurrences || [];
-      const updatedSettings = {
-        ...farmSettings,
-        occurrences: [...existingOccurrences, newOcc]
-      };
-
-      await onUpdateSettings(updatedSettings);
+      await salvarMapa({ ocorrenciasMapa: [...ocorrencias, newOcc] });
       setIsWaitingForOccurrenceClick(false);
       setOccTitle('');
       setOccDescription('');
@@ -155,13 +200,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
 
   // Remove an occurrence from settings
   const handleRemoveOccurrence = async (occId: string) => {
-    const existingOccurrences = farmSettings?.occurrences || [];
-    const updatedOccurrences = existingOccurrences.filter((o: any) => o.id !== occId);
-
-    await onUpdateSettings({
-      ...farmSettings,
-      occurrences: updatedOccurrences
-    });
+    await salvarMapa({ ocorrenciasMapa: ocorrencias.filter(o => o.id !== occId) });
 
     if (selectedOccurrence?.id === occId) {
       setSelectedOccurrence(null);
@@ -194,26 +233,17 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
     setIsUploading(true);
     setUploadError(null);
 
-    // Support PDF or Images
-    if (file.type !== 'image/png' && file.type !== 'image/jpeg' && file.type !== 'image/jpg' && file.type !== 'application/pdf') {
-      setUploadError('Formato de arquivo não suportado. Use PNG, JPG ou PDF.');
+    // Só imagem: o PDF não era guardado (ficava um desenho no lugar).
+    if (file.type === 'application/pdf') {
+      setUploadError('PDF não é aceito. Salve a página do mapa como imagem (PNG ou JPG) — por exemplo, um print da tela — e envie a imagem.');
       setIsUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
-
-    if (file.type === 'application/pdf') {
-      // PDF storage fallback simulation: We store its representation
-      // For real interactive coordinates, we prompt image but also simulate visual placeholder
-      const reader = new FileReader();
-      reader.onload = async () => {
-        await onUpdateSettings({
-          ...farmSettings,
-          farmMapUrl: 'pdf-placeholder',
-          farmMapFileName: file.name
-        });
-        setIsUploading(false);
-      };
-      reader.readAsDataURL(file);
+    if (file.type !== 'image/png' && file.type !== 'image/jpeg' && file.type !== 'image/jpg') {
+      setUploadError('Formato de arquivo não suportado. Use PNG ou JPG.');
+      setIsUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
@@ -244,13 +274,20 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
         if (ctx) {
           ctx.drawImage(img, 0, 0, width, height);
           const base64Str = canvas.toDataURL('image/jpeg', 0.7); // compress to 70% quality JPEG
-          
-          await onUpdateSettings({
-            ...farmSettings,
-            farmMapUrl: base64Str,
-            farmMapFileName: file.name
-          });
+          try {
+            // Mapa novo sem nenhum pino: os pinos serão marcados sobre ele.
+            // Com pinos já marcados, o aviso para conferi-los continua.
+            const semPinos = mappedPastures.length === 0 && ocorrencias.length === 0;
+            await salvarMapa({ mapaUrl: base64Str, mapaArquivo: file.name, mapaPinosConferidos: semPinos ? true : false });
+          } catch {
+            setUploadError('Não foi possível salvar o mapa. Tente uma imagem menor.');
+          }
         }
+        setIsUploading(false);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      };
+      img.onerror = () => {
+        setUploadError('Não foi possível abrir a imagem.');
         setIsUploading(false);
       };
       img.src = event.target?.result as string;
@@ -263,11 +300,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
   };
 
   const handleClearMapBackground = async () => {
-    await onUpdateSettings({
-      ...farmSettings,
-      farmMapUrl: '',
-      farmMapFileName: ''
-    });
+    await salvarMapa({ mapaUrl: '', mapaArquivo: '' });
   };
 
   const mappedPastures = pastures.filter(p => typeof p.mapX === 'number' && typeof p.mapY === 'number');
@@ -361,7 +394,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
                 </div>
                 
                 {isWaitingForDirectMapClick ? (
-                  <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-950 text-[10px] p-2 rounded-xl text-center font-bold animate-pulse">
+                  <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-[10px] p-2 rounded-xl text-center font-bold animate-pulse">
                     📍 CLIQUE NO MAPA PARA FIXAR O PIN
                   </div>
                 ) : (
@@ -450,7 +483,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
                 </div>
 
                 {isWaitingForOccurrenceClick ? (
-                  <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-950 text-[10px] p-2 rounded-xl text-center font-bold animate-pulse">
+                  <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-[10px] p-2 rounded-xl text-center font-bold animate-pulse">
                     📍 CLIQUE NO MAPA PARA MARCAR A OCORRÊNCIA
                   </div>
                 ) : (
@@ -551,7 +584,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
                 type="file" 
                 ref={fileInputRef}
                 onChange={handleFileChange}
-                accept="image/png, image/jpeg, image/jpg, application/pdf"
+                accept="image/png, image/jpeg"
                 className="hidden"
               />
 
@@ -576,7 +609,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
                 >
                   <Upload className="mx-auto text-theme-secondary group-hover:text-theme-primary mb-2 transition-colors" size={24} />
                   <p className="text-xs font-bold text-theme-primary">Fazer Upload do Mapa</p>
-                  <p className="text-[10px] text-theme-secondary mt-1 uppercase tracking-wider font-black">PNG, JPG ou PDF</p>
+                  <p className="text-[10px] text-theme-secondary mt-1 uppercase tracking-wider font-black">PNG ou JPG</p>
                 </div>
               )}
 
@@ -586,11 +619,12 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
                   <span>Dica de Navegação</span>
                 </div>
                 <p>
-                  Criamos um **Mapa Vetorial Demonstrativo inteligente** automático para você começar a brincar na hora!
+                  Envie a imagem do mapa desta propriedade (planta, croqui ou print de imagem de satélite). Depois clique em "Mapear" em cada pasto para fixar o pino sobre a imagem.
                 </p>
-                <p>
-                  Se preferir, envie o arquivo de imagem real dos seus pastos. Ative o modo "Mapear" para furar e fixar pins de cada pasto!
-                </p>
+                {uploadError && <p className="text-red-600 font-bold">{uploadError}</p>}
+                {pdfAntigoDescartado && (
+                  <p className="text-amber-700 dark:text-amber-400 font-bold">O PDF enviado antes não foi guardado pelo aplicativo. Envie o mapa como imagem (PNG ou JPG).</p>
+                )}
               </div>
             </div>
           </div>
@@ -630,66 +664,44 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
             )}
           </div>
 
+          {/* Pinos marcados antes desta versão estavam em % da caixa (com a
+              imagem centralizada dentro dela), não da imagem: a posição
+              mudava com o tamanho da tela e não dá para converter. */}
+          {mapUrl && !activeProperty?.mapaPinosConferidos && (mappedPastures.length > 0 || ocorrencias.length > 0) && (
+            <div className="mb-3 p-3 rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+              <span>Agora cada pino fica preso ao ponto da imagem em qualquer tela. Pinos marcados antes desta atualização podem ter mudado de lugar: confira e, se preciso, reposicione com "Mapear".</span>
+              {porPropriedade && (
+                <button onClick={() => salvarMapa({ mapaPinosConferidos: true })} className="btn-outline text-[10px] py-1 px-3 shrink-0">Conferi os pinos</button>
+              )}
+            </div>
+          )}
+
           {/* Interactive Board Box */}
+          <div className="relative flex-1 rounded-2xl border border-theme shadow-inner overflow-auto select-none bg-theme-secondary flex items-start justify-center" style={{ minHeight: '480px' }}>
           <div 
             ref={mapContainerRef}
             onClick={handleMapClick}
-            className={`relative flex-1 rounded-2xl border border-theme shadow-inner overflow-hidden select-none bg-theme-secondary ${
-              (positioningPastureId || isWaitingForDirectMapClick) ? 'cursor-crosshair ring-2 ring-[var(--primary)]/20' : 'cursor-pointer'
+            className={`relative w-full ${
+              (positioningPastureId || isWaitingForDirectMapClick || isWaitingForOccurrenceClick) ? 'cursor-crosshair ring-2 ring-[var(--primary)]/20' : 'cursor-pointer'
             }`}
-            style={{
-              backgroundImage: mapUrl && mapUrl !== 'pdf-placeholder' ? `url(${mapUrl})` : 'none',
-              backgroundSize: 'contain',
-              backgroundPosition: 'center',
+            style={mapUrl && proporcao ? {
+              // Caixa com a mesma proporção da imagem: a imagem a preenche
+              // inteira e os pinos (% da caixa) ficam no mesmo ponto dela em
+              // qualquer tamanho de tela.
+              aspectRatio: String(proporcao),
+              backgroundImage: `url(${mapUrl})`,
+              backgroundSize: '100% 100%',
               backgroundRepeat: 'no-repeat',
-              minHeight: '480px'
-            }}
+            } : { minHeight: '480px' }}
           >
-            {/* If no map uploaded, render a gorgeous vector pastoral farm illustration */}
-            {(!mapUrl || mapUrl === 'pdf-placeholder') && (
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-90 select-none">
-                <svg viewBox="0 0 800 500" className="w-full h-full object-cover">
-                  {/* Grass fields gradients */}
-                  <rect width="800" height="500" fill="#fcfaf7" />
-                  
-                  {/* Decorative pastures borders */}
-                  <rect x="30" y="30" width="340" height="200" rx="30" fill="#eff8f2" stroke="#e1f3e6" strokeWidth="3" />
-                  <rect x="420" y="30" width="350" height="200" rx="30" fill="#e8f3ee" stroke="#d5ebd6" strokeWidth="3" />
-                  <rect x="30" y="270" width="340" height="200" rx="30" fill="#f4f7f2" stroke="#e3edd7" strokeWidth="3" />
-                  <rect x="420" y="270" width="350" height="200" rx="30" fill="#f5fdf7" stroke="#e3edd7" strokeWidth="3" />
-                  
-                  {/* Estreito de Rio (River) */}
-                  <path d="M 390 0 C 410 150, 390 300, 410 500" fill="none" stroke="#e0effd" strokeWidth="35" strokeLinecap="round" />
-                  <path d="M 390 0 C 410 150, 390 300, 410 500" fill="none" stroke="#cbdefb" strokeWidth="15" strokeLinecap="round" />
-
-                  {/* Curral central (Central corral) */}
-                  <circle cx="395" cy="220" r="45" fill="var(--bg-card)" stroke="var(--border-color)" strokeWidth="4" />
-                  <circle cx="395" cy="220" r="35" fill="var(--bg-secondary)" stroke="var(--border-color)" strokeWidth="2" strokeDasharray="5,5" />
-                  
-                  {/* Barn symbol */}
-                  <g transform="translate(382, 208) scale(1.1)">
-                    <polygon points="12,2 2,10 5,10 5,20 19,20 19,10 22,10" fill="#e0dace" stroke="#bfb6a7" strokeWidth="1.5" />
-                    <rect x="9" y="12" width="6" height="8" fill="#c3bab0" />
-                  </g>
-
-                  {/* Text tags vector model */}
-                  <text x="180" y="110" fontFamily="sans-serif" fontSize="12" fontWeight="bold" fill="#8d8a86" textAnchor="middle">Setor de Engorda Norte</text>
-                  <text x="180" y="350" fontFamily="sans-serif" fontSize="12" fontWeight="bold" fill="#8d8a86" textAnchor="middle">Sub-setor de Recria Sul</text>
-                  <text x="600" y="110" fontFamily="sans-serif" fontSize="12" fontWeight="bold" fill="#8d8a86" textAnchor="middle">Mombaça Piquete Alto</text>
-                  <text x="600" y="350" fontFamily="sans-serif" fontSize="12" fontWeight="bold" fill="#8d8a86" textAnchor="middle">Área de Proteção / Reserva</text>
-                  
-                  {/* Map grid lines */}
-                  <line x1="0" y1="250" x2="800" y2="250" stroke="#f1ece5" strokeWidth="1" strokeDasharray="4,8" />
-                  <line x1="400" y1="0" x2="400" y2="500" stroke="#f1ece5" strokeWidth="1" strokeDasharray="4,8" />
-                  
-                  {/* PDF Notification label */}
-                  {mapUrl === 'pdf-placeholder' && (
-                    <g transform="translate(400, 470)">
-                      <rect x="-180" y="-15" width="360" height="30" rx="10" fill="#1e293b" opacity="0.9" />
-                      <text x="0" y="5" fontFamily="sans-serif" fontSize="10" fontWeight="bold" fill="#ffffff" textAnchor="middle">PDF SUPORTADO: Exibindo malha e pinos sobre maquete</text>
-                    </g>
-                  )}
-                </svg>
+            {/* Sem mapa: só uma grade neutra — nada de setores inventados. */}
+            {!mapUrl && (
+              <div className="absolute inset-0 pointer-events-none select-none flex items-center justify-center p-6"
+                style={{ backgroundImage: 'linear-gradient(var(--border-color) 1px, transparent 1px), linear-gradient(90deg, var(--border-color) 1px, transparent 1px)', backgroundSize: '40px 40px', opacity: 0.9 }}>
+                <div className="bg-theme-card border border-theme rounded-2xl px-4 py-3 text-center max-w-sm shadow-sm">
+                  <p className="text-xs font-bold text-theme-primary">Nenhum mapa enviado para esta propriedade</p>
+                  <p className="text-[11px] text-theme-secondary mt-1">Envie a imagem do mapa em "Fundo do Mapa". Você também pode marcar os pastos nesta grade.</p>
+                </div>
               </div>
             )}
 
@@ -697,7 +709,8 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
             {mappedPastures.map(pasture => {
               const count = getPastureStockingCount(pasture.id);
               const limit = activeSeason === 'aguas' ? pasture.capacityAguas : pasture.capacitySeca;
-              const isOverstocked = count > limit;
+              // Capacidade 0 = ainda não cadastrada: não dá para dizer que está acima.
+              const isOverstocked = limit > 0 && count > limit;
               
               // Purpose color selection - usando verde escuro como padrão
               let pinBg = 'bg-[var(--primary)]';
@@ -750,7 +763,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
             })}
 
             {/* Pins of occurrences */}
-            {(farmSettings?.occurrences || []).map((occ: any) => {
+            {ocorrencias.map((occ) => {
               let pinBg = 'bg-[var(--primary)] border-[var(--primary)]/30';
               if (occ.type === 'cerca') {
                 pinBg = 'bg-amber-600 border-amber-200 dark:border-amber-800';
@@ -788,21 +801,16 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
               );
             })}
           </div>
+          </div>
 
           {/* Bottom map status summary bar */}
           <div className="mt-4 flex items-center justify-between text-xs text-theme-secondary p-2 hover:bg-theme-card rounded-xl">
             <div className="flex flex-wrap gap-4 items-center">
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[var(--primary)]" /> Pasto de Engorda
+                <span className="w-2.5 h-2.5 rounded-full bg-[var(--primary)]" /> Pasto (cabeças no pasto)
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[var(--primary)]" /> Pasto de Manutenção
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[var(--primary)]" /> Pasto de Finalização
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" /> Superlotação Crítica
+                <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" /> Acima da capacidade cadastrada para a estação
               </span>
             </div>
             
@@ -858,18 +866,18 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
                   const count = getPastureStockingCount(selectedPasture.id);
                   const limit = activeSeason === 'aguas' ? selectedPasture.capacityAguas : selectedPasture.capacitySeca;
                   const pct = limit > 0 ? (count / limit) * 100 : 0;
-                  const isExceeded = count > limit;
+                  const isExceeded = limit > 0 && count > limit;
 
                   return (
                     <div className="p-4 bg-theme-card rounded-2xl border border-theme space-y-3 text-theme-primary">
                       <div className="flex justify-between items-center text-xs text-theme-secondary">
                         <span className="font-bold uppercase tracking-wider flex items-center gap-1">
-                          Taxa de Stocking ({activeSeason === 'aguas' ? 'Estação Águas' : 'Estação Seca'})
+                          Lotação ({activeSeason === 'aguas' ? 'Estação Águas' : 'Estação Seca'})
                         </span>
                         <span className={`font-black uppercase px-2 py-0.5 rounded text-[10px] ${
                           isExceeded ? 'bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300' : 'bg-[var(--primary)]/10 text-theme-primary'
                         }`}>
-                          {isExceeded ? 'Superlotado' : 'Estável'}
+                          {limit > 0 ? (isExceeded ? 'Acima da capacidade' : 'Dentro da capacidade') : 'Capacidade não cadastrada'}
                         </span>
                       </div>
 
@@ -879,7 +887,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
                           {count} <span className="text-xs text-theme-secondary font-sans">animais presentes</span>
                         </span>
                         <span className="text-xs font-bold text-theme-secondary">
-                          Capacidade Ideal: <span className="text-theme-primary font-black">{limit} cab.</span>
+                          Capacidade cadastrada: <span className="text-theme-primary font-black">{limit > 0 ? `${limit} cab.` : '—'}</span>
                         </span>
                       </div>
 
@@ -895,8 +903,8 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
                         </div>
                         <div className="flex justify-between items-center text-[10px] font-black text-theme-secondary">
                           <span>0%</span>
-                          <span>{pct.toFixed(0)}% Lotação</span>
-                          <span>100% Capacidade ({limit} cab.)</span>
+                          <span>{limit > 0 ? `${pct.toFixed(0)}% Lotação` : 'Cadastre a capacidade em Pastos'}</span>
+                          <span>{limit > 0 ? `100% Capacidade (${limit} cab.)` : ''}</span>
                         </div>
                       </div>
                     </div>
@@ -1034,7 +1042,7 @@ export default function FarmMap({ pastures, animals, onUpdatePasture, farmSettin
                 
                 {selectedOccurrence.createdAt && (
                   <p className="text-[10px] text-white/80 mt-1 uppercase font-bold tracking-wide">
-                    Registrado em: {new Date(selectedOccurrence.createdAt).toLocaleDateString('pt-BR')}
+                    Registrado em: {dataLocal(selectedOccurrence.createdAt).toLocaleDateString('pt-BR')}
                   </p>
                 )}
               </div>

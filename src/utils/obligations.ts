@@ -1,3 +1,4 @@
+import { dataLocal } from '../lib/datas';
 import { FarmTask, Expense, FixedExpense, FarmSettings, Animal, AnimalType, HealthEvent, CropPlan, AccountPayable, AccountReceivable, ReproductionEvent, ReproductionEventType, Pasture, AccountStatus, BreedingSeason, ScheduledSpray, SprayStatus } from '../types';
 import { format } from 'date-fns';
 
@@ -356,7 +357,7 @@ export function computeObligations(
     if (r.type !== ReproductionEventType.PARTO || !r.date) return;
     if (concludedKeys.includes(`weaning-${r.id}`)) return;
     const birthDate = parseLocalISO(r.date);
-    const weaningDate = new Date(birthDate);
+    const weaningDate = dataLocal(birthDate);
     weaningDate.setDate(weaningDate.getDate() + DIAS_ATE_DESMAMA);
     const daysRemaining = getDaysDiff(weaningDate, today);
     if (daysRemaining <= 3) {

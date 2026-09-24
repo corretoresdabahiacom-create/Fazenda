@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal, hojeISO } from '../lib/datas';
 import React, { useState } from 'react';
-import { Plus, Trash2, X, ArrowDownCircle, ArrowUpCircle, Tags, TrendingUp } from 'lucide-react';
+import { Plus, Trash2, X, ArrowDownCircle, ArrowUpCircle, Tags, TrendingUp, Pencil, CheckCircle2 } from 'lucide-react';
 import {
   AccountPayable, AccountReceivable, AccountStatus,
   CostCenter, CostCenterType,
@@ -31,6 +32,16 @@ const TABS: { id: Tab; label: string; icon: typeof ArrowDownCircle }[] = [
   { id: 'centros', label: 'Centros de Custo', icon: Tags },
   { id: 'fluxo', label: 'Fluxo de Caixa', icon: TrendingUp },
 ];
+
+// Conta paga/recebida = status "Pago". Pendente com vencimento passado é
+// mostrada como atrasada mesmo que ninguém tenha mudado o status.
+const quitada = (i: { status: AccountStatus }) => i.status === AccountStatus.PAGO;
+function statusExibido(i: { status: AccountStatus; dueDate?: string }, hoje: string): AccountStatus {
+  if (quitada(i)) return AccountStatus.PAGO;
+  if (i.status === AccountStatus.ATRASADO || (i.dueDate && i.dueDate < hoje)) return AccountStatus.ATRASADO;
+  return AccountStatus.PENDENTE;
+}
+const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 const statusColor: Record<string, string> = {
   [AccountStatus.PENDENTE]: 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',
@@ -100,41 +111,86 @@ function ContasTab({ kind, items, costCenters, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [editando, setEditando] = useState<AccountPayable | AccountReceivable | null>(null);
   const [form, setForm] = useState<any>({ status: AccountStatus.PENDENTE });
   const dateLabel = kind === 'pagar' ? 'Vencimento' : 'Previsão de recebimento';
+  const campoQuitacao = kind === 'pagar' ? 'paidDate' : 'receivedDate';
+  const rotuloQuitado = kind === 'pagar' ? 'Pago' : 'Recebido';
+  const hoje = hojeISO();
 
   function openNew() {
-    setForm({ status: AccountStatus.PENDENTE, dueDate: format(new Date(), 'yyyy-MM-dd') });
+    setEditando(null);
+    setForm({ status: AccountStatus.PENDENTE, dueDate: hoje });
     setIsOpen(true);
+  }
+
+  function abrirEdicao(i: AccountPayable | AccountReceivable) {
+    setEditando(i);
+    setForm({ ...i, [campoQuitacao]: (i as any)[campoQuitacao] || '' });
+    setIsOpen(true);
+  }
+
+  // Data de pagamento/recebimento: preenchida quando vira "Pago" e
+  // apagada se voltar a pendente.
+  function comQuitacao(item: any, status: AccountStatus, data?: string) {
+    if (status === AccountStatus.PAGO) return { ...item, status, [campoQuitacao]: data || item[campoQuitacao] || hoje };
+    const { [campoQuitacao]: _descartada, ...resto } = item;
+    return { ...resto, status };
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const item = {
-      id: `${kind === 'pagar' ? 'ap' : 'ar'}_${Date.now()}`,
+    const base = {
+      ...(editando || {}),
+      id: editando?.id ?? `${kind === 'pagar' ? 'ap' : 'ar'}_${Date.now()}`,
       description: form.description || (kind === 'pagar' ? 'Conta a pagar' : 'Conta a receber'),
       dueDate: form.dueDate,
       value: form.value,
-      status: form.status ?? AccountStatus.PENDENTE,
       costCenterId: form.costCenterId,
       notes: form.notes,
-      createdAt: new Date().toISOString(),
+      createdAt: editando?.createdAt ?? new Date().toISOString(),
     };
-    await onSave(item);
+    // "Atrasado" não é mais escolhido à mão (é calculado pelo vencimento):
+    // conta antiga marcada assim volta a "Pendente" ao ser salva.
+    const status = form.status === AccountStatus.PAGO ? AccountStatus.PAGO : AccountStatus.PENDENTE;
+    await onSave(comQuitacao(base, status, form[campoQuitacao] || undefined));
     setIsOpen(false);
+    setEditando(null);
+  }
+
+  async function marcarQuitada(i: AccountPayable | AccountReceivable) {
+    await onSave(comQuitacao({ ...i }, AccountStatus.PAGO, hoje));
   }
 
   function costCenterName(id?: string) {
     return costCenters.find(c => c.id === id)?.name ?? '—';
   }
 
-  const total = items.reduce((sum, i) => sum + (i.value ?? 0), 0);
+  // "A pagar/receber" = só o que está em aberto (antes somava também o
+  // que já tinha sido pago).
+  const emAberto = items.filter(i => !quitada(i));
+  const totalAberto = emAberto.reduce((sum, i) => sum + (i.value ?? 0), 0);
+  const atrasadas = emAberto.filter(i => statusExibido(i, hoje) === AccountStatus.ATRASADO);
+  const totalAtrasado = atrasadas.reduce((sum, i) => sum + (i.value ?? 0), 0);
+  const totalQuitado = items.filter(quitada).reduce((sum, i) => sum + (i.value ?? 0), 0);
 
   return (
     <div className="space-y-3">
-      <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
-        <p className="text-xs text-theme-secondary uppercase font-bold">Total {kind === 'pagar' ? 'a pagar' : 'a receber'}</p>
-        <p className="text-2xl font-bold text-theme-primary">R$ {total.toFixed(2)}</p>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
+          <p className="text-xs text-theme-secondary uppercase font-bold">Em aberto {kind === 'pagar' ? '(a pagar)' : '(a receber)'}</p>
+          <p className="text-2xl font-bold text-theme-primary">{brl(totalAberto)}</p>
+          <p className="text-[10px] text-theme-secondary">{emAberto.length} conta(s)</p>
+        </div>
+        <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
+          <p className="text-xs text-theme-secondary uppercase font-bold">Atrasadas</p>
+          <p className={`text-2xl font-bold ${atrasadas.length ? 'text-red-500' : 'text-theme-primary'}`}>{brl(totalAtrasado)}</p>
+          <p className="text-[10px] text-theme-secondary">{atrasadas.length} conta(s) com vencimento passado</p>
+        </div>
+        <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
+          <p className="text-xs text-theme-secondary uppercase font-bold">Já {rotuloQuitado.toLowerCase()}</p>
+          <p className="text-2xl font-bold text-green-600">{brl(totalQuitado)}</p>
+        </div>
       </div>
 
       <div className="flex justify-end">
@@ -158,12 +214,30 @@ function ContasTab({ kind, items, costCenters, onSave, onDelete }: {
           <tbody className="divide-y divide-theme">
             {[...items].sort((a, b) => (b.dueDate || '').localeCompare(a.dueDate || '')).map((i) => (
               <tr key={i.id}>
-                <td className="p-3 text-theme-secondary">{i.dueDate ? format(new Date(i.dueDate), 'dd/MM/yyyy') : '—'}</td>
+                <td className="p-3 text-theme-secondary">{i.dueDate ? format(dataLocal(i.dueDate), 'dd/MM/yyyy') : '—'}</td>
                 <td className="p-3 font-bold text-theme-primary">{i.description}</td>
                 <td className="p-3 text-theme-secondary">{costCenterName(i.costCenterId)}</td>
-                <td className="p-3 text-theme-secondary">{i.value != null ? `R$ ${i.value.toFixed(2)}` : '—'}</td>
-                <td className="p-3"><span className={`text-[10px] font-bold px-2 py-1 rounded-full ${statusColor[i.status]}`}>{i.status}</span></td>
-                <td className="p-3 text-right"><button onClick={() => confirm('Excluir?') && onDelete(i.id)}><Trash2 size={14} className="text-red-400" /></button></td>
+                <td className="p-3 text-theme-secondary">{i.value != null ? brl(i.value) : '—'}</td>
+                <td className="p-3">
+                  {(() => {
+                    const st = statusExibido(i, hoje);
+                    const data = (i as any)[campoQuitacao] as string | undefined;
+                    return (
+                      <span className={`text-[10px] font-bold px-2 py-1 rounded-full whitespace-nowrap ${statusColor[st]}`}>
+                        {st === AccountStatus.PAGO ? `${rotuloQuitado}${data ? ' ' + format(dataLocal(data), 'dd/MM/yy') : ''}` : st}
+                      </span>
+                    );
+                  })()}
+                </td>
+                <td className="p-3 text-right whitespace-nowrap">
+                  {!quitada(i) && (
+                    <button onClick={() => marcarQuitada(i)} title={`Marcar como ${rotuloQuitado.toLowerCase()} hoje`} className="mr-3 align-middle">
+                      <CheckCircle2 size={15} className="text-green-600" />
+                    </button>
+                  )}
+                  <button onClick={() => abrirEdicao(i)} title="Editar" className="mr-3 align-middle"><Pencil size={14} className="text-theme-secondary" /></button>
+                  <button onClick={() => confirm('Excluir?') && onDelete(i.id)} title="Excluir" className="align-middle"><Trash2 size={14} className="text-red-400" /></button>
+                </td>
               </tr>
             ))}
             {items.length === 0 && (
@@ -174,7 +248,7 @@ function ContasTab({ kind, items, costCenters, onSave, onDelete }: {
       </div>
 
       {isOpen && (
-        <Modal title={`Nova conta a ${kind}`} onClose={() => setIsOpen(false)}>
+        <Modal title={editando ? 'Editar conta' : `Nova conta a ${kind}`} onClose={() => { setIsOpen(false); setEditando(null); }}>
           <form onSubmit={handleSubmit} className="space-y-3">
             <Field label="Descrição">
               <input value={form.description ?? ''} onChange={e => setForm({ ...form, description: e.target.value })} className={inputCls} />
@@ -193,12 +267,18 @@ function ContasTab({ kind, items, costCenters, onSave, onDelete }: {
                 {costCenters.map(c => <option key={c.id} value={c.id} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>{c.name}</option>)}
               </select>
             </Field>
-            <Field label="Status">
-              <select value={form.status} onChange={e => setForm({ ...form, status: e.target.value as AccountStatus })} className={inputCls}>
-                {Object.values(AccountStatus).map(s => <option key={s} value={s} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>{s}</option>)}
+            <Field label="Situação">
+              <select value={form.status === AccountStatus.PAGO ? AccountStatus.PAGO : AccountStatus.PENDENTE} onChange={e => setForm({ ...form, status: e.target.value as AccountStatus })} className={inputCls}>
+                <option value={AccountStatus.PENDENTE} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>Em aberto (fica "Atrasado" sozinho depois do vencimento)</option>
+                <option value={AccountStatus.PAGO} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>{rotuloQuitado}</option>
               </select>
             </Field>
-            <SubmitRow onCancel={() => setIsOpen(false)} />
+            {form.status === AccountStatus.PAGO && (
+              <Field label={`Data em que foi ${rotuloQuitado.toLowerCase()}`}>
+                <input type="date" value={form[campoQuitacao] || ''} onChange={e => setForm({ ...form, [campoQuitacao]: e.target.value })} className={inputCls} />
+              </Field>
+            )}
+            <SubmitRow onCancel={() => { setIsOpen(false); setEditando(null); }} />
           </form>
         </Modal>
       )}
@@ -276,26 +356,29 @@ function CentrosTab({ costCenters, onSave, onDelete }: {
 // ---------- Fluxo de Caixa ----------
 
 function FluxoTab({ payable, receivable }: { payable: AccountPayable[]; receivable: AccountReceivable[] }) {
-  const totalPagar = payable.reduce((s, i) => s + (i.value ?? 0), 0);
-  const totalReceber = receivable.reduce((s, i) => s + (i.value ?? 0), 0);
+  const soma = (l: { value?: number }[]) => l.reduce((s, i) => s + (i.value ?? 0), 0);
+  const totalPagar = soma(payable.filter(i => !quitada(i)));
+  const totalReceber = soma(receivable.filter(i => !quitada(i)));
   const saldo = totalReceber - totalPagar;
+  const realizado = soma(receivable.filter(quitada)) - soma(payable.filter(quitada));
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
       <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
-        <p className="text-xs text-theme-secondary uppercase font-bold">Total a receber</p>
-        <p className="text-2xl font-bold text-green-600">R$ {totalReceber.toFixed(2)}</p>
+        <p className="text-xs text-theme-secondary uppercase font-bold">A receber (em aberto)</p>
+        <p className="text-2xl font-bold text-green-600">{brl(totalReceber)}</p>
       </div>
       <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
-        <p className="text-xs text-theme-secondary uppercase font-bold">Total a pagar</p>
-        <p className="text-2xl font-bold text-red-500">R$ {totalPagar.toFixed(2)}</p>
+        <p className="text-xs text-theme-secondary uppercase font-bold">A pagar (em aberto)</p>
+        <p className="text-2xl font-bold text-red-500">{brl(totalPagar)}</p>
       </div>
       <div className="bg-theme-card rounded-2xl border border-theme p-4 shadow-theme text-theme-primary">
-        <p className="text-xs text-theme-secondary uppercase font-bold">Saldo projetado</p>
-        <p className={`text-2xl font-bold ${saldo >= 0 ? 'text-green-600' : 'text-red-500'}`}>R$ {saldo.toFixed(2)}</p>
+        <p className="text-xs text-theme-secondary uppercase font-bold">Saldo projetado (em aberto)</p>
+        <p className={`text-2xl font-bold ${saldo >= 0 ? 'text-green-600' : 'text-red-500'}`}>{brl(saldo)}</p>
+        <p className="text-[10px] text-theme-secondary">Já realizado (recebido − pago): {brl(realizado)}</p>
       </div>
       <p className="text-xs text-theme-secondary col-span-full">
-        Calculado a partir de todas as contas a pagar e a receber cadastradas (independente da data ou status) — é uma projeção simples, não um extrato bancário real.
+        Projeção = contas a receber em aberto menos contas a pagar em aberto, de qualquer data. O realizado soma só as contas marcadas como pagas/recebidas. Não é um extrato bancário.
       </p>
     </div>
   );

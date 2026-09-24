@@ -18,6 +18,7 @@
 // sigla do estado como substituto honesto, documentado aqui pra não
 // passar a impressão de que existe uma bandeira de verdade sendo usada.
 
+import { hojeISO } from '../lib/datas';
 import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Edit3, Plus, X, Save, Trash2 } from 'lucide-react';
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
@@ -175,7 +176,7 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
       const dadosPreco: any = {
         produtoId, localizacaoId,
         preco: Number(form.preco), unidade: form.unidade, prazoDias: form.prazoDias, tipoNegocio: form.tipoNegocio,
-        dataCotacao: agora.slice(0, 10), atualizadoEm: agora,
+        dataCotacao: hojeISO(), atualizadoEm: agora, // dia no fuso do aparelho (antes UTC: depois das 21h gravava amanhã)
       };
       // Bug real corrigido: "criadoEm: undefined" (ao editar) faz o
       // Firestore rejeitar o setDoc inteiro — ele nunca aceita

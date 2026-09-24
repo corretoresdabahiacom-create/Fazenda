@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   collection, onSnapshot, doc, setDoc, deleteDoc, query as fsQuery,
@@ -198,10 +199,18 @@ function VisaoGeralTab({ users, subscriptions, appExpenses }: {
   const blocked = countByStatus(SubscriptionStatus.BLOQUEADA);
 
   const currentMonth = format(new Date(), 'yyyy-MM');
-  const revenueThisMonth = subscriptions.reduce((sum, s) => {
-    const paidThisMonth = (s.paymentHistory || []).filter(p => p.date.startsWith(currentMonth) && p.status === 'approved');
-    return sum + paidThisMonth.reduce((s2, p) => s2 + p.value, 0);
-  }, 0);
+  // Os webhooks (Mercado Pago, Stripe, PayPal) gravam o último pagamento
+  // aprovado em lastPaymentDate/lastPaymentValue; "paymentHistory" nunca é
+  // gravado — por isso a receita aparecia sempre R$ 0,00. A data vem em UTC
+  // (ISO); o mês é o do fuso deste aparelho.
+  const mesLocal = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? '' : format(d, 'yyyy-MM');
+  };
+  const pagantesNoMes = subscriptions.filter(s =>
+    mesLocal(s.lastPaymentDate) === currentMonth && typeof s.lastPaymentValue === 'number' && s.lastPaymentValue > 0);
+  const revenueThisMonth = pagantesNoMes.reduce((sum, s) => sum + (s.lastPaymentValue || 0), 0);
   const expensesThisMonth = appExpenses.filter(e => e.date.startsWith(currentMonth)).reduce((s, e) => s + e.value, 0);
 
   const cards = [
@@ -234,8 +243,8 @@ function VisaoGeralTab({ users, subscriptions, appExpenses }: {
           <div className="w-8 h-8 rounded-lg flex items-center justify-center mb-2 text-green-600 bg-green-50">
             <DollarSign size={16} />
           </div>
-          <p className="text-2xl font-bold text-green-600">R$ {revenueThisMonth.toFixed(2)}</p>
-          <p className="text-[11px] text-theme-secondary">Receita confirmada este mês</p>
+          <p className="text-2xl font-bold text-green-600">{revenueThisMonth.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
+          <p className="text-[11px] text-theme-secondary">Receita confirmada este mês ({pagantesNoMes.length} assinatura(s) com pagamento aprovado)</p>
         </div>
         <div className="bg-theme-card rounded-2xl border border-theme p-4">
           <div className="w-8 h-8 rounded-lg flex items-center justify-center mb-2 text-red-600 bg-red-50">
@@ -247,8 +256,8 @@ function VisaoGeralTab({ users, subscriptions, appExpenses }: {
       </div>
 
       <p className="text-xs text-theme-secondary bg-theme-secondary rounded-xl p-3">
-        A receita só fica real depois que um gateway de pagamento (Mercado Pago, Stripe ou PayPal) estiver conectado
-        e processando cobranças de verdade — por enquanto, todo novo usuário começa automaticamente em "Teste".
+        Receita = valor do último pagamento aprovado de cada assinatura, quando a data dele cai neste mês, como informado
+        pelo Mercado Pago, Stripe ou PayPal ao app. Estornos e taxas do meio de pagamento não são descontados.
       </p>
     </div>
   );
@@ -294,7 +303,7 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
 
   function daysSince(dateStr?: string): number | null {
     if (!dateStr) return null;
-    return Math.floor((Date.now() - new Date(dateStr).getTime()) / (1000 * 60 * 60 * 24));
+    return Math.floor((Date.now() - dataLocal(dateStr).getTime()) / (1000 * 60 * 60 * 24));
   }
 
   function trialPhase(sub?: Subscription): 'free' | 'extended' | null {
@@ -615,7 +624,7 @@ function NotificacoesTab({ notifications, users, adminEmail }: {
           <div key={n.id} className="bg-theme-card rounded-2xl border border-theme p-4">
             <div className="flex items-center justify-between">
               <p className="font-bold text-theme-primary text-sm">{n.title}</p>
-              <span className="text-[10px] text-theme-secondary">{format(new Date(n.createdAt), 'dd/MM/yyyy HH:mm')}</span>
+              <span className="text-[10px] text-theme-secondary">{format(dataLocal(n.createdAt), 'dd/MM/yyyy HH:mm')}</span>
             </div>
             <p className="text-xs text-theme-secondary mt-1">{n.message}</p>
             <p className="text-[10px] text-theme-secondary mt-2">
@@ -1191,7 +1200,7 @@ function AvisosDeErroTab(
                   {aviso.tela}
                 </span>
                 <span className="text-[10px] text-theme-secondary">
-                  {aviso.criadoEm ? new Date(aviso.criadoEm).toLocaleString('pt-BR') : 'sem data'}
+                  {aviso.criadoEm ? dataLocal(aviso.criadoEm).toLocaleString('pt-BR') : 'sem data'}
                 </span>
               </div>
               <span className="text-[10px] font-bold text-theme-secondary">{aviso.appVersao}</span>
@@ -1215,7 +1224,7 @@ function AvisosDeErroTab(
               </p>
               {aviso.userAgent && <p className="truncate" title={aviso.userAgent}>Navegador: {aviso.userAgent}</p>}
               {aviso.resolvido && aviso.resolvidoPor && (
-                <p>Resolvido por {aviso.resolvidoPor}{aviso.resolvidoEm ? ` em ${new Date(aviso.resolvidoEm).toLocaleString('pt-BR')}` : ''}.</p>
+                <p>Resolvido por {aviso.resolvidoPor}{aviso.resolvidoEm ? ` em ${dataLocal(aviso.resolvidoEm).toLocaleString('pt-BR')}` : ''}.</p>
               )}
             </div>
 
@@ -1314,7 +1323,7 @@ function FontesCotacoesTab() {
         </div>
         <p className="text-xs text-theme-secondary mb-3">
           Cada fonte é consultada de verdade nesta tela — o status abaixo é o que ela respondeu, não uma lista escrita à mão.
-          {verificadoEm && ` Última verificação: ${new Date(verificadoEm).toLocaleString('pt-BR')}.`}
+          {verificadoEm && ` Última verificação: ${dataLocal(verificadoEm).toLocaleString('pt-BR')}.`}
         </p>
         {erroFontes && <p className="text-xs text-red-600 mb-2">{erroFontes}</p>}
         {verificando && fontes.length === 0 && <p className="text-xs text-theme-secondary">Consultando cada fonte...</p>}
@@ -1428,7 +1437,7 @@ function DespesasTab({ expenses }: { expenses: AppExpense[] }) {
           <tbody className="divide-y divide-theme">
             {[...expenses].sort((a, b) => b.date.localeCompare(a.date)).map(e => (
               <tr key={e.id}>
-                <td className="p-3 text-theme-secondary">{format(new Date(e.date), 'dd/MM/yyyy')}</td>
+                <td className="p-3 text-theme-secondary">{format(dataLocal(e.date), 'dd/MM/yyyy')}</td>
                 <td className="p-3 font-bold text-theme-primary">{e.description}</td>
                 <td className="p-3 text-theme-secondary">{e.category}</td>
                 <td className="p-3 text-theme-secondary">R$ {e.value.toFixed(2)}</td>

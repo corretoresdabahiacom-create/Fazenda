@@ -10,7 +10,11 @@ import {
   deleteDoc, 
   getDoc,
   query,
-  orderBy
+  orderBy,
+  writeBatch,
+  waitForPendingWrites,
+  terminate,
+  clearIndexedDbPersistence
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType, googleProvider } from '../lib/firebase';
 import { Animal, Pasture, Expense, EmployeePayment, FarmTask, TransactionHistory, FarmSettings, InventoryItem, Employee, FixedExpense, WeighingSheet, ExpenseType, EmployeeRole, PaymentType, Property, PropertyType, IndividualAnimal, ReproductionEvent, HealthEvent, MilkProductionRecord, Talhao, CropPlan, FieldLogEntry, PestRecord, IrrigationRecord, CostCenter, AccountPayable, AccountReceivable, Machine, MaintenanceRecord, Team, WorkSchedule, Training, PPEItem, Certification, FarmDocument, BreedingSeason, ScheduledSpray } from '../types';
@@ -26,13 +30,16 @@ interface FirebaseContextType {
   registerWithEmail: (email: string, pass: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
-  logout: () => Promise<void>;
+  logout: (opcoes?: { semPerguntar?: boolean }) => Promise<void>;
   properties: Property[];
   activePropertyId: string | null;
   activeProperty: Property | null;
   setActivePropertyId: (id: string) => void;
   saveProperty: (property: Property) => Promise<void>;
-  deleteProperty: (id: string) => Promise<void>;
+  // Com registros vinculados, exige "moverParaId": os registros passam para
+  // essa propriedade antes da exclusão (nada fica órfão/invisível).
+  deleteProperty: (id: string, moverParaId?: string) => Promise<void>;
+  contarRegistrosDaPropriedade: (id: string) => number;
   individualAnimals: IndividualAnimal[];
   saveIndividualAnimal: (animal: IndividualAnimal) => Promise<void>;
   deleteIndividualAnimal: (id: string) => Promise<void>;
@@ -614,17 +621,44 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
-  const logout = async () => {
+  const logout = async (opcoes?: { semPerguntar?: boolean }) => {
+    const contaReal = !isDemoMode && !!auth.currentUser;
+    // A cópia local dos dados será apagada ao sair; alteração feita sem
+    // internet e ainda não enviada se perderia. Espera o envio (até 4 s).
+    if (contaReal && !opcoes?.semPerguntar) {
+      const enviado = await Promise.race([
+        waitForPendingWrites(db).then(() => true, () => true),
+        new Promise<boolean>(r => setTimeout(() => r(false), 4000)),
+      ]);
+      if (!enviado && !confirm('Há alterações ainda não enviadas ao servidor (sem internet?). Se sair agora, elas serão perdidas. Sair mesmo assim?')) return;
+    }
     localStorage.removeItem('gestao_fazenda_is_demo');
     localStorage.removeItem('gestao_fazenda_custom_user');
     localStorage.removeItem('gestao_fazenda_user_role');
+    localStorage.removeItem('gestao_fazenda_active_property');
     setIsDemoMode(false);
     setUser(null);
     setUserRole(null);
+    setProperties([]);
+    setActivePropertyIdState(null);
     try {
       await signOut(auth);
     } catch (e) {
       console.error(e);
+    }
+    if (contaReal) {
+      // Apaga do navegador a cópia local (IndexedDB) dos dados da conta:
+      // num aparelho compartilhado, quem usar depois não fica com eles.
+      // O Firestore não pode ser usado depois disso, então recarrega.
+      try {
+        await terminate(db);
+        await clearIndexedDbPersistence(db);
+      } catch (e) {
+        // Falha se outra aba do app estiver aberta; o cache é apagado
+        // na próxima saída com uma aba só.
+        console.warn('Cache local não apagado:', e);
+      }
+      window.location.reload();
     }
   };
 
@@ -703,6 +737,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setPPEItems([]);
       setCertifications([]);
       setDocuments([]);
+      setProperties([]);
       setSettings({ farmName: '', city: '' });
       return;
     }
@@ -1065,14 +1100,48 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
-  const deleteProperty = async (id: string) => {
+  // Coleções cujos registros pertencem a uma propriedade (campo propertyId).
+  const colecoesDaPropriedade = (): [string, { id: string; propertyId?: string }[]][] => [
+    ['animals', animals], ['pastures', pastures], ['expenses', expenses], ['payments', payments],
+    ['tasks', tasks], ['inventory', inventory], ['employees', employees], ['fixedExpenses', fixedExpenses],
+    ['weighingSheets', weighingSheets], ['individualAnimals', individualAnimals],
+    ['reproductionEvents', reproductionEvents], ['healthEvents', healthEvents], ['milkRecords', milkRecords],
+    ['talhoes', talhoes], ['cropPlans', cropPlans], ['fieldLogEntries', fieldLogEntries],
+    ['pestRecords', pestRecords], ['irrigationRecords', irrigationRecords], ['breedingSeasons', breedingSeasons],
+    ['scheduledSprays', scheduledSprays], ['costCenters', costCenters], ['accountsPayable', accountsPayable],
+    ['accountsReceivable', accountsReceivable], ['machines', machines], ['maintenanceRecords', maintenanceRecords],
+    ['teams', teams], ['workSchedules', workSchedules], ['trainings', trainings], ['ppeItems', ppeItems],
+    ['certifications', certifications], ['documents', documents],
+  ];
+
+  const contarRegistrosDaPropriedade = (id: string) =>
+    colecoesDaPropriedade().reduce((n, [, lista]) => n + lista.filter(it => it.propertyId === id).length, 0);
+
+  const deleteProperty = async (id: string, moverParaId?: string) => {
     if (!user) return;
     if (!checkWritePermission()) return;
-    // Se esta for a última propriedade, o efeito de migração (que já roda
-    // no carregamento) recria automaticamente uma propriedade padrão vazia
-    // assim que a lista ficar vazia — por isso é seguro excluir mesmo
-    // restando só uma.
+    // Registros ligados a esta propriedade sumiriam da tela para sempre
+    // (o filtro por propriedade não os mostra em nenhuma outra). Por isso
+    // eles são transferidos para "moverParaId" antes de excluir; sem
+    // destino válido, a exclusão é recusada.
+    if (!properties.some(p => p.id !== id)) {
+      throw new Error('A única propriedade não pode ser excluída. Para mudar nome, tipo ou área, use "Editar".');
+    }
+    const vinculados = colecoesDaPropriedade().flatMap(([nome, lista]) =>
+      lista.filter(it => it.propertyId === id).map(it => ({ nome, docId: it.id })));
+    if (vinculados.length > 0) {
+      if (!moverParaId || moverParaId === id || !properties.some(p => p.id === moverParaId)) {
+        throw new Error(`Esta propriedade tem ${vinculados.length} registro(s). Escolha outra propriedade para recebê-los antes de excluir.`);
+      }
+    }
     try {
+      for (let i = 0; i < vinculados.length; i += 400) {
+        const lote = writeBatch(db);
+        for (const v of vinculados.slice(i, i + 400)) {
+          lote.update(doc(db, 'users', user.uid, v.nome, v.docId), { propertyId: moverParaId });
+        }
+        await lote.commit();
+      }
       await deleteDoc(doc(db, 'users', user.uid, 'properties', id));
       if (activePropertyId === id) {
         const remaining = properties.filter(p => p.id !== id);
@@ -2069,7 +2138,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       loginAsGuest, logoutAsGuest, loginWithEmail, registerWithEmail,
       loginWithGoogle, sendPasswordReset, logout,
       properties, activePropertyId, activeProperty, setActivePropertyId,
-      saveProperty, deleteProperty,
+      saveProperty, deleteProperty, contarRegistrosDaPropriedade,
       individualAnimals: filteredIndividualAnimals, saveIndividualAnimal, deleteIndividualAnimal,
       reproductionEvents: filteredReproductionEvents, saveReproductionEvent, deleteReproductionEvent,
       healthEvents: filteredHealthEvents, saveHealthEvent, deleteHealthEvent,

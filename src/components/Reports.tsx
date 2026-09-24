@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal, hojeISO } from '../lib/datas';
 import React, { useMemo, useState } from 'react';
 import { 
   Download, Filter, FileText, Printer, ChevronDown, Beef, Calendar, User, Tag, Scale, 
@@ -33,10 +34,10 @@ export default function Reports({ payments, expenses, animals, transactions, pas
   const [activeTab, setActiveTab ] = useState<'financial' | 'employees' | 'livestock' | 'commercial'>('financial');
 
   const [reportType, setReportType] = useState<'monthly' | 'daily' | 'custom'>('monthly');
-  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().substring(0, 7)); // YYYY-MM
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().substring(0, 10)); // YYYY-MM-DD
-  const [startDate, setStartDate] = useState(new Date().toISOString().substring(0, 10));
-  const [endDate, setEndDate] = useState(new Date().toISOString().substring(0, 10));
+  const [selectedMonth, setSelectedMonth] = useState(hojeISO().slice(0, 7)); // YYYY-MM, mês local do aparelho
+  const [selectedDate, setSelectedDate] = useState(hojeISO()); // YYYY-MM-DD
+  const [startDate, setStartDate] = useState(hojeISO());
+  const [endDate, setEndDate] = useState(hojeISO());
 
   // Individual worker selector filter
   const [focusedEmployeeId, setFocusedEmployeeId] = useState<string>('ALL');
@@ -119,10 +120,10 @@ export default function Reports({ payments, expenses, animals, transactions, pas
   const activeAndSoldAnimals = useMemo(() => {
     return animals.map(a => {
       const stayDays = differenceInDays(
-        a.isSold && a.saleDetails ? new Date(a.saleDetails.saleDate) : new Date(),
-        new Date(a.entryDate)
+        a.isSold && a.saleDetails ? dataLocal(a.saleDetails.saleDate) : new Date(),
+        dataLocal(a.entryDate)
       );
-      const entryYear = new Date(a.entryDate).getFullYear();
+      const entryYear = dataLocal(a.entryDate).getFullYear();
       return {
         ...a,
         stayDays,
@@ -536,7 +537,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
       doc.text(`${anim.category}`, 85, y);
       doc.text(`${anim.quantity}`, 115, y);
       doc.text(`${pastureStr}`, 128, y);
-      doc.text(anim.entryDate ? format(new Date(anim.entryDate), 'dd/MM/yyyy') : 'N/D', 155, y);
+      doc.text(anim.entryDate ? format(dataLocal(anim.entryDate), 'dd/MM/yyyy') : 'N/D', 155, y);
       doc.text(`${anim.averageWeight} kg`, 178, y);
       
       y += 4.5;
@@ -551,7 +552,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
     doc.text("* Documento Oficial Automatizado gerado em conformidade com as diretivas zootécnicas locais.", 15, y);
     doc.text(`Identificador do Relatório: UID_${Math.random().toString(36).substring(2,8).toUpperCase()}  -  Sede Central`, 15, y + 4);
 
-    doc.save(`Fazenda_PDF_Relatorio_${new Date().toISOString().split('T')[0]}.pdf`);
+    doc.save(`Fazenda_PDF_Relatorio_${hojeISO()}.pdf`);
   };
 
   // Month-over-month expenses comparison (fixed vs variable)
@@ -744,7 +745,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                 </div>
 
                 <div className="grid grid-cols-2 gap-6 mb-8">
-                  <div className="p-4 bg-red-50 dark:bg-red-950/30/50 dark:bg-red-950/30 border border-red-100 dark:border-red-800 rounded-2xl">
+                  <div className="p-4 bg-red-50 dark:bg-red-950/30 dark:bg-red-950/30 border border-red-100 dark:border-red-800 rounded-2xl">
                     <span className="text-[9px] font-black uppercase text-theme-secondary block">Total Desembolsos Caixa</span>
                     <span className="text-2xl font-black text-red-600 dark:text-red-400 dark:text-red-300">R$ {reportData.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
                     <span className="text-[10px] text-red-700 dark:text-red-300 font-semibold block mt-1">{reportData.countExp + reportData.countPay} notas lançadas</span>
@@ -770,7 +771,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                       const { value, title, tag } = item;
                       
                       return (
-                        <div key={idx} className="flex justify-between items-center text-xs py-2 px-1 border-b border-neutral-50 hover:bg-neutral-50 transition-colors">
+                        <div key={idx} className="flex justify-between items-center text-xs py-2 px-1 border-b border-theme hover:bg-neutral-50 dark:hover:bg-white/5 transition-colors">
                           <div>
                             <span className="font-extrabold text-theme-primary block">{title}</span>
                             <span className="text-[9px] text-theme-secondary uppercase font-bold">{tag}{item.data ? ` • ${format(item.data, 'dd/MM/yyyy')}` : ''}</span>
@@ -910,9 +911,9 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                 </div>
               </div>
 
-              <div className="bg-amber-50 dark:bg-amber-950/30/50 p-5 rounded-3xl border border-amber-100 dark:border-amber-800 space-y-3">
+              <div className="bg-amber-50 dark:bg-amber-950/30 p-5 rounded-3xl border border-amber-100 dark:border-amber-800 space-y-3">
                 <span className="text-xs font-black text-amber-700 dark:text-amber-300 uppercase block flex items-center gap-1.5"><BadgeInfo size={14} /> Dicas de Caixa</span>
-                <p className="text-[11px] text-amber-950 font-medium leading-relaxed leading-relaxed">Procure manter o custo operacional médio abaixo da proporção mensal ideal. Monitore as pesagens e o ganho médio diário (GMD) do gado para garantir que a taxa de conversão nutricional cubra o caixa!</p>
+                <p className="text-[11px] text-amber-950 dark:text-amber-200 font-medium leading-relaxed">Procure manter o custo operacional médio abaixo da proporção mensal ideal. Monitore as pesagens e o ganho médio diário (GMD) do gado para garantir que a taxa de conversão nutricional cubra o caixa!</p>
               </div>
             </div>
           </motion.div>
@@ -968,13 +969,13 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                     {employeePaymentsBreakdown.individuals
                       .filter(row => focusedEmployeeId === 'ALL' || row.emp.id === focusedEmployeeId)
                       .map(({ emp, stats }) => (
-                        <tr key={emp.id} className="border-b border-neutral-50 hover:bg-neutral-50/50 transition-colors">
+                        <tr key={emp.id} className="border-b border-theme hover:bg-neutral-50/50 dark:hover:bg-white/5 transition-colors">
                           <td className="py-3">
                             <span className="font-black text-theme-primary block text-sm">{emp.name}</span>
                             <span className="text-[10px] text-theme-secondary font-extrabold uppercase flex items-center gap-1 mt-0.5"><Briefcase size={10} /> {emp.role}</span>
                           </td>
                           <td className="py-3 font-semibold text-theme-primary">
-                            {emp.admissionDate ? format(new Date(emp.admissionDate), 'dd/MM/yyyy') : 'N/A'}
+                            {emp.admissionDate ? format(dataLocal(emp.admissionDate), 'dd/MM/yyyy') : 'N/A'}
                           </td>
                           <td className="py-3">
                             <span className={`px-2 py-0.5 rounded-full font-black text-[9px] uppercase ${
@@ -986,12 +987,12 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                             </span>
                           </td>
                           <td className="py-3 font-semibold text-amber-900 dark:text-amber-200">
-                            {emp.vacationDate ? format(new Date(emp.vacationDate), 'dd/MM/yyyy') : (
+                            {emp.vacationDate ? format(dataLocal(emp.vacationDate), 'dd/MM/yyyy') : (
                               <span className="text-theme-secondary italic font-normal">Não Agendadas</span>
                             )}
                           </td>
-                          <td className="py-3 font-medium text-orange-950">
-                            {emp.noticeDate ? format(new Date(emp.noticeDate), 'dd/MM/yyyy') : (
+                          <td className="py-3 font-medium text-orange-950 dark:text-orange-200">
+                            {emp.noticeDate ? format(dataLocal(emp.noticeDate), 'dd/MM/yyyy') : (
                               <span className="text-theme-secondary italic font-normal">Nenhum</span>
                             )}
                           </td>
@@ -1070,7 +1071,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                   </thead>
                   <tbody>
                     {activeAndSoldAnimals.map((a) => (
-                      <tr key={a.id} className="border-b border-neutral-50 hover:bg-neutral-50/50 transition-colors">
+                      <tr key={a.id} className="border-b border-theme hover:bg-neutral-50/50 dark:hover:bg-white/5 transition-colors">
                         <td className="py-3">
                           <span className="font-extrabold text-theme-primary block text-sm">{a.lotName}</span>
                           <span className="text-[10px] text-theme-secondary font-bold uppercase">{a.breed || 'Sem Raça'} • {a.quantity} cabeças</span>
@@ -1084,7 +1085,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                           <div className="text-[10px] text-theme-primary font-semibold uppercase mt-0.5">{a.category}</div>
                         </td>
                         <td className="py-3 font-semibold text-theme-primary">
-                          {format(new Date(a.entryDate), 'dd/MM/yyyy')}
+                          {format(dataLocal(a.entryDate), 'dd/MM/yyyy')}
                         </td>
                         <td className="py-3 font-bold text-theme-primary text-center">
                           {a.entryYear}
@@ -1178,7 +1179,7 @@ export default function Reports({ payments, expenses, animals, transactions, pas
                     <span>Outros Desembolsos Eventuais de Comércio:</span>
                     <span className="font-extrabold text-orange-600 dark:text-orange-300">R$ {tradingAnalysis.totalOtherExpenses.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
                   </div>
-                  <div className="flex justify-between items-center py-2 bg-neutral-50 px-3 rounded-xl">
+                  <div className="flex justify-between items-center py-2 bg-neutral-50 dark:bg-white/5 px-3 rounded-xl">
                     <span className="font-bold">Total Despesas Logística & Comercialização:</span>
                     <span className="font-black text-red-600 dark:text-red-400 dark:text-red-300">R$ {tradingAnalysis.totalSalesOverheads.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
                   </div>

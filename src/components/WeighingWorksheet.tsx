@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useState, useEffect } from 'react';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { WeighingSheet, WeighingRow } from '../types';
@@ -473,7 +474,7 @@ export default function WeighingWorksheet() {
                         {sheet.name}
                       </h4>
                       <p className="text-[10px] uppercase font-black text-theme-secondary mt-1 flex items-center gap-1">
-                        <Calendar size={10} /> {new Date(sheet.date).toLocaleDateString('pt-BR')}
+                        <Calendar size={10} /> {dataLocal(sheet.date).toLocaleDateString('pt-BR')}
                       </p>
                     </div>
 
@@ -822,7 +823,7 @@ export default function WeighingWorksheet() {
                     {/* Total por quantidade - CENTER ALIGNED! */}
                     <td style={colStyles[7]} className="p-4 text-center">
                       <div className="text-[9px] uppercase font-bold text-theme-secondary tracking-wider mb-1 text-orange-600">Total Geral</div>
-                      <span className="text-base font-black text-theme-primary font-mono bg-orange-100 dark:bg-orange-900/30/30 px-3 py-1.5 rounded-xl border border-orange-200 dark:border-orange-800 whitespace-nowrap inline-block">
+                      <span className="text-base font-black text-theme-primary font-mono bg-orange-100 dark:bg-orange-900/30 px-3 py-1.5 rounded-xl border border-orange-200 dark:border-orange-800 whitespace-nowrap inline-block">
                         {totals.totalQuantityValue.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 5 })}
                       </span>
                     </td>

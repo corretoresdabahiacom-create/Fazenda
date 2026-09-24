@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal, hojeISO } from '../lib/datas';
 import React, { useState } from 'react';
 import { 
   Plus, CheckCircle2, Circle, Clock, Trash2, Calendar, AlertCircle, X, 
@@ -28,7 +29,7 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
   const [formData, setFormData] = useState<Partial<FarmTask>>({
     title: '',
     description: '',
-    dueDate: new Date().toISOString().split('T')[0],
+    dueDate: hojeISO(),
     priority: 'Medium',
     completed: false,
     assignedTo: '',
@@ -60,7 +61,7 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
       id: editingTask?.id || Date.now().toString(),
       title: formData.title || '',
       description: formData.description || '',
-      dueDate: formData.dueDate || new Date().toISOString().split('T')[0],
+      dueDate: formData.dueDate || hojeISO(),
       priority: formData.priority || 'Medium',
       completed: formData.completed || false,
       assignedTo: formData.assignedTo || undefined,
@@ -73,7 +74,7 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
     setFormData({ 
       title: '', 
       description: '', 
-      dueDate: new Date().toISOString().split('T')[0], 
+      dueDate: hojeISO(), 
       priority: 'Medium',
       completed: false,
       assignedTo: '',
@@ -83,7 +84,7 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
 
   const sortedTasks = [...tasks].sort((a, b) => {
     if (a.completed !== b.completed) return a.completed ? 1 : -1;
-    return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
+    return dataLocal(a.dueDate).getTime() - dataLocal(b.dueDate).getTime();
   });
 
   return (
@@ -99,7 +100,7 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
             setFormData({
               title: '',
               description: '',
-              dueDate: new Date().toISOString().split('T')[0],
+              dueDate: hojeISO(),
               priority: 'Medium',
               completed: false,
               assignedTo: '',
@@ -124,7 +125,7 @@ export default function Tasks({ tasks, onSave, onDelete }: Props) {
               key={task.id}
               layout
               className={`bg-theme-card p-5 rounded-3xl border transition-all flex items-start gap-4 hover:border-[var(--primary)]/30 group relative ${
-                task.completed ? 'opacity-55 border-transparent shadow-none bg-neutral-50/50' : 'border-theme shadow-sm'
+                task.completed ? 'opacity-55 border-transparent shadow-none bg-neutral-50/50 dark:bg-white/5' : 'border-theme shadow-sm'
               }`}
             >
               <button 

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useState } from 'react';
 import { 
   Plus, Search, Edit3, Trash2, Map as MapIcon, Users, Activity, X, Camera, Scan, 
@@ -110,7 +111,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
     }
 
     setIsEstimatingCapacity(true);
-    setCapacityJustification('Processando cálculos agronômicos baseados nas diretrizes brasileiras de pastoreio...');
+    setCapacityJustification('Consultando a IA...');
 
     try {
       const response = await authFetch('/api/calculate-pasture-capacity', {
@@ -126,18 +127,22 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
         }),
       });
 
-      if (!response.ok) throw new Error('Falha na resposta do servidor.');
-      
-      const data = await response.json() as any;
+      const data = await response.json().catch(() => ({})) as any;
+      if (!response.ok) {
+        // Sem estimativa da IA não preenche nada (antes preenchia 2 e 0,6
+        // cabeças/ha fixos, como se fosse cálculo).
+        setCapacityJustification(data.error || 'A IA não respondeu agora. Informe a capacidade manualmente.');
+        return;
+      }
       setFormData({
         ...formData,
         capacityAguas: data.capacityAguas || 0,
         capacitySeca: data.capacitySeca || 0,
       });
-      setCapacityJustification(data.justification || '');
+      setCapacityJustification(`Estimativa da IA (confira e ajuste): ${data.justification || ''}`);
     } catch (err) {
       console.error(err);
-      setCapacityJustification('Incapaz de computar usando a IA no momento. Por favor insira manualmente.');
+      setCapacityJustification('A IA não respondeu agora. Informe a capacidade manualmente.');
     } finally {
       setIsEstimatingCapacity(false);
     }
@@ -364,10 +369,10 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1 text-theme-primary">
                         <Sparkles size={12} />
-                        <span className="text-[10px] font-bold uppercase">Análise Agronômica IA</span>
+                        <span className="text-[10px] font-bold uppercase">Estimativa da IA pela foto</span>
                       </div>
                       <span className="text-[8px] font-black uppercase text-grey-500">
-                        {format(new Date(pasture.aiAnalysis.timestamp), 'dd/MM/yyyy')}
+                        {format(dataLocal(pasture.aiAnalysis.timestamp), 'dd/MM/yyyy')}
                       </span>
                     </div>
 
@@ -377,11 +382,12 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                       </div>
                       <div className="p-2 rounded-xl bg-[var(--primary)]/5 border border-[var(--primary)]/10 text-theme-primary flex items-center gap-2">
                         <Activity size={12} />
-                        <span className="text-[10px] font-bold">{pasture.aiAnalysis.heightCm}cm | {pasture.aiAnalysis.crudeProtein} PB | {pasture.aiAnalysis.ndt} NDT</span>
+                        <span className="text-[10px] font-bold">Estimado: {pasture.aiAnalysis.heightCm}cm | {pasture.aiAnalysis.crudeProtein} PB | {pasture.aiAnalysis.ndt} NDT</span>
                       </div>
                     </div>
 
-                    <p className="text-[11px] text-theme-secondary italic leading-tight"><strong>Laudo Técnico:</strong> {pasture.aiAnalysis.technicalJustification}</p>
+                    <p className="text-[11px] text-theme-secondary italic leading-tight"><strong>Observação da IA:</strong> {pasture.aiAnalysis.technicalJustification}</p>
+                    <p className="text-[9px] text-theme-secondary">Altura, proteína (PB) e NDT estimados por imagem — não é laudo nem análise de laboratório.</p>
                   </div>
                 )}
               </div>
@@ -531,7 +537,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                   <h4 className="text-xs font-black uppercase">Simulador IA Agronômico de Capacidade</h4>
                 </div>
                 
-                <p className="text-[10px] text-theme-secondary leading-normal font-medium">Divida e calcule as capacidades estimadas de "Águas" e "Seca" cientificamente segundo recomendações da Embrapa, baseando-se nas espécies de gramíneas e dimensão do pasto.</p>
+                <p className="text-[10px] text-theme-secondary leading-normal font-medium">A IA sugere uma capacidade de "Águas" e "Seca" a partir do capim e da área informados. É uma estimativa — não é recomendação oficial; confira com seu técnico e ajuste os números.</p>
 
                 <div className="grid grid-cols-2 gap-3.5 pt-1">
                   <div>
@@ -570,7 +576,7 @@ export default function Pastures({ pastures, onAdd, onDelete, animals, settings 
                     onClick={handleEstimatePastureCapacity}
                     className="btn-primary flex items-center gap-1.5 px-4 py-2 text-xs disabled:opacity-50"
                   >
-                    <Activity size={12} /> {isEstimatingCapacity ? 'Analisando Embrapa...' : 'Simular Capacidades com IA'}
+                    <Activity size={12} /> {isEstimatingCapacity ? 'Consultando a IA...' : 'Sugerir capacidade com IA'}
                   </button>
                 </div>
 

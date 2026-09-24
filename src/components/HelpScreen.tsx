@@ -123,8 +123,8 @@ const SECTIONS: Section[] = [
     title: 'Consultor Rural IA',
     content: [
       'Pergunte em português sobre clima, financeiro, talhões, rebanho, reprodução, vacinas, produção de leite, documentos, máquinas ou estoque.',
-      'Não depende de nenhuma inteligência artificial externa nem chave de API — responde na hora, cruzando os dados reais já cadastrados no sistema por palavra-chave.',
-      'Se a pergunta não for reconhecida, ele avisa e sugere os temas que consegue responder.',
+      'A pergunta e os dados já cadastrados (sem arquivos nem fotos) são enviados a um serviço de inteligência artificial externo, que responde cruzando esses dados. Cada resposta mostra se veio da IA ou do próprio aplicativo.',
+      'Se a IA não responder, o aplicativo responde pelas próprias regras (por palavra-chave). Se a pergunta não for reconhecida, ele avisa e sugere os temas que consegue responder.',
     ],
   },
   {
@@ -173,7 +173,7 @@ const SECTIONS: Section[] = [
     title: 'Pastos',
     content: [
       'Cadastro de cada pasto/piquete, com tamanho, gramíneas, finalidade (engorda/manutenção/finalização) e capacidade de lotação nas águas e na seca.',
-      'O "Simulador IA Agronômico de Capacidade" sugere a lotação ideal com base na espécie de gramínea e no tamanho do pasto.',
+      'O botão "Sugerir capacidade com IA" pede a um serviço de inteligência artificial uma estimativa de lotação a partir da gramínea e do tamanho do pasto. É só uma sugestão: confira com seu técnico antes de usar. Se a IA não responder, nada é preenchido.',
       'Defina a data do "Próximo Remanejo" para ser avisado na Central de Obrigações quando for hora de trocar os animais de pasto.',
     ],
   },

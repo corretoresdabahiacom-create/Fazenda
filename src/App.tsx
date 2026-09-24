@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal, hojeISO } from './lib/datas';
 import React, { useState, useEffect } from 'react';
 import { 
   LayoutDashboard, 
@@ -141,6 +142,7 @@ export default function App() {
     setActivePropertyId,
     saveProperty,
     deleteProperty,
+    contarRegistrosDaPropriedade,
     individualAnimals,
     saveIndividualAnimal,
     deleteIndividualAnimal,
@@ -309,7 +311,7 @@ export default function App() {
         //   pode expulsar quem continua pagando.
         if (snap.exists() && !snap.metadata.fromCache && snap.data()?.deleted === true && snap.data()?.desativadoPor) {
           alert('Esta conta foi desativada pelo administrador. Em caso de dúvida, escreva para admmeuarmazem@gmail.com.');
-          logout();
+          logout({ semPerguntar: true });
         }
       },
       () => setVersaoTermosAceita('erro'),
@@ -396,9 +398,9 @@ export default function App() {
         });
       }
     } else if (alert.type === 'account_payable') {
-      await saveAccountPayable({ ...alert.originalItem, status: AccountStatus.PAGO, paidDate: new Date().toISOString().split('T')[0] });
+      await saveAccountPayable({ ...alert.originalItem, status: AccountStatus.PAGO, paidDate: hojeISO() });
     } else if (alert.type === 'account_receivable') {
-      await saveAccountReceivable({ ...alert.originalItem, status: AccountStatus.PAGO, receivedDate: new Date().toISOString().split('T')[0] });
+      await saveAccountReceivable({ ...alert.originalItem, status: AccountStatus.PAGO, receivedDate: hojeISO() });
     } else if (
       alert.type === 'vaccine' || alert.type === 'crop_planting' ||
       alert.type === 'crop_harvest' || alert.type === 'weaning' || alert.type === 'pasture_rotation' ||
@@ -950,12 +952,12 @@ export default function App() {
       case 'animals': return <Animals animals={animals} onAdd={saveAnimal} onDelete={deleteAnimal} pastures={pastures} transactions={transactions} onAddTransaction={saveTransaction} scanMode={scanMode} />;
       case 'weighing': return <WeighingWorksheet />;
       case 'pastures': return <Pastures pastures={pastures} onAdd={savePasture} onDelete={deletePasture} animals={animals} settings={settings} />;
-      case 'map': return <FarmMap pastures={pastures} animals={animals} onUpdatePasture={savePasture} farmSettings={settings} onUpdateSettings={updateSettings} />;
+      case 'map': return <FarmMap pastures={pastures} animals={animals} onUpdatePasture={savePasture} farmSettings={settings} onUpdateSettings={updateSettings} activeProperty={activeProperty} onSaveProperty={saveProperty} usarMapaAntigo={!!activeProperty && [...properties].sort((x, y) => (x.createdAt || '').localeCompare(y.createdAt || ''))[0]?.id === activeProperty.id} />;
       case 'tasks': return <Tasks tasks={tasks} onSave={saveTask} onDelete={deleteTask} />;
       case 'reports': return <Reports payments={payments} expenses={expenses} animals={animals} transactions={transactions} pastures={pastures} />;
       case 'nutrition': return <NutritionCalculator animals={animals} inventory={inventory} />;
       case 'settings': return <FarmSettingsComp settings={settings} setSettings={updateSettings} uid={user?.uid} />;
-      case 'properties': return <Properties properties={properties} activePropertyId={activePropertyId} onSetActive={setActivePropertyId} onSave={saveProperty} onDelete={deleteProperty} />;
+      case 'properties': return <Properties properties={properties} activePropertyId={activePropertyId} onSetActive={setActivePropertyId} onSave={saveProperty} onDelete={deleteProperty} contarRegistros={contarRegistrosDaPropriedade} />;
       case 'pecuaria-pro': return <PecuariaProfissional individualAnimals={individualAnimals} saveIndividualAnimal={saveIndividualAnimal} deleteIndividualAnimal={deleteIndividualAnimal} reproductionEvents={reproductionEvents} saveReproductionEvent={saveReproductionEvent} deleteReproductionEvent={deleteReproductionEvent} healthEvents={healthEvents} saveHealthEvent={saveHealthEvent} deleteHealthEvent={deleteHealthEvent} milkRecords={milkRecords} saveMilkRecord={saveMilkRecord} deleteMilkRecord={deleteMilkRecord} breedingSeasons={breedingSeasons} saveBreedingSeason={saveBreedingSeason} deleteBreedingSeason={deleteBreedingSeason} animals={animals} saveAnimal={saveAnimal} deleteAnimal={deleteAnimal} pastures={pastures} transactions={transactions} saveTransaction={saveTransaction} />;
       case 'agricultura': return <Agricultura talhoes={talhoes} saveTalhao={saveTalhao} deleteTalhao={deleteTalhao} cropPlans={cropPlans} saveCropPlan={saveCropPlan} deleteCropPlan={deleteCropPlan} fieldLogEntries={fieldLogEntries} saveFieldLogEntry={saveFieldLogEntry} deleteFieldLogEntry={deleteFieldLogEntry} pestRecords={pestRecords} savePestRecord={savePestRecord} deletePestRecord={deletePestRecord} irrigationRecords={irrigationRecords} saveIrrigationRecord={saveIrrigationRecord} deleteIrrigationRecord={deleteIrrigationRecord} scheduledSprays={scheduledSprays} saveScheduledSpray={saveScheduledSpray} deleteScheduledSpray={deleteScheduledSpray} activeProperty={activeProperty} />;
       case 'financeiro-completo': return <Financeiro accountsPayable={accountsPayable} saveAccountPayable={saveAccountPayable} deleteAccountPayable={deleteAccountPayable} accountsReceivable={accountsReceivable} saveAccountReceivable={saveAccountReceivable} deleteAccountReceivable={deleteAccountReceivable} costCenters={costCenters} saveCostCenter={saveCostCenter} deleteCostCenter={deleteCostCenter} />;
@@ -1007,7 +1009,7 @@ export default function App() {
   // estiver em "Teste", o prazo de 10 dias vale — mesmo com um checkout
   // aberto no gateway (ver testeVencido em shared/acessoAssinatura.ts).
   const trialDaysUsed = mySubscription?.status === SubscriptionStatus.TRIAL
-    ? Math.floor((Date.now() - new Date(mySubscription.createdAt).getTime()) / (1000 * 60 * 60 * 24))
+    ? Math.floor((Date.now() - dataLocal(mySubscription.createdAt).getTime()) / (1000 * 60 * 60 * 24))
     : 0;
   // Em teste, só pagamento CONFIRMADO conta — e ele muda o status para
   // Ativa. Um id de checkout aberto e abandonado (Mercado Pago "pending")

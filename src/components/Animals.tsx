@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { calcularVenda, pesoDeEntrada } from '../lib/vendaLote';
+import { dataLocal, hojeISO } from '../lib/datas';
 import React, { useState } from 'react';
 import { 
   Plus, Search, Edit3, Trash2, Beef, Tag, Calendar, 
@@ -54,12 +56,12 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
 
   // Advanced sale form state
   const [saleFormData, setSaleFormData] = useState({
-    saleDate: new Date().toISOString().split('T')[0],
+    saleDate: hojeISO(),
     arrobaPrice: 0,
     averageWeight: 0,
     buyerName: '',
     shippingCost: 0,
-    funruralCost: 0,
+    funruralPct: 0,
     taxesCost: 0,
     otherSaleCosts: 0,
     partnershipFarmShare: 50,
@@ -71,7 +73,7 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
     breed: '',
     quantity: 0,
     lotName: '',
-    entryDate: new Date().toISOString().split('T')[0],
+    entryDate: hojeISO(),
     currentPastryId: '',
     averageWeight: 0,
     purchasePrice: 0,
@@ -115,13 +117,20 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
       ownerName: formData.ownerName,
       quantity: formData.quantity || 0,
       lotName: formData.lotName || '',
-      entryDate: formData.entryDate || new Date().toISOString().split('T')[0],
+      entryDate: formData.entryDate || hojeISO(),
       currentPastureId: newPastureId,
       pastureHistory: updatedHistory,
       pastureForecast: formData.pastureForecast,
       averageWeight: formData.averageWeight || 0,
+      // Peso de entrada: enquanto o lote não tem pesagem registrada, o peso
+      // do formulário É o de entrada (e corrigi-lo corrige a entrada). Depois
+      // da 1ª pesagem, o formulário mostra o peso atual e a entrada fica.
+      ...((!editingAnimal || !(editingAnimal.weightHistory || []).length)
+        ? { entryWeight: formData.averageWeight || undefined, entryWeightEstimadoIA: formData.pesoEstimadoIA ? true : undefined }
+        : { entryWeight: editingAnimal.entryWeight, entryWeightEstimadoIA: editingAnimal.entryWeightEstimadoIA }),
       aiTechnicalNote: formData.aiTechnicalNote,
       aiConfidence: formData.aiConfidence,
+      pesoEstimadoIA: formData.pesoEstimadoIA || undefined,
       purchasePrice: formData.purchasePrice || 0,
       costs: formData.costs || 0,
       rentValue: formData.rentValue,
@@ -145,7 +154,7 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
       breed: '',
       quantity: 0, 
       lotName: '', 
-      entryDate: new Date().toISOString().split('T')[0], 
+      entryDate: hojeISO(), 
       currentPastureId: '', 
       averageWeight: 0, 
       purchasePrice: 0,
@@ -160,45 +169,12 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
     e.preventDefault();
     if (!sellingAnimal) return;
 
-    const quantity = sellingAnimal.quantity || 0;
-    const avgWeight = saleFormData.averageWeight || sellingAnimal.averageWeight || 0;
-    
-    let totalSaleValue = 0;
-    let purchaseCost = 0;
-    let grossProfit = 0;
-
-    if (sellingAnimal.type === AnimalType.PARTIAL) {
-      // Meia - partnership weight gain calculation
-      const weightGain = Math.max(0, avgWeight - (sellingAnimal.averageWeight || 0));
-      const totalArrobasGain = (weightGain / 30) * quantity;
-      const farmSharePercentage = saleFormData.partnershipFarmShare !== undefined && saleFormData.partnershipFarmShare !== 0 
-        ? saleFormData.partnershipFarmShare 
-        : (sellingAnimal.partnershipFarmShare || 50);
-      totalSaleValue = totalArrobasGain * (saleFormData.arrobaPrice || 0) * (farmSharePercentage / 100);
-      purchaseCost = 0;
-      grossProfit = totalSaleValue;
-    } else if (sellingAnimal.type === AnimalType.RENT) {
-      // Aluguel - monthly rate duration calculation
-      const rentValueRate = sellingAnimal.rentValue || 0;
-      const durationDays = differenceInDays(new Date(saleFormData.saleDate), new Date(sellingAnimal.entryDate));
-      const durationMonths = Math.max(0.1, durationDays / 30);
-      totalSaleValue = rentValueRate * quantity * durationMonths;
-      purchaseCost = 0;
-      grossProfit = totalSaleValue;
-    } else {
-      // Próprio - standard purchases and sales of own cattle
-      const totalArrobas = (avgWeight / 30) * quantity;
-      totalSaleValue = totalArrobas * (saleFormData.arrobaPrice || 0);
-      purchaseCost = (sellingAnimal.purchasePrice || 0) * quantity;
-      grossProfit = totalSaleValue - purchaseCost;
-    }
-
-    const totalSaleCosts = (saleFormData.shippingCost || 0) + 
-                           (saleFormData.funruralCost || 0) + 
-                           (saleFormData.taxesCost || 0) + 
-                           (saleFormData.otherSaleCosts || 0);
-
-    const netProfit = grossProfit - totalSaleCosts;
+    const v = calcularVenda(sellingAnimal, saleFormData);
+    const quantity = v.quantidade;
+    const avgWeight = v.pesoSaida;
+    const totalSaleValue = v.receitaBruta;
+    const grossProfit = v.lucroBruto;
+    const netProfit = v.lucroLiquido;
 
     const updatedAnimal: Animal = {
       ...sellingAnimal,
@@ -209,7 +185,9 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
         averageWeight: avgWeight,
         buyerName: saleFormData.buyerName || undefined,
         shippingCost: saleFormData.shippingCost,
-        funruralCost: saleFormData.funruralCost,
+        funruralCost: v.funruralValor,
+        funruralPct: saleFormData.funruralPct || 0,
+        entryWeightUsed: sellingAnimal.type === AnimalType.PARTIAL ? v.entrada.peso : undefined,
         taxesCost: saleFormData.taxesCost,
         otherSaleCosts: saleFormData.otherSaleCosts,
         totalSaleValue,
@@ -247,12 +225,12 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
     setIsSellModalOpen(false);
     setSellingAnimal(null);
     setSaleFormData({
-      saleDate: new Date().toISOString().split('T')[0],
+      saleDate: hojeISO(),
       arrobaPrice: 0,
       averageWeight: 0,
       buyerName: '',
       shippingCost: 0,
-      funruralCost: 0,
+      funruralPct: 0,
       taxesCost: 0,
       otherSaleCosts: 0,
       partnershipFarmShare: 50,
@@ -281,13 +259,14 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
       lotName: result.type,
       averageWeight: result.estimatedWeight,
       aiTechnicalNote: result.technicalDetails,
-      aiConfidence: result.confidence
+      aiConfidence: result.confidence,
+      pesoEstimadoIA: true
     });
     setIsFormOpen(true);
   };
 
   const calculateMonths = (start: string, end: string) => {
-    const days = differenceInDays(new Date(end), new Date(start));
+    const days = differenceInDays(dataLocal(end), dataLocal(start));
     return Math.max(1, Math.round(days / 30));
   };
 
@@ -376,7 +355,7 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                     breed: '',
                     quantity: 0,
                     lotName: '',
-                    entryDate: new Date().toISOString().split('T')[0],
+                    entryDate: hojeISO(),
                     currentPastureId: '',
                     averageWeight: 0,
                     purchasePrice: 0,
@@ -606,16 +585,16 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                 )}
                 <div className="flex justify-between">
                   <span className="text-theme-secondary">{animal.isSold ? 'Peso de Saída' : 'Peso Médio'}</span>
-                  <span className="font-bold text-theme-primary">{animal.isSold ? animal.saleDetails?.averageWeight : animal.averageWeight} kg</span>
+                  <span className="font-bold text-theme-primary">{animal.isSold ? animal.saleDetails?.averageWeight : animal.averageWeight} kg{!animal.isSold && animal.pesoEstimadoIA && !(animal.weightHistory || []).length ? ' (estimado por IA)' : ''}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-theme-secondary">Data Entrada</span>
-                  <span className="font-bold text-theme-primary">{format(new Date(animal.entryDate), 'dd/MM/yyyy')}</span>
+                  <span className="font-bold text-theme-primary">{format(dataLocal(animal.entryDate), 'dd/MM/yyyy')}</span>
                 </div>
 
                 {/* Sell metrics info block if Sold! */}
                 {animal.isSold && animal.saleDetails && (
-                  <div className="bg-red-50 dark:bg-red-950/30/50 dark:bg-red-950/30 p-4 rounded-2xl border border-red-100 dark:border-red-800 space-y-2.5 text-xs text-red-950 font-medium">
+                  <div className="bg-red-50 dark:bg-red-950/30 p-4 rounded-2xl border border-red-100 dark:border-red-800 space-y-2.5 text-xs text-red-950 dark:text-red-200 font-medium">
                     <div className="flex justify-between border-b pb-1.5 border-red-100 dark:border-red-800">
                       <span>Comprador:</span>
                       <span className="font-bold">{animal.saleDetails.buyerName || 'Não Informado'}</span>
@@ -671,14 +650,14 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                       onClick={() => {
                         setSellingAnimal(animal);
                         setSaleFormData({
-                          saleDate: new Date().toISOString().split('T')[0],
+                          saleDate: hojeISO(),
                           // Sem valores de exemplo: preço e frete o
                           // produtor informa; o peso vem do lote, se houver.
                           arrobaPrice: 0,
                           averageWeight: animal.averageWeight || 0,
                           buyerName: '',
                           shippingCost: 0,
-                          funruralCost: 0,
+                          funruralPct: 0,
                           taxesCost: 0,
                           otherSaleCosts: 0,
                           partnershipFarmShare: animal.partnershipFarmShare || 50,
@@ -784,7 +763,7 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                 </div>
                 <div className="text-right">
                   <span className="text-[10px] text-theme-secondary uppercase font-bold block">Entrada na Fazenda:</span>
-                  <span className="font-bold text-theme-primary">{format(new Date(sellingAnimal.entryDate), 'dd/MM/yyyy')}</span>
+                  <span className="font-bold text-theme-primary">{format(dataLocal(sellingAnimal.entryDate), 'dd/MM/yyyy')}</span>
                 </div>
               </div>
 
@@ -853,8 +832,8 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                   <span className="text-[10px] font-black uppercase text-theme-primary block">Dados da Parceria (Meia-A-Meia)</span>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <span className="text-xs font-semibold text-theme-secondary block">Peso de Entrada Declarado:</span>
-                      <span className="text-sm font-black text-theme-primary">{sellingAnimal.averageWeight} kg / cabeça</span>
+                      <span className="text-xs font-semibold text-theme-secondary block">Peso de Entrada:</span>
+                      <span className="text-sm font-black text-theme-primary">{pesoDeEntrada(sellingAnimal).peso} kg / cabeça{pesoDeEntrada(sellingAnimal).estimadoIA ? ' (estimado por IA pela foto, não pesado)' : ''}</span>
                     </div>
                     <div>
                       <label className="text-xs font-bold uppercase text-theme-primary mb-1 block">Porcentagem que Fica p/ Fazenda (%)</label>
@@ -877,8 +856,8 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                     <div>
                       <span className="text-theme-secondary block">Dias de Estadia Decorridos:</span>
                       <span className="font-extrabold text-theme-primary">
-                        {differenceInDays(new Date(saleFormData.saleDate), new Date(sellingAnimal.entryDate))} dias 
-                        <span className="text-theme-secondary font-normal"> (~ {(differenceInDays(new Date(saleFormData.saleDate), new Date(sellingAnimal.entryDate)) / 30).toFixed(1)} meses)</span>
+                        {differenceInDays(dataLocal(saleFormData.saleDate), dataLocal(sellingAnimal.entryDate))} dias 
+                        <span className="text-theme-secondary font-normal"> (~ {(differenceInDays(dataLocal(saleFormData.saleDate), dataLocal(sellingAnimal.entryDate)) / 30).toFixed(1)} meses)</span>
                       </span>
                     </div>
                     <div>
@@ -892,7 +871,7 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
               )}
 
               {/* sales cost list */}
-              <div className="p-4 bg-orange-50 dark:bg-orange-950/30/40 border border-orange-100 dark:border-orange-800 rounded-2xl space-y-3">
+              <div className="p-4 bg-orange-50 dark:bg-orange-950/30 border border-orange-100 dark:border-orange-800 rounded-2xl space-y-3">
                 <h4 className="text-xs font-black text-orange-700 dark:text-orange-300 uppercase block">Custos e Deduções do Lote na Comercialização</h4>
                 
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -906,13 +885,14 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-bold uppercase text-orange-800 dark:text-orange-300 mb-1 block">Funrural (%)</label>
+                    <label className="text-[10px] font-bold uppercase text-orange-800 dark:text-orange-300 mb-1 block">Funrural (% da receita)</label>
                     <input 
                       type="number"
                       step="0.01"
                       className="w-full px-3 py-1.5 border border-orange-200 dark:border-orange-800 rounded-lg bg-theme-card text-xs font-bold"
-                      value={saleFormData.funruralCost || ''}
-                      onChange={(e) => setSaleFormData({...saleFormData, funruralCost: Number(e.target.value)})}
+                      value={saleFormData.funruralPct || ''}
+                      placeholder="ex.: 1,5"
+                      onChange={(e) => setSaleFormData({...saleFormData, funruralPct: Number(e.target.value)})}
                     />
                   </div>
                   <div>
@@ -936,138 +916,70 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                 </div>
               </div>
 
-              {/* Live mathematical ledger feedback */}
-              {((saleFormData.arrobaPrice > 0 && saleFormData.averageWeight > 0) || sellingAnimal.type === AnimalType.RENT) && (
+              {/* Prévia da venda — mesmas contas da gravação (lib/vendaLote). */}
+              {((saleFormData.arrobaPrice > 0 && saleFormData.averageWeight > 0) || sellingAnimal.type === AnimalType.RENT) && (() => {
+                const v = calcularVenda(sellingAnimal, saleFormData);
+                const R = (n: number) => `R$ ${n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                return (
                 <div className="bg-[var(--primary)] text-white p-5 rounded-2xl space-y-3 shadow-md">
                   {sellingAnimal.type === AnimalType.PARTIAL ? (
                     <>
-                      <div className="flex justify-between items-baseline border-b border-white/10 pb-2">
-                        <span className="text-xs uppercase font-medium text-white/80">Ganho de Peso Total:</span>
-                        <span className="font-bold text-sm">
-                          {Math.max(0, saleFormData.averageWeight - (sellingAnimal.averageWeight || 0))} Kg / cab.
-                          <span className="text-[10px] text-theme-secondary font-normal ml-2">
-                            ({sellingAnimal.averageWeight} kg entrada ➔ {saleFormData.averageWeight} kg saída)
+                      <div className="flex justify-between items-baseline border-b border-white/10 pb-2 gap-2">
+                        <span className="text-xs uppercase font-medium text-white/80">Ganho de peso:</span>
+                        <span className="font-bold text-sm text-right">
+                          {v.ganhoKgCab.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} kg / cab.
+                          <span className="block text-[10px] text-white/80 font-normal">
+                            ({v.entrada.peso} kg {v.entrada.origem === 'entrada' ? 'na entrada' : v.entrada.origem === 'primeira pesagem' ? 'na primeira pesagem registrada' : 'no cadastro'}{v.entrada.estimadoIA ? ' — estimado por IA pela foto, não pesado' : ''} ➔ {v.pesoSaida} kg na saída)
                           </span>
                         </span>
                       </div>
-
                       <div className="flex justify-between items-baseline border-b border-white/10 pb-2">
-                        <span className="text-xs uppercase font-medium text-white/80">Rendimento de Carcaça Ganha:</span>
-                        <span className="font-bold text-sm">
-                          {((Math.max(0, saleFormData.averageWeight - (sellingAnimal.averageWeight || 0)) / 30) * sellingAnimal.quantity).toLocaleString(undefined, { maximumFractionDigits: 2 })} @ Totais
-                        </span>
+                        <span className="text-xs uppercase font-medium text-white/80">Arrobas ganhas (lote):</span>
+                        <span className="font-bold text-sm">{v.arrobasTotais.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} @</span>
                       </div>
-
                       <div className="grid grid-cols-2 gap-4 text-xs font-semibold pt-1">
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] block">Receita Bruto Meia ({saleFormData.partnershipFarmShare !== undefined ? saleFormData.partnershipFarmShare : 50}% Fazenda):</span>
-                          <span className="text-base font-black">
-                            R$ {(((Math.max(0, saleFormData.averageWeight - (sellingAnimal.averageWeight || 0)) / 30) * sellingAnimal.quantity * (saleFormData.arrobaPrice || 0)) * ((saleFormData.partnershipFarmShare !== undefined ? saleFormData.partnershipFarmShare : 50) / 100)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] block">Deduções Venda (Frete, etc):</span>
-                          <span className="text-base font-black text-orange-200">
-                            R$ {((saleFormData.shippingCost || 0) + (saleFormData.funruralCost || 0) + (saleFormData.taxesCost || 0) + (saleFormData.otherSaleCosts || 0)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                          </span>
-                        </div>
+                        <div><span className="text-white/80 uppercase text-[9px] block">Receita da fazenda ({v.participacao}%):</span><span className="text-base font-black">{R(v.receitaBruta)}</span></div>
+                        <div><span className="text-white/80 uppercase text-[9px] block">Deduções (frete, Funrural {R(v.funruralValor)}, etc.):</span><span className="text-base font-black text-orange-200">{R(v.deducoes)}</span></div>
                       </div>
-
                       <div className="grid grid-cols-2 gap-4 border-t border-white/10 pt-3">
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] font-bold block">Faturamento Parceiro Meia:</span>
-                          <span className="text-sm font-bold text-theme-secondary">
-                            R$ {(((Math.max(0, saleFormData.averageWeight - (sellingAnimal.averageWeight || 0)) / 30) * sellingAnimal.quantity * (saleFormData.arrobaPrice || 0)) * (1 - ((saleFormData.partnershipFarmShare !== undefined ? saleFormData.partnershipFarmShare : 50) / 100))).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] font-bold block">Lucro Líquido Ciclo Fazenda:</span>
-                          <span className="text-base font-black text-theme-secondary">
-                            R$ {((((Math.max(0, saleFormData.averageWeight - (sellingAnimal.averageWeight || 0)) / 30) * sellingAnimal.quantity * (saleFormData.arrobaPrice || 0)) * ((saleFormData.partnershipFarmShare !== undefined ? saleFormData.partnershipFarmShare : 50) / 100)) - ((saleFormData.shippingCost || 0) + (saleFormData.funruralCost || 0) + (saleFormData.taxesCost || 0) + (saleFormData.otherSaleCosts || 0))).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                          </span>
-                        </div>
+                        <div><span className="text-white/80 uppercase text-[9px] font-bold block">Parte do parceiro:</span><span className="text-sm font-bold">{R(v.receitaParceiro)}</span></div>
+                        <div><span className="text-white/80 uppercase text-[9px] font-bold block">Lucro líquido da fazenda:</span><span className="text-base font-black">{R(v.lucroLiquido)}</span></div>
                       </div>
                     </>
                   ) : sellingAnimal.type === AnimalType.RENT ? (
                     <>
                       <div className="flex justify-between items-baseline border-b border-white/10 pb-2">
-                        <span className="text-xs uppercase font-medium text-white/80">Tempo Sob Gestão:</span>
-                        <span className="font-bold text-sm">
-                          {Math.max(1, differenceInDays(new Date(saleFormData.saleDate), new Date(sellingAnimal.entryDate)))} dias
-                          <span className="text-[10px] text-theme-secondary font-normal ml-2">
-                            (~ {(differenceInDays(new Date(saleFormData.saleDate), new Date(sellingAnimal.entryDate)) / 30).toFixed(1)} meses)
-                          </span>
-                        </span>
+                        <span className="text-xs uppercase font-medium text-white/80">Tempo sob gestão:</span>
+                        <span className="font-bold text-sm">{v.diasNoLote} dias <span className="text-[10px] text-white/80 font-normal ml-1">(~ {v.meses.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} meses)</span></span>
                       </div>
-
                       <div className="grid grid-cols-2 gap-4 text-xs font-semibold pt-1">
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] block">Faturamento Aluguel Acumulado:</span>
-                          <span className="text-base font-black">
-                            R$ {((sellingAnimal.rentValue || 0) * sellingAnimal.quantity * Math.max(0.1, differenceInDays(new Date(saleFormData.saleDate), new Date(sellingAnimal.entryDate)) / 30)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] block">Deduções Despesas Aluguel:</span>
-                          <span className="text-base font-black text-orange-200">
-                            R$ {((saleFormData.shippingCost || 0) + (saleFormData.funruralCost || 0) + (saleFormData.taxesCost || 0) + (saleFormData.otherSaleCosts || 0)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                          </span>
-                        </div>
+                        <div><span className="text-white/80 uppercase text-[9px] block">Aluguel do período:</span><span className="text-base font-black">{R(v.receitaBruta)}</span></div>
+                        <div><span className="text-white/80 uppercase text-[9px] block">Deduções:</span><span className="text-base font-black text-orange-200">{R(v.deducoes)}</span></div>
                       </div>
-
-                      <div className="grid grid-cols-1 gap-4 border-t border-white/10 pt-3 flex justify-between items-center">
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] font-bold block">Taxa Diária Faturada:</span>
-                          <span className="text-xs">
-                            R$ {(((sellingAnimal.rentValue || 0) * sellingAnimal.quantity) / 30).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} / dia total Lote
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] font-bold block">Lucro Líquido Ciclo Fazenda:</span>
-                          <span className="text-base font-black text-theme-secondary">
-                            R$ {(((sellingAnimal.rentValue || 0) * sellingAnimal.quantity * Math.max(0.1, differenceInDays(new Date(saleFormData.saleDate), new Date(sellingAnimal.entryDate)) / 30)) - ((saleFormData.shippingCost || 0) + (saleFormData.funruralCost || 0) + (saleFormData.taxesCost || 0) + (saleFormData.otherSaleCosts || 0))).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                          </span>
-                        </div>
+                      <div className="border-t border-white/10 pt-3">
+                        <span className="text-white/80 uppercase text-[9px] font-bold block">Lucro líquido:</span>
+                        <span className="text-base font-black">{R(v.lucroLiquido)}</span>
                       </div>
                     </>
                   ) : (
                     <>
                       <div className="flex justify-between items-baseline border-b border-white/10 pb-2">
-                        <span className="text-xs uppercase font-medium text-white/80">Representação em @:</span>
-                        <span className="font-bold text-sm">
-                          {(((saleFormData.averageWeight || 0) / 30) * sellingAnimal.quantity).toLocaleString(undefined, { maximumFractionDigits: 2 })} @ Totais
-                        </span>
+                        <span className="text-xs uppercase font-medium text-white/80">Arrobas (peso vivo ÷ 30):</span>
+                        <span className="font-bold text-sm">{v.arrobasTotais.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} @</span>
                       </div>
-
                       <div className="grid grid-cols-2 gap-4 text-xs font-semibold pt-1">
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] block">Receita Bruta Venda:</span>
-                          <span className="text-base font-black">R$ {((((saleFormData.averageWeight || 0) / 30) * sellingAnimal.quantity) * (saleFormData.arrobaPrice || 0)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                        </div>
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] block">Deduções Totais Venda:</span>
-                          <span className="text-base font-black text-orange-200">R$ {((saleFormData.shippingCost || 0) + (saleFormData.funruralCost || 0) + (saleFormData.taxesCost || 0) + (saleFormData.otherSaleCosts || 0)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                        </div>
+                        <div><span className="text-white/80 uppercase text-[9px] block">Receita bruta:</span><span className="text-base font-black">{R(v.receitaBruta)}</span></div>
+                        <div><span className="text-white/80 uppercase text-[9px] block">Deduções (Funrural {R(v.funruralValor)}):</span><span className="text-base font-black text-orange-200">{R(v.deducoes)}</span></div>
                       </div>
-
                       <div className="grid grid-cols-2 gap-4 border-t border-white/10 pt-3">
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] font-bold block">Lucro Bruto do Lote:</span>
-                          <span className="text-base font-black text-theme-secondary">
-                            R$ {((((((saleFormData.averageWeight || 0) / 30) * sellingAnimal.quantity) * (saleFormData.arrobaPrice || 0))) - ((sellingAnimal.purchasePrice || 0) * sellingAnimal.quantity)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-white/80 uppercase text-[9px] font-bold block">Lucro Líquido Ciclo:</span>
-                          <span className="text-base font-black text-theme-secondary">
-                            R$ {((((((saleFormData.averageWeight || 0) / 30) * sellingAnimal.quantity) * (saleFormData.arrobaPrice || 0))) - ((sellingAnimal.purchasePrice || 0) * sellingAnimal.quantity) - ((saleFormData.shippingCost || 0) + (saleFormData.funruralCost || 0) + (saleFormData.taxesCost || 0) + (saleFormData.otherSaleCosts || 0))).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                          </span>
-                        </div>
+                        <div><span className="text-white/80 uppercase text-[9px] font-bold block">Lucro bruto do lote:</span><span className="text-base font-black">{R(v.lucroBruto)}</span></div>
+                        <div><span className="text-white/80 uppercase text-[9px] font-bold block">Lucro líquido:</span><span className="text-base font-black">{R(v.lucroLiquido)}</span></div>
                       </div>
                     </>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               <div className="pt-4 flex gap-3">
                 <button 
@@ -1221,8 +1133,13 @@ export default function Animals({ animals, onAdd, onDelete, pastures, transactio
                     type="number" step="0.1"
                     className="w-full px-4 py-2 border border-theme rounded-xl focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none font-bold bg-theme-card text-theme-primary"
                     value={formData.averageWeight || ''}
-                    onChange={(e) => setFormData({...formData, averageWeight: Number(e.target.value)})}
+                    onChange={(e) => setFormData({...formData, averageWeight: Number(e.target.value), pesoEstimadoIA: false})}
                   />
+                  {formData.pesoEstimadoIA && (
+                    <p className="text-[10px] text-amber-700 dark:text-amber-300 mt-1 font-semibold">
+                      Peso ESTIMADO pela IA a partir da foto{typeof formData.aiConfidence === 'number' ? ` (confiança informada pela IA: ${Math.round(formData.aiConfidence <= 1 ? formData.aiConfidence * 100 : formData.aiConfidence)}%)` : ''} — não é pesagem. Confira na balança e corrija aqui.
+                    </p>
+                  )}
                 </div>
 
                 {formData.type === AnimalType.OWN && (

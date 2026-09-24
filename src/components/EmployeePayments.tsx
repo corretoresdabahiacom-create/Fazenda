@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal, hojeISO } from '../lib/datas';
 import React, { useState } from 'react';
 import { 
   Plus, Search, Edit3, Trash2, Calendar, User, Briefcase, Banknote, X, 
@@ -39,7 +40,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
 
   // Form states
   const [paymentFormData, setPaymentFormData] = useState<Partial<EmployeePayment>>({
-    date: new Date().toISOString().split('T')[0],
+    date: hojeISO(),
     paymentType: PaymentType.SALARY,
     role: EmployeeRole.COWBOY,
   });
@@ -47,7 +48,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
   const [employeeFormData, setEmployeeFormData] = useState<Partial<Employee>>({
     name: '',
     role: EmployeeRole.COWBOY,
-    admissionDate: new Date().toISOString().split('T')[0],
+    admissionDate: hojeISO(),
     status: 'active',
     noticeDate: '',
     vacationDate: '',
@@ -76,7 +77,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
       employeeName: paymentFormData.employeeName || '',
       role: paymentFormData.role as EmployeeRole,
       paymentType: paymentFormData.paymentType as PaymentType,
-      date: paymentFormData.date || new Date().toISOString().split('T')[0],
+      date: paymentFormData.date || hojeISO(),
       dailyQuantity: paymentFormData.dailyQuantity,
       dailyValue: paymentFormData.dailyValue,
       totalValue: totalValue,
@@ -99,7 +100,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
     setIsPaymentFormOpen(false);
     setEditingPayment(null);
     setPaymentFormData({
-      date: new Date().toISOString().split('T')[0],
+      date: hojeISO(),
       paymentType: PaymentType.SALARY,
       role: EmployeeRole.COWBOY,
     });
@@ -126,7 +127,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
       id: editingEmployee?.id || Date.now().toString(),
       name: employeeFormData.name,
       role: employeeFormData.role as EmployeeRole,
-      admissionDate: employeeFormData.admissionDate || new Date().toISOString().split('T')[0],
+      admissionDate: employeeFormData.admissionDate || hojeISO(),
       status: employeeFormData.status || 'active',
       noticeDate: employeeFormData.noticeDate || undefined,
       vacationDate: employeeFormData.vacationDate || undefined,
@@ -141,7 +142,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
     setEmployeeFormData({
       name: '',
       role: EmployeeRole.COWBOY,
-      admissionDate: new Date().toISOString().split('T')[0],
+      admissionDate: hojeISO(),
       status: 'active',
       noticeDate: '',
       vacationDate: '',
@@ -230,7 +231,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
               setEmployeeFormData({
                 name: '',
                 role: EmployeeRole.COWBOY,
-                admissionDate: new Date().toISOString().split('T')[0],
+                admissionDate: hojeISO(),
                 status: 'active',
                 noticeDate: '',
                 vacationDate: '',
@@ -247,7 +248,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
             onClick={() => {
               setEditingPayment(null);
               setPaymentFormData({
-                date: new Date().toISOString().split('T')[0],
+                date: hojeISO(),
                 paymentType: PaymentType.SALARY,
                 role: EmployeeRole.COWBOY,
                 employeeName: employees.length > 0 ? employees[0].name : '',
@@ -407,7 +408,7 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
                     {payments.filter(pay => pay.employeeName === selectedEmployee.name).length > 0 ? (
                       payments
                         .filter(pay => pay.employeeName === selectedEmployee.name)
-                        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                        .sort((a, b) => dataLocal(b.date).getTime() - dataLocal(a.date).getTime())
                         .map((pay) => (
                           <div key={pay.id} className="flex justify-between items-center bg-theme-card p-2.5 rounded-xl border border-theme text-xs text-theme-primary">
                             <div>
@@ -437,20 +438,33 @@ export default function EmployeePayments({ payments, onAdd, onDelete }: Props) {
       ) : (
         /* Payments Logs list */
         <div className="space-y-4">
+          {(() => {
+            // Só os pagamentos com data no mês corrente (do aparelho).
+            const mes = hojeISO().slice(0, 7);
+            const doMes = payments.filter(p => (p.date || '').slice(0, 7) === mes);
+            const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+            const diarias = doMes
+              .filter(p => p.paymentType === PaymentType.DAILY)
+              .reduce((acc, p) => acc + (p.dailyQuantity || 0), 0);
+            const rotuloMes = `${mes.slice(5, 7)}/${mes.slice(0, 4)}`;
+            return (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-theme-card border border-theme p-5 rounded-2xl text-theme-primary">
-              <div className="text-xs text-theme-secondary uppercase font-bold tracking-wider mb-1">Mês Atual</div>
-              <div className="text-2xl font-black text-theme-primary">R$ {payments.reduce((acc, p) => acc + p.totalValue, 0).toLocaleString()}</div>
+              <div className="text-xs text-theme-secondary uppercase font-bold tracking-wider mb-1">Pago no mês ({rotuloMes})</div>
+              <div className="text-2xl font-black text-theme-primary">{brl(doMes.reduce((acc, p) => acc + (p.totalValue || 0), 0))}</div>
+              <div className="text-[10px] text-theme-secondary mt-1">{doMes.length} pagamento(s)</div>
             </div>
             <div className="bg-theme-card border border-theme p-5 rounded-2xl text-theme-primary">
-              <div className="text-xs text-theme-secondary uppercase font-bold tracking-wider mb-1">Qtd. Diárias Pagas</div>
-              <div className="text-2xl font-black text-blue-700 dark:text-blue-300">{payments.filter(p => p.paymentType === PaymentType.DAILY).length} diárias</div>
+              <div className="text-xs text-theme-secondary uppercase font-bold tracking-wider mb-1">Diárias pagas no mês</div>
+              <div className="text-2xl font-black text-blue-700 dark:text-blue-300">{diarias.toLocaleString('pt-BR')} diária(s)</div>
             </div>
             <div className="bg-theme-card border border-theme p-5 rounded-2xl text-theme-primary">
-              <div className="text-xs text-theme-secondary uppercase font-bold tracking-wider mb-1">Total Salários</div>
-              <div className="text-2xl font-black text-theme-secondary">R$ {payments.filter(p => p.paymentType === PaymentType.SALARY).reduce((acc, p) => acc + p.totalValue, 0).toLocaleString()}</div>
+              <div className="text-xs text-theme-secondary uppercase font-bold tracking-wider mb-1">Salários no mês</div>
+              <div className="text-2xl font-black text-theme-secondary">{brl(doMes.filter(p => p.paymentType === PaymentType.SALARY).reduce((acc, p) => acc + (p.totalValue || 0), 0))}</div>
             </div>
           </div>
+            );
+          })()}
 
           <div className="bg-theme-card rounded-3xl border border-theme overflow-hidden shadow-sm text-theme-primary">
             <div className="overflow-x-auto">

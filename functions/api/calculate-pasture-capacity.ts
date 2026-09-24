@@ -61,35 +61,28 @@ Format your response strictly as a JSON object matching this schema:
   "justification": "string"
 }`;
 
-    const fallbackResponseTemplate = JSON.stringify({
-      capacityAguas: Math.round(size * 2),
-      capacitySeca: Math.round(size * 0.6),
-      justification: `Cálculo estimado para ${size} ha com pasto do tipo ${grassTypes.join(', ')}. No período das águas recomenda-se taxa de lotação semi-intensiva para atingir o objetivo de ${objective}. Na seca, recomenda-se suplementação proteico-energética para manter o ganho de peso sem degradar a pastagem.`
-    });
+    // Resposta de reserva só para o cliente de IA saber que nada veio
+    // (marca __reserva). Não há mais "cálculo conservador" de 2 e 0,6
+    // cabeças/ha: era um número fixo apresentado como estimativa.
+    const semResposta = JSON.stringify({ __reserva: true });
+    const parsedResult = await generateText(payloadPrompt, semResposta, env);
 
-    const parsedResult = await generateText(payloadPrompt, fallbackResponseTemplate, env);
-
-    // Checagem de sanidade da resposta da IA. Todo o resto do app tem
-    // faixas de plausibilidade; aqui o número ia direto para a tela.
-    // Limites generosos: até 12 cab/ha nas águas (bezerros em capim de
-    // alta produção, rotacionado) e até 5 cab/ha na seca, e a seca nunca
-    // acima das águas. Fora disso, usa o cálculo conservador de reserva.
-    const fallback = JSON.parse(fallbackResponseTemplate);
+    // Checagem de sanidade da resposta da IA: até 12 cab/ha nas águas e
+    // até 5 cab/ha na seca, e a seca nunca acima das águas.
     const aguas = Math.round(Number((parsedResult as any)?.capacityAguas));
     const seca = Math.round(Number((parsedResult as any)?.capacitySeca));
     const veioDaReserva = (parsedResult as any)?.__reserva === true;
     const plausivel = !veioDaReserva && Number.isFinite(aguas) && Number.isFinite(seca)
       && aguas >= 0 && seca >= 0
       && aguas <= size * 12 && seca <= size * 5 && seca <= aguas;
-    const resultado = plausivel
-      ? { ...(parsedResult as any), capacityAguas: aguas, capacitySeca: seca }
-      : {
-          ...fallback,
-          estimativaConservadora: true,
-          justification: veioDaReserva
-            ? `${fallback.justification} (IA indisponível no momento — este é um cálculo conservador padrão, não uma análise do seu pasto.)`
-            : `${fallback.justification} (A estimativa automática veio fora da faixa plausível e foi substituída por este cálculo conservador.)`,
-        };
+    if (!plausivel) {
+      return new Response(JSON.stringify({
+        error: veioDaReserva
+          ? 'A IA não está disponível agora. Informe a capacidade manualmente.'
+          : 'A estimativa da IA veio fora da faixa plausível e foi descartada. Informe a capacidade manualmente.',
+      }), { status: 422, headers: { "Content-Type": "application/json" } });
+    }
+    const resultado = { ...(parsedResult as any), capacityAguas: aguas, capacitySeca: seca };
 
     return new Response(JSON.stringify(resultado), {
       headers: { "Content-Type": "application/json" }

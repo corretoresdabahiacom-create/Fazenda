@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { hojeLocalISO } from '../lib/dataCotacao';
+import { dataLocal, hojeISO } from '../lib/datas';
 import React, { useState } from 'react';
 import { 
   Plus, Search, Edit3, Trash2, Calendar, FileText, Banknote, Tag, X, 
@@ -39,7 +39,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
 
   // Form states
   const [formData, setFormData] = useState<Partial<Expense>>({
-    date: new Date().toISOString().split('T')[0],
+    date: hojeISO(),
     dueDate: '',
     type: ExpenseType.OTHER,
     description: '',
@@ -81,7 +81,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
 
   // Handlers
   const VAZIO_DESPESA: Partial<Expense> = {
-    date: hojeLocalISO(), dueDate: '', type: ExpenseType.OTHER,
+    date: hojeISO(), dueDate: '', type: ExpenseType.OTHER,
     description: '', provider: '', value: 0, observation: '',
   };
   const VAZIO_FIXA: Partial<FixedExpense> = { description: '', dueDate: '5', value: 0, expenseType: 'Energia' };
@@ -94,7 +94,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
       // como "vencida" na Central de Obrigações.
       ...(editingExpense || {}),
       id: editingExpense?.id || Date.now().toString(),
-      date: formData.date || new Date().toISOString().split('T')[0],
+      date: formData.date || hojeISO(),
       dueDate: formData.dueDate,
       type: formData.type as any,
       description: formData.description || '',
@@ -107,7 +107,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
     setIsFormOpen(false);
     setEditingExpense(null);
     setFormData({
-      date: new Date().toISOString().split('T')[0],
+      date: hojeISO(),
       dueDate: '',
       type: ExpenseType.OTHER,
       description: '',
@@ -299,7 +299,7 @@ export default function Expenses({ expenses, onAdd, onDelete }: Props) {
                       </div>
                     </td>
                     <td className="px-6 py-4">
-                      <div className={`font-bold text-xs ${e.dueDate && new Date(e.dueDate) < new Date() ? 'text-orange-600' : 'text-theme-primary'}`}>
+                      <div className={`font-bold text-xs ${e.dueDate && dataLocal(e.dueDate) < new Date() ? 'text-orange-600' : 'text-theme-primary'}`}>
                         {e.dueDate ? format(new Date(e.dueDate + 'T12:00:00'), 'dd/MM/yyyy') : '-'}
                       </div>
                     </td>

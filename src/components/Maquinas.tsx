@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useState } from 'react';
 import { Plus, Trash2, X, Tractor, Wrench } from 'lucide-react';
 import { Machine, MachineType, MaintenanceRecord, MaintenanceType } from '../types';
@@ -206,7 +207,7 @@ function ManutencaoTab({ records, machines, onSave, onDelete }: {
           <tbody className="divide-y divide-theme">
             {[...records].sort((a, b) => b.date.localeCompare(a.date)).map((r) => (
               <tr key={r.id}>
-                <td className="p-3 text-theme-secondary">{format(new Date(r.date), 'dd/MM/yyyy')}</td>
+                <td className="p-3 text-theme-secondary">{format(dataLocal(r.date), 'dd/MM/yyyy')}</td>
                 <td className="p-3 font-bold text-theme-primary">{machineName(r.machineId)}</td>
                 <td className="p-3 text-theme-secondary">{r.type}</td>
                 <td className="p-3 text-theme-secondary">{r.description || '—'}</td>

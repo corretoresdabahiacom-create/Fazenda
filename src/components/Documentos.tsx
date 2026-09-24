@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { dataLocal } from '../lib/datas';
 import React, { useState } from 'react';
 import { Plus, Trash2, X, FileText, Download, AlertTriangle, Upload } from 'lucide-react';
 import { FarmDocument, DocumentCategory } from '../types';
@@ -67,7 +68,7 @@ export default function Documentos({ documents, saveDocument, deleteDocument }: 
   const today = new Date();
   const expiringSoon = documents.filter(d => {
     if (!d.expirationDate) return false;
-    return differenceInCalendarDays(new Date(d.expirationDate), today) <= 30;
+    return differenceInCalendarDays(dataLocal(d.expirationDate), today) <= 30;
   });
 
   return (
@@ -83,7 +84,7 @@ export default function Documentos({ documents, saveDocument, deleteDocument }: 
             <AlertTriangle size={14} /> Vencendo em até 30 dias
           </p>
           {expiringSoon.map(d => (
-            <p key={d.id} className="text-xs text-orange-700 dark:text-orange-300">{d.title}: vence em {format(new Date(d.expirationDate!), 'dd/MM/yyyy')}</p>
+            <p key={d.id} className="text-xs text-orange-700 dark:text-orange-300">{d.title}: vence em {format(dataLocal(d.expirationDate!), 'dd/MM/yyyy')}</p>
           ))}
         </div>
       )}
@@ -104,7 +105,7 @@ export default function Documentos({ documents, saveDocument, deleteDocument }: 
               </div>
               <FileText size={18} className="text-theme-secondary shrink-0" />
             </div>
-            {d.expirationDate && <p className="text-xs text-theme-secondary">Validade: {format(new Date(d.expirationDate), 'dd/MM/yyyy')}</p>}
+            {d.expirationDate && <p className="text-xs text-theme-secondary">Validade: {format(dataLocal(d.expirationDate), 'dd/MM/yyyy')}</p>}
             {d.fileName && <p className="text-xs text-theme-secondary truncate">{d.fileName}</p>}
             <div className="flex gap-3 pt-2">
               {d.fileUrl && (

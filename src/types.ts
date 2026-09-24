@@ -40,6 +40,14 @@ export interface Property {
   };
   partnerName?: string; // para tipo "Parceiro" ou "Arrendamento"
   createdAt: string;
+  // Mapa da fazenda (imagem JPEG em base64) e ocorrências marcadas nele.
+  // Ausente = ainda não gravado nesta propriedade.
+  mapaUrl?: string;
+  mapaArquivo?: string;
+  ocorrenciasMapa?: OccurrencePin[];
+  // true = pinos já posicionados/conferidos no layout em que o pino fica
+  // preso à imagem (antes a posição dependia do tamanho da tela).
+  mapaPinosConferidos?: boolean;
 }
 
 export enum PaymentType {
@@ -156,9 +164,18 @@ export interface Animal {
   exitForecast?: string;
   exitDate?: string;
   averageWeight: number;
+  /** Peso médio por cabeça NA ENTRADA do lote. averageWeight é trocado a
+   *  cada pesagem; sem este campo, o ganho da venda a Meia era contado a
+   *  partir da última pesagem, não da entrada. */
+  entryWeight?: number;
+  // true = o peso de entrada foi a estimativa da IA pela foto, não balança.
+  entryWeightEstimadoIA?: boolean;
   weightHistory?: { date: string; weight: number }[];
   aiTechnicalNote?: string;
   aiConfidence?: number;
+  /** true quando o peso veio da leitura por FOTO (IA) e o produtor não o
+   *  corrigiu — a tela marca como estimativa. */
+  pesoEstimadoIA?: boolean;
   arrobaValue?: number;
   costs: number;
   profit?: number;
@@ -175,7 +192,9 @@ export interface Animal {
     averageWeight: number;
     buyerName?: string;
     shippingCost?: number;
-    funruralCost?: number;
+    funruralCost?: number; // em R$ (calculado do percentual)
+    funruralPct?: number;  // percentual informado na venda
+    entryWeightUsed?: number; // peso de referência usado no ganho da Meia
     taxesCost?: number;
     otherSaleCosts?: number;
     totalSaleValue: number;
