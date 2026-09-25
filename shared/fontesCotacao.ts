@@ -157,7 +157,24 @@ export type EventoAuditoria =
   | 'PERMISSION_CHANGED' | 'INVITE_CREATED' | 'INVITE_CANCELLED' | 'INVITE_ACCEPTED'
   | 'PASSWORD_CREATED' | 'TERM_ACCEPTED' | 'USER_CREATED' | 'USER_DISABLED'
   | 'PRICE_CREATED' | 'PRICE_UPDATED' | 'PRICE_DELETED' | 'PRICE_RESTORED' | 'ADMIN_OVERRIDE'
-  | 'ACCESS_DENIED';
+  | 'ACCESS_DENIED'
+  // Primeira verificação (vinda de "pendente") e inativação têm nome próprio;
+  // COMPANY_REACTIVATED é só a volta de suspensa/inativa.
+  | 'COMPANY_VERIFIED' | 'COMPANY_INACTIVATED'
+  // Produto/praça do catálogo criado, alterado ou apagado (muda o que as
+  // empresas podem publicar); auditores habilitados/revogados.
+  | 'CATALOG_CHANGED' | 'AUDITOR_ADDED' | 'AUDITOR_REMOVED';
+
+/** Perfil AUDITOR: só lê (empresas, convites, usuários, cotações, histórico e auditoria). */
+export interface AuditorFonte {
+  uid: string;
+  email: string;
+  ativo: boolean;
+  criadoEm: string;
+  criadoPorUid: string;
+  revogadoEm?: string;
+  revogadoPorUid?: string;
+}
 
 export interface RegistroAuditoria {
   id: string;

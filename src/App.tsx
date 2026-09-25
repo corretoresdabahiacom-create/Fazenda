@@ -74,6 +74,8 @@ import FarmMap from './components/FarmMap';
 import ObligationsDrawer from './components/ObligationsDrawer';
 import HelpScreen from './components/HelpScreen';
 import AdminPanel from './components/AdminPanel';
+import AdminFontesVerificadas from './components/AdminFontesVerificadas';
+import { useAuditorFonte } from './lib/useAuditorFonte';
 import Logo from './components/Logo';
 import Cotacoes from './components/Cotacoes';
 import AvisoLegalCotacoes from './components/AvisoLegalCotacoes';
@@ -242,6 +244,8 @@ export default function App() {
   // Vínculo com empresa-fonte de cotação: mostra "Minhas cotações (fonte)"
   // no menu só para quem tem vínculo ativo.
   const usuarioFonte = useUsuarioFonte(user?.uid);
+  // Perfil AUDITOR das fontes (só leitura), habilitado pelo admin.
+  const auditorFonte = useAuditorFonte(user?.uid);
 
   useEffect(() => {
     if (!user?.uid) {
@@ -534,7 +538,8 @@ export default function App() {
   };
 
   if (conviteToken) {
-    return <AtivarConviteFonte token={conviteToken} onConcluir={sairDoConvite} onIrParaLogin={sairDoConvite} />;
+    // Ativou: já abre "Minhas cotações (fonte)".
+    return <AtivarConviteFonte token={conviteToken} onConcluir={() => { sairDoConvite(); setActiveView('fonte-cotacoes' as View); }} onIrParaLogin={sairDoConvite} />;
   }
 
   if (loading) {
@@ -880,6 +885,9 @@ export default function App() {
   }
 
   const isBootstrapAdmin = isAdminEmail(user?.email, user?.emailVerified);
+  if (auditorFonte && !isBootstrapAdmin) {
+    todosNavItems.push({ id: 'auditoria-fontes', label: 'Auditoria (fontes)', icon: ShieldAlert });
+  }
   if (isBootstrapAdmin) {
     todosNavItems.push({ id: 'admin-panel', label: 'Painel Admin', icon: ShieldAlert });
   }
@@ -975,7 +983,12 @@ export default function App() {
         return <AdminPanel adminEmail={user?.email || ''} />;
       case 'minha-assinatura':
         return <MinhaAssinatura uid={user?.uid || ''} />;
+      case 'auditoria-fontes':
+        if (!auditorFonte && !isBootstrapAdmin) return <div className="p-6 text-sm text-theme-secondary">Acesso só para auditores habilitados pelo administrador.</div>;
+        return <div className="max-w-5xl mx-auto"><AdminFontesVerificadas modo="auditor" /></div>;
       case 'fonte-cotacoes':
+        // undefined = vínculo ainda carregando (não dizer "não está ativo" antes da hora).
+        if (usuarioFonte === undefined) return <div className="p-6 text-sm text-theme-secondary">Carregando...</div>;
         if (!usuarioFonte || !usuarioFonte.ativo) return <div className="p-6 text-sm text-theme-secondary">Seu acesso de fonte de cotação não está ativo.</div>;
         return <PainelFonteCotacao uid={user?.uid || ''} usuario={usuarioFonte} />;
       case 'dashboard': 

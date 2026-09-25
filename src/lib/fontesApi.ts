@@ -13,7 +13,7 @@
 import { authFetch } from './authFetch';
 import type {
   EmpresaFonte, ConviteFonte, UsuarioFonte, RegistroAuditoria, StatusEmpresa, PapelFonte,
-  DadosCotacaoEntrada, CotacaoFonte,
+  DadosCotacaoEntrada, CotacaoFonte, AuditorFonte,
 } from '../../shared/fontesCotacao';
 
 /** Erro de endpoint com o status HTTP e o corpo (para campos como precisaLogin). */
@@ -58,6 +58,8 @@ export interface ListaAdminFontes {
   auditoria: RegistroAuditoria[];
   /** Eventos ACCESS_DENIED (tentativas negadas), separados. Pode não vir. */
   auditoriaNegados?: RegistroAuditoria[];
+  /** Perfis AUDITOR (só leitura). Pode não vir. */
+  auditores?: AuditorFonte[];
 }
 
 const ADMIN = '/api/admin-fontes';
@@ -74,6 +76,31 @@ export const adminFontes = {
     postar<{ ok: true }>(ADMIN, { acao: 'cancelarConvite', conviteId }, true),
   revogarUsuario: (uid: string, motivo: string) =>
     postar<{ ok: true }>(ADMIN, { acao: 'revogarUsuario', uid, motivo }, true),
+  adicionarAuditor: (email: string) =>
+    postar<{ ok: true; semAlteracao?: boolean }>(ADMIN, { acao: 'adicionarAuditor', email }, true),
+  removerAuditor: (uid: string, motivo: string) =>
+    postar<{ ok: true }>(ADMIN, { acao: 'removerAuditor', uid, motivo }, true),
+};
+
+// ---------- Auditor (só leitura) ----------
+
+export const auditoriaFontes = {
+  listar: () => postar<ListaAdminFontes>('/api/auditoria-fontes', { acao: 'listar' }, true),
+};
+
+// ---------- Catálogo de produtos e praças (admin, com auditoria) ----------
+
+const CATALOGO = '/api/admin-catalogo';
+
+export const adminCatalogo = {
+  salvarProduto: (id: string | undefined, item: { nome: string; categoria: string; icone: string }) =>
+    postar<{ ok: true; id: string }>(CATALOGO, { acao: 'salvarProduto', id, item }, true),
+  excluirProduto: (id: string) =>
+    postar<{ ok: true; empresasAfetadas: number }>(CATALOGO, { acao: 'excluirProduto', id }, true),
+  salvarLocalizacao: (id: string | undefined, item: { pais: string; estado: string; local: string; tipoLocal: string }) =>
+    postar<{ ok: true; id: string }>(CATALOGO, { acao: 'salvarLocalizacao', id, item }, true),
+  excluirLocalizacao: (id: string) =>
+    postar<{ ok: true; empresasAfetadas: number }>(CATALOGO, { acao: 'excluirLocalizacao', id }, true),
 };
 
 // ---------- Convite (sem login) ----------

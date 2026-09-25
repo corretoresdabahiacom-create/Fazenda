@@ -29,6 +29,7 @@ import {
 } from '../lib/cotacoesFonteFiltros';
 import { ufDeTexto } from './AdminNotificationsBanner';
 import { useVersoesCotacao, ListaVersoesFonte } from './HistoricoCotacaoFonte';
+import ModalFonte from './ModalFonte';
 
 const campo = 'w-full px-3 py-2 rounded-xl border border-theme bg-theme-card text-theme-primary text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]';
 const rotulo = 'block text-xs font-bold text-theme-secondary mb-1';
@@ -324,7 +325,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
       {/* Erro de publicar/excluir aparece DENTRO do cartão de confirmação ou
           da janela de motivo (aqui ficaria atrás dela / fora da tela). */}
       {mensagem && (mensagem.tipo === 'ok' || (modo === 'lista' && !acaoMotivo)) && (
-        <p className={`text-sm rounded-xl p-3 border ${mensagem.tipo === 'ok'
+        <p role={mensagem.tipo === 'ok' ? 'status' : 'alert'} className={`text-sm rounded-xl p-3 border ${mensagem.tipo === 'ok'
           ? 'bg-green-50 dark:bg-green-950/30 border-green-200 dark:border-green-800 text-green-800 dark:text-green-300'
           : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300'}`}>
           {mensagem.texto}
@@ -432,7 +433,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
             </div>
           )}
           {errosForm.length > 0 && (
-            <ul className="text-sm text-red-700 dark:text-red-400 list-disc pl-5">
+            <ul role="alert" className="text-sm text-red-700 dark:text-red-400 list-disc pl-5">
               {errosForm.map((e, i) => <li key={i}>{e}</li>)}
             </ul>
           )}
@@ -556,11 +557,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
 
       {/* ---------- Excluir / restaurar com motivo ---------- */}
       {acaoMotivo && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-theme-card rounded-t-2xl sm:rounded-2xl w-full sm:max-w-md p-4 space-y-3 border border-theme">
-            <h3 className="font-bold text-theme-primary">
-              {acaoMotivo.tipo === 'excluir' ? 'Excluir cotação' : 'Restaurar cotação'}
-            </h3>
+        <ModalFonte titulo={acaoMotivo.tipo === 'excluir' ? 'Excluir cotação' : 'Restaurar cotação'} onClose={() => { if (!enviando) { setAcaoMotivo(null); setMensagem(null); } }}>
             <p className="text-sm text-theme-secondary">
               {acaoMotivo.cot.produtoNome} — {acaoMotivo.cot.praca}. {acaoMotivo.tipo === 'excluir' ? 'Ela sai da tela pública, mas o histórico continua guardado.' : 'Ela volta a aparecer na tela pública.'}
             </p>
@@ -575,8 +572,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
               </button>
               <button onClick={() => { setAcaoMotivo(null); setMensagem(null); }} disabled={enviando} className={btnSec}>Cancelar</button>
             </div>
-          </div>
-        </div>
+        </ModalFonte>
       )}
 
       <p className="text-[11px] text-theme-secondary flex items-center gap-1">

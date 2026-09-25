@@ -33,5 +33,12 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {
+      "collectionGroup": "limiteConvite",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
+    }
+  ]
 }

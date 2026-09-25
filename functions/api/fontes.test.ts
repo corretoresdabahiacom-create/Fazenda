@@ -29,6 +29,9 @@ import { paraCampos, deCampos, sha256Hex } from './_fontesFirestore';
 import { onRequestPost as cotacoesPost } from './fonte-cotacoes';
 import { onRequestPost as convitePost } from './fonte-convite';
 import { onRequestPost as adminPost } from './admin-fontes';
+import { onRequestPost as auditoriaPost } from './auditoria-fontes';
+import { onRequestPost as catalogoPost } from './admin-catalogo';
+import { LIMITE_CONVITE_POR_HORA } from './fonte-convite';
 import { TERMO_FONTE_VERSAO, TERMO_FONTE_TEXTO } from '../../shared/fontesCotacao';
 
 const BASE = `projects/p/databases/${DATABASE_ID}/documents`;
@@ -60,6 +63,7 @@ function casa(filtro: any, dados: Record<string, any>): boolean {
   const f = filtro.fieldFilter;
   const valor = deCampos({ v: f.value }).v, campo = dados[f.field.fieldPath];
   if (f.op === 'GREATER_THAN_OR_EQUAL') return campo !== undefined && String(campo) >= String(valor);
+  if (f.op === 'ARRAY_CONTAINS') return Array.isArray(campo) && campo.some(x => JSON.stringify(x) === JSON.stringify(valor));
   return f.op === 'EQUAL' && JSON.stringify(campo) === JSON.stringify(valor);
 }
 
@@ -87,26 +91,36 @@ async function fetchFalso(url: string, init: any = {}): Promise<Response> {
     return resposta(200, lista.map(([n, d]) => ({ document: { name: n, fields: d.fields, updateTime: d.updateTime } })));
   }
   if (url.endsWith(':commit')) {
-    { const f = antesDoCommit; antesDoCommit = null; f?.(); }
+    // O contador de tentativas do convite não conta como "o commit" dos testes.
+    const soContador = corpo.writes.every((w: any) => String(w.update?.name || '').includes('/limiteConvite/'));
+    if (!soContador) { const f = antesDoCommit; antesDoCommit = null; f?.(); }
     const copia = new Map(docs);
+    const transformacoes: any[][] = [];
     for (const w of corpo.writes) {
       const n = w.update?.name ?? w.delete, atual = copia.get(n), pre = w.currentDocument;
       if (pre?.exists === false && atual) return resposta(409, { error: { status: 'ALREADY_EXISTS' } });
       if (pre?.exists === true && !atual) return resposta(404, { error: { status: 'NOT_FOUND' } });
       if (pre?.updateTime && atual?.updateTime !== pre.updateTime) return resposta(400, { error: { status: 'FAILED_PRECONDITION' } });
-      if (w.delete) { copia.delete(n); continue; }
+      if (w.delete) { copia.delete(n); transformacoes.push([]); continue; }
       let fields: Record<string, any>;
       if (w.updateMask) {
         fields = { ...(atual?.fields || {}) };
         for (const c of w.updateMask.fieldPaths) { if (c in w.update.fields) fields[c] = w.update.fields[c]; else delete fields[c]; }
       } else fields = w.update.fields;
+      const resultados: any[] = [];
+      for (const t of w.updateTransforms || []) {
+        const antes = Number(fields[t.fieldPath]?.integerValue || 0), soma = antes + Number(t.increment.integerValue);
+        fields[t.fieldPath] = { integerValue: String(soma) };
+        resultados.push({ integerValue: String(soma) });
+      }
+      transformacoes.push(resultados);
       // Como no Firestore: escrita que não muda nada mantém o updateTime.
       const mudou = !atual || JSON.stringify(atual.fields) !== JSON.stringify(fields);
       copia.set(n, { fields, updateTime: mudou ? novoTempo() : atual!.updateTime });
     }
     docs = copia;
     commits.push(corpo.writes);
-    return resposta(200, { writeResults: corpo.writes.map(() => ({})) });
+    return resposta(200, { writeResults: transformacoes.map(r => (r.length ? { transformResults: r } : {})) });
   }
   if (url.includes('identitytoolkit') && url.endsWith(':lookup')) {
     chamadasAuth.push({ tipo: 'lookup', corpo });
@@ -747,5 +761,79 @@ describe('admin-fontes', () => {
     const r = await (await chamar(adminPost, { acao: 'listar' })).json() as any;
     expect(r.auditoria.map((e: any) => e.id)).toEqual(['e1']);
     expect(r.auditoriaNegados).toHaveLength(50);
+  });
+});
+
+// ====================================================================
+describe('P3: eventos de status, auditor, catálogo e limite do convite', () => {
+  it('primeira verificação = COMPANY_VERIFIED; inativar = COMPANY_INACTIVATED; voltar de suspensa = COMPANY_REACTIVATED', async () => {
+    comoAdmin();
+    semear('fontesCotacao/P', empresaBase('P', { status: 'PENDING', cnpj: '19131243000197' }));
+    expect((await chamar(adminPost, { acao: 'alterarStatusEmpresa', empresaId: 'P', status: 'VERIFIED', motivo: 'Documentos ok' })).status).toBe(200);
+    expect((await chamar(adminPost, { acao: 'alterarStatusEmpresa', empresaId: 'P', status: 'INACTIVE', motivo: 'Encerrou' })).status).toBe(200);
+    expect((await chamar(adminPost, { acao: 'alterarStatusEmpresa', empresaId: 'P', status: 'VERIFIED', motivo: 'Voltou' })).status).toBe(200);
+    expect(tipos()).toEqual(['COMPANY_VERIFIED', 'COMPANY_INACTIVATED', 'COMPANY_REACTIVATED']);
+  });
+
+  it('auditor: admin habilita por e-mail; auditor só lê; revogado perde o acesso', async () => {
+    contas.set('aud@x.com', { localId: 'uAud' });
+    comoUsuario('uAud', 'aud@x.com');
+    expect((await chamar(auditoriaPost, { acao: 'listar' })).status).toBe(403);
+    comoAdmin();
+    expect((await chamar(adminPost, { acao: 'adicionarAuditor', email: 'semconta@x.com' })).status).toBe(404);
+    expect((await chamar(adminPost, { acao: 'adicionarAuditor', email: 'AUD@x.com' })).status).toBe(200);
+    expect(ler('auditoresFonte/uAud')).toMatchObject({ uid: 'uAud', email: 'aud@x.com', ativo: true, criadoPorUid: 'adm' });
+    comoUsuario('uAud', 'aud@x.com');
+    const r = await chamar(auditoriaPost, { acao: 'listar' });
+    expect(r.status).toBe(200);
+    const corpo = await r.json() as any;
+    expect(corpo.empresas.length).toBeGreaterThan(0);
+    expect(corpo.auditoria.map((e: any) => e.evento)).toContain('AUDITOR_ADDED');
+    // Nenhuma ação de escrita existe para o auditor.
+    expect((await chamar(auditoriaPost, { acao: 'salvarEmpresa' })).status).toBe(400);
+    expect((await chamar(adminPost, { acao: 'listar' })).status).toBe(403);
+    comoAdmin();
+    expect((await chamar(adminPost, { acao: 'removerAuditor', uid: 'uAud' })).status).toBe(400); // sem motivo
+    expect((await chamar(adminPost, { acao: 'removerAuditor', uid: 'uAud', motivo: 'Fim do contrato' })).status).toBe(200);
+    comoUsuario('uAud', 'aud@x.com');
+    expect((await chamar(auditoriaPost, { acao: 'listar' })).status).toBe(403);
+    expect(tipos()).toEqual(expect.arrayContaining(['AUDITOR_ADDED', 'AUDITOR_REMOVED']));
+  });
+
+  it('catálogo: só admin; salvar grava item + CATALOG_CHANGED no mesmo commit', async () => {
+    comoUsuario('uA');
+    expect((await chamar(catalogoPost, { acao: 'salvarProduto', item: { nome: 'X', categoria: 'Y', icone: 'z' } })).status).toBe(403);
+    comoAdmin();
+    const r = await chamar(catalogoPost, { acao: 'salvarProduto', id: 'p1', item: { nome: 'Boi gordo (padrão)', categoria: 'Pecuária', icone: 'x' } });
+    expect(r.status).toBe(200);
+    expect(ler('cotacoesManuais_produtos/p1')).toEqual({ nome: 'Boi gordo (padrão)', categoria: 'Pecuária', icone: 'x' });
+    expect(commits).toHaveLength(1);
+    const ev = eventos().find(e => e.evento === 'CATALOG_CHANGED')!;
+    expect(ev).toMatchObject({ alvo: 'cotacoesManuais_produtos/p1', antes: { nome: 'Boi gordo' }, depois: { nome: 'Boi gordo (padrão)' } });
+    // A e B autorizam p1: a renomeação registra as empresas afetadas.
+    expect(ev.depois.empresasAfetadas).toEqual(expect.arrayContaining(['A', 'B']));
+    expect((await chamar(catalogoPost, { acao: 'salvarLocalizacao', item: { pais: 'Brasil', estado: 'Bahia', local: 'Jequié', tipoLocal: 'outro' } })).status).toBe(400);
+  });
+
+  it('catálogo: apagar item autorizado tira das empresas com PERMISSION_CHANGED de cada uma', async () => {
+    comoAdmin();
+    const r = await chamar(catalogoPost, { acao: 'excluirLocalizacao', id: 'l1' });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ empresasAfetadas: 3 });
+    expect(ler('cotacoesManuais_localizacoes/l1')).toBeNull();
+    for (const e of ['A', 'B', 'S']) expect(ler(`fontesCotacao/${e}`)!.pracasAutorizadas).toEqual([]);
+    expect(tipos().filter(t => t === 'PERMISSION_CHANGED')).toHaveLength(3);
+    expect(tipos()).toContain('CATALOG_CHANGED');
+  });
+
+  it(`convite: mais de ${LIMITE_CONVITE_POR_HORA} tentativas por hora do mesmo IP → 429`, async () => {
+    for (let i = 0; i < LIMITE_CONVITE_POR_HORA; i++) {
+      expect((await chamar(convitePost, { acao: 'verificar', token: 'x'.repeat(43) })).status).toBe(200);
+    }
+    const r = await chamar(convitePost, { acao: 'verificar', token: 'x'.repeat(43) });
+    expect(r.status).toBe(429);
+    // Outro IP não é afetado; o IP não é gravado em texto.
+    expect((await chamar(convitePost, { acao: 'verificar', token: 'x'.repeat(43) }, { headers: { 'CF-Connecting-IP': '198.51.100.7' } })).status).toBe(200);
+    expect(JSON.stringify([...docs.keys()])).not.toContain('203.0.113.9');
   });
 });

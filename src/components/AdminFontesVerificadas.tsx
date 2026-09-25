@@ -7,10 +7,13 @@
 // cotação, convites, usuários e trilha de auditoria. Tudo passa pelo
 // servidor (/api/admin-fontes), que grava e registra a auditoria.
 
-import type { FormEvent, ReactNode } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Edit3, X, Copy, Send, Ban, RefreshCw, BadgeCheck, UserX } from 'lucide-react';
-import { adminFontes, type ListaAdminFontes } from '../lib/fontesApi';
+import { adminFontes, auditoriaFontes, type ListaAdminFontes } from '../lib/fontesApi';
+import { auth } from '../lib/firebase';
+import Modal from './ModalFonte';
+import AdminCotacoesFonte from './AdminCotacoesFonte';
 import { mensagemDeErro } from '../lib/mensagemErro';
 import { useCatalogoCotacoes } from '../lib/useCatalogoCotacoes';
 import { dataHoraBR, jsonCurto } from '../lib/cotacoesFonteFiltros';
@@ -62,9 +65,17 @@ const FORM_VAZIO: FormEmpresa = {
   respNome: '', respCargo: '', respEmail: '', respTelefone: '',
 };
 
-type Secao = 'empresas' | 'convites' | 'usuarios' | 'auditoria';
+type Secao = 'empresas' | 'convites' | 'usuarios' | 'cotacoes' | 'auditoria' | 'auditores';
 
-export default function AdminFontesVerificadas() {
+/**
+ * modo "auditor": mesma tela, SÓ LEITURA — dados de /api/auditoria-fontes e
+ * nenhum botão que grava (o servidor também não aceita escrita do auditor).
+ */
+export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'admin' | 'auditor' }) {
+  const soLeitura = modo === 'auditor';
+  const formRef = useRef<HTMLFormElement>(null);
+  const [emailAuditor, setEmailAuditor] = useState('');
+  const [removerAud, setRemoverAud] = useState<{ uid: string; email: string } | null>(null);
   const { produtos, localizacoes, carregado: catalogoCarregado } = useCatalogoCotacoes();
   const [dados, setDados] = useState<ListaAdminFontes | null>(null);
   const [carregando, setCarregando] = useState(true);
@@ -84,15 +95,18 @@ export default function AdminFontesVerificadas() {
   const carregar = useCallback(async () => {
     setCarregando(true);
     try {
-      setDados(await adminFontes.listar());
+      setDados(await (soLeitura ? auditoriaFontes.listar() : adminFontes.listar()));
       setErro(null);
     } catch (err) {
       setErro(mensagemDeErro(err, 'Não foi possível carregar as fontes verificadas.'));
     } finally {
       setCarregando(false);
     }
-  }, []);
+  }, [soLeitura]);
   useEffect(() => { carregar(); }, [carregar]);
+  // Abrir o formulário leva a tela até ele (a página rola dentro do <main>,
+  // não na janela — window.scrollTo não fazia nada).
+  useEffect(() => { if (form) formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [form?.id, !!form]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const empresas = dados?.empresas ?? [];
   const nomeEmpresa = (id?: string) => (id && empresas.find(e => e.id === id)?.nomeFantasia) || (id ? id.slice(0, 6) : '—');
@@ -174,7 +188,7 @@ export default function AdminFontesVerificadas() {
   // Erro com janela aberta aparece DENTRO dela (atrás do fundo escuro
   // ninguém lê); com o formulário aberto, junto do botão Salvar.
   const erroMsg = msg?.tipo === 'erro' ? msg.texto : null;
-  const erroEmJanela = !!(statusAcao || revogar || convite || form);
+  const erroEmJanela = !!(statusAcao || revogar || convite || form || removerAud);
   const motivoOk = motivo.trim().length >= 3;
 
   // ---------- Convite ----------
@@ -222,14 +236,15 @@ export default function AdminFontesVerificadas() {
 
       {erro && <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-3">{erro}</p>}
       {msg && (msg.tipo === 'ok' || !erroEmJanela) && (
-        <p className={`text-sm rounded-xl p-3 border ${msg.tipo === 'ok'
+        <p role={msg.tipo === 'ok' ? 'status' : 'alert'} className={`text-sm rounded-xl p-3 border ${msg.tipo === 'ok'
           ? 'bg-green-50 dark:bg-green-950/30 border-green-200 dark:border-green-800 text-green-800 dark:text-green-300'
           : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300'}`}>{msg.texto}</p>
       )}
 
-      <div className="grid grid-cols-4 gap-1 bg-theme-secondary p-1 rounded-xl">
-        {([['empresas', `Empresas (${empresas.length})`], ['convites', `Convites (${convites.length})`], ['usuarios', `Usuários (${usuarios.length})`], ['auditoria', 'Auditoria']] as [Secao, string][]).map(([id, label]) => (
-          <button key={id} onClick={() => setSecao(id)}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 bg-theme-secondary p-1 rounded-xl" role="tablist">
+        {([['empresas', `Empresas (${empresas.length})`], ['convites', `Convites (${convites.length})`], ['usuarios', `Usuários (${usuarios.length})`], ['cotacoes', 'Cotações'], ['auditoria', 'Auditoria'],
+          ...(soLeitura ? [] : [['auditores', `Auditores (${(dados?.auditores ?? []).filter(a => a.ativo).length})`]])] as [Secao, string][]).map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={secao === id} onClick={() => setSecao(id)}
             className={`px-2 py-1.5 rounded-lg text-[11px] font-bold ${secao === id ? 'bg-theme-card text-[var(--primary)] shadow-sm' : 'text-theme-secondary'}`}>
             {label}
           </button>
@@ -239,54 +254,54 @@ export default function AdminFontesVerificadas() {
       {/* ---------- Empresas ---------- */}
       {secao === 'empresas' && (
         <div className="space-y-2">
-          {!form && <button onClick={() => { setForm({ ...FORM_VAZIO }); setMsg(null); }} className={`${btnPrim} flex items-center gap-1.5`}><Plus size={15} /> Nova empresa</button>}
+          {!form && !soLeitura && <button onClick={() => { setForm({ ...FORM_VAZIO }); setMsg(null); }} className={`${btnPrim} flex items-center gap-1.5`}><Plus size={15} /> Nova empresa</button>}
 
           {form && (
-            <form onSubmit={salvarEmpresa} className="bg-theme-card border border-theme rounded-2xl p-4 space-y-3">
+            <form ref={formRef} onSubmit={salvarEmpresa} className="bg-theme-card border border-theme rounded-2xl p-4 space-y-3 scroll-mt-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-theme-primary text-sm">{form.id ? 'Editar empresa' : 'Nova empresa'}</h3>
                 <button type="button" onClick={() => { setForm(null); setMsg(null); }} className="p-1 text-theme-secondary" aria-label="Fechar"><X size={18} /></button>
               </div>
               <div className="grid sm:grid-cols-2 gap-3">
-                <div><label className={rot}>Razão social *</label><input className={campo} value={form.razaoSocial} onChange={e => setForm({ ...form, razaoSocial: e.target.value })} /></div>
-                <div><label className={rot}>Nome fantasia * (aparece para o público)</label><input className={campo} value={form.nomeFantasia} onChange={e => setForm({ ...form, nomeFantasia: e.target.value })} /></div>
+                <div><label className={rot} htmlFor="afv-form-razaoSocial">Razão social *</label><input id="afv-form-razaoSocial" className={campo} value={form.razaoSocial} onChange={e => setForm({ ...form, razaoSocial: e.target.value })} /></div>
+                <div><label className={rot} htmlFor="afv-form-nomeFantasia">Nome fantasia * (aparece para o público)</label><input id="afv-form-nomeFantasia" className={campo} value={form.nomeFantasia} onChange={e => setForm({ ...form, nomeFantasia: e.target.value })} /></div>
                 <div>
-                  <label className={rot}>CNPJ</label>
-                  <input className={campo} inputMode="numeric" value={form.cnpj} onChange={e => setForm({ ...form, cnpj: e.target.value })} placeholder="00.000.000/0000-00" />
+                  <label className={rot} htmlFor="afv-form-cnpj">CNPJ</label>
+                  <input id="afv-form-cnpj" className={campo} inputMode="numeric" value={form.cnpj} onChange={e => setForm({ ...form, cnpj: e.target.value })} placeholder="00.000.000/0000-00" />
                   {cnpjDigitos.length > 0 && (
                     <p className={`text-[11px] mt-1 ${cnpjOk ? 'text-green-700 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
                       {cnpjOk ? '✓ Dígitos verificadores conferem (não consulta a Receita).' : cnpjDigitos.length < 14 ? `Faltam ${14 - cnpjDigitos.length} dígito(s).` : 'CNPJ inválido: dígitos verificadores não conferem. Sem CNPJ válido a empresa não recebe o selo.'}
                     </p>
                   )}
                 </div>
-                <div><label className={rot}>Inscrição estadual</label><input className={campo} value={form.inscricaoEstadual} onChange={e => setForm({ ...form, inscricaoEstadual: e.target.value })} /></div>
+                <div><label className={rot} htmlFor="afv-form-inscricaoEstadual">Inscrição estadual</label><input id="afv-form-inscricaoEstadual" className={campo} value={form.inscricaoEstadual} onChange={e => setForm({ ...form, inscricaoEstadual: e.target.value })} /></div>
                 <div>
-                  <label className={rot}>Tipo</label>
-                  <select className={campo} value={form.tipo} onChange={e => setForm({ ...form, tipo: e.target.value as TipoEmpresa })}>
+                  <label className={rot} htmlFor="afv-form-tipo">Tipo</label>
+                  <select id="afv-form-tipo" className={campo} value={form.tipo} onChange={e => setForm({ ...form, tipo: e.target.value as TipoEmpresa })}>
                     {(Object.keys(TIPOS_EMPRESA) as TipoEmpresa[]).map(t => <option key={t} value={t}>{TIPOS_EMPRESA[t]}</option>)}
                   </select>
                 </div>
                 <div className="grid grid-cols-[5rem_1fr] gap-2">
                   <div>
-                    <label className={rot}>UF</label>
-                    <select className={campo} value={form.estado} onChange={e => setForm({ ...form, estado: e.target.value })}>
+                    <label className={rot} htmlFor="afv-form-estado">UF</label>
+                    <select id="afv-form-estado" className={campo} value={form.estado} onChange={e => setForm({ ...form, estado: e.target.value })}>
                       {UFS.map(u => <option key={u} value={u}>{u}</option>)}
                     </select>
                   </div>
-                  <div><label className={rot}>Cidade *</label><input className={campo} value={form.cidade} onChange={e => setForm({ ...form, cidade: e.target.value })} /></div>
+                  <div><label className={rot} htmlFor="afv-form-cidade">Cidade *</label><input id="afv-form-cidade" className={campo} value={form.cidade} onChange={e => setForm({ ...form, cidade: e.target.value })} /></div>
                 </div>
-                <div><label className={rot}>Endereço</label><input className={campo} value={form.endereco} onChange={e => setForm({ ...form, endereco: e.target.value })} /></div>
-                <div><label className={rot}>Telefone</label><input className={campo} inputMode="tel" value={form.telefone} onChange={e => setForm({ ...form, telefone: e.target.value })} /></div>
-                <div className="sm:col-span-2"><label className={rot}>Site</label><input className={campo} value={form.site} onChange={e => setForm({ ...form, site: e.target.value })} placeholder="https://" /></div>
+                <div><label className={rot} htmlFor="afv-form-endereco">Endereço</label><input id="afv-form-endereco" className={campo} value={form.endereco} onChange={e => setForm({ ...form, endereco: e.target.value })} /></div>
+                <div><label className={rot} htmlFor="afv-form-telefone">Telefone</label><input id="afv-form-telefone" className={campo} inputMode="tel" value={form.telefone} onChange={e => setForm({ ...form, telefone: e.target.value })} /></div>
+                <div className="sm:col-span-2"><label className={rot} htmlFor="afv-form-site">Site</label><input id="afv-form-site" className={campo} value={form.site} onChange={e => setForm({ ...form, site: e.target.value })} placeholder="https://" /></div>
               </div>
 
               <fieldset className="border border-theme rounded-xl p-3 space-y-2">
                 <legend className="text-xs font-bold text-theme-secondary px-1">Responsável (não aparece para o público)</legend>
                 <div className="grid sm:grid-cols-2 gap-3">
-                  <div><label className={rot}>Nome *</label><input className={campo} value={form.respNome} onChange={e => setForm({ ...form, respNome: e.target.value })} /></div>
-                  <div><label className={rot}>Cargo</label><input className={campo} value={form.respCargo} onChange={e => setForm({ ...form, respCargo: e.target.value })} /></div>
-                  <div><label className={rot}>E-mail *</label><input type="email" className={campo} value={form.respEmail} onChange={e => setForm({ ...form, respEmail: e.target.value })} /></div>
-                  <div><label className={rot}>Telefone</label><input className={campo} inputMode="tel" value={form.respTelefone} onChange={e => setForm({ ...form, respTelefone: e.target.value })} /></div>
+                  <div><label className={rot} htmlFor="afv-form-respNome">Nome *</label><input id="afv-form-respNome" className={campo} value={form.respNome} onChange={e => setForm({ ...form, respNome: e.target.value })} /></div>
+                  <div><label className={rot} htmlFor="afv-form-respCargo">Cargo</label><input id="afv-form-respCargo" className={campo} value={form.respCargo} onChange={e => setForm({ ...form, respCargo: e.target.value })} /></div>
+                  <div><label className={rot} htmlFor="afv-form-respEmail">E-mail *</label><input id="afv-form-respEmail" type="email" className={campo} value={form.respEmail} onChange={e => setForm({ ...form, respEmail: e.target.value })} /></div>
+                  <div><label className={rot} htmlFor="afv-form-respTelefone">Telefone</label><input id="afv-form-respTelefone" className={campo} inputMode="tel" value={form.respTelefone} onChange={e => setForm({ ...form, respTelefone: e.target.value })} /></div>
                 </div>
               </fieldset>
 
@@ -361,8 +376,8 @@ export default function AdminFontesVerificadas() {
                     : <span className="text-[10px] text-theme-secondary" title="Selo exige: status Verificada, CNPJ válido, responsável com nome e e-mail e ao menos um usuário ativo com o termo atual aceito.">Sem selo</span>}
                 </div>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                <button onClick={() => { editar(e); setMsg(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className={btnMini}><Edit3 size={12} /> Editar</button>
+              {!soLeitura && <div className="flex flex-wrap gap-1.5">
+                <button onClick={() => { editar(e); setMsg(null); }} className={btnMini}><Edit3 size={12} /> Editar</button>
                 {/* O servidor recusa "verificada" com CNPJ inválido e convite para empresa suspensa/inativa. */}
                 {e.status !== 'VERIFIED' && (
                   <button onClick={() => { setStatusAcao({ empresa: e, status: 'VERIFIED' }); setMotivo(''); setMsg(null); }} disabled={!e.cnpjValido} className={btnMini}
@@ -374,9 +389,9 @@ export default function AdminFontesVerificadas() {
                 {e.status !== 'SUSPENDED' && e.status !== 'INACTIVE' && (
                   <button onClick={() => { setConvite({ empresa: e, email: '', nome: '', papel: 'SOURCE_USER' }); setLinkGerado(null); setMsg(null); }} className={btnMini}><Send size={12} /> Gerar convite</button>
                 )}
-              </div>
-              {!e.cnpjValido && e.status !== 'VERIFIED' && <p className="text-[11px] text-red-600 dark:text-red-400">CNPJ inválido: corrija em Editar para poder marcar como verificada.</p>}
-              {(e.status === 'SUSPENDED' || e.status === 'INACTIVE') && <p className="text-[11px] text-theme-secondary">Para convidar pessoas, reative a empresa (Marcar verificada ou Voltar a pendente).</p>}
+              </div>}
+              {!soLeitura && !e.cnpjValido && e.status !== 'VERIFIED' && <p className="text-[11px] text-red-600 dark:text-red-400">CNPJ inválido: corrija em Editar para poder marcar como verificada.</p>}
+              {!soLeitura && (e.status === 'SUSPENDED' || e.status === 'INACTIVE') && <p className="text-[11px] text-theme-secondary">Para convidar pessoas, reative a empresa (Marcar verificada ou Voltar a pendente).</p>}
             </div>
           ))}
         </div>
@@ -395,7 +410,7 @@ export default function AdminFontesVerificadas() {
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-theme-secondary text-theme-secondary">{ROTULO_CONVITE[c.status] || c.status}</span>
-                {(c.status === 'PENDENTE' || c.status === 'ENVIADO') && (
+                {!soLeitura && (c.status === 'PENDENTE' || c.status === 'ENVIADO') && (
                   <button disabled={ocupado} onClick={() => { if (window.confirm(`Cancelar o convite de ${c.nome}? O link deixa de funcionar.`)) executar(() => adminFontes.cancelarConvite(c.id), 'Convite cancelado.'); }} className={btnMini}><Ban size={12} /> Cancelar</button>
                 )}
               </div>
@@ -421,7 +436,7 @@ export default function AdminFontesVerificadas() {
               </div>
               <div className="flex items-center gap-2">
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${u.ativo ? COR_STATUS.VERIFIED : COR_STATUS.INACTIVE}`}>{u.ativo ? 'Ativo' : 'Inativo'}</span>
-                {u.ativo && <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome }); setMotivo(''); setMsg(null); }} className={btnMini}><UserX size={12} /> Revogar</button>}
+                {u.ativo && !soLeitura && <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome }); setMotivo(''); setMsg(null); }} className={btnMini}><UserX size={12} /> Revogar</button>}
               </div>
             </div>
           ))}
@@ -487,6 +502,57 @@ export default function AdminFontesVerificadas() {
         </div>
       )}
 
+      {/* ---------- Cotações (admin corrige; auditor só lê) ---------- */}
+      {secao === 'cotacoes' && <AdminCotacoesFonte empresas={empresas} somenteLeitura={soLeitura} uidAtual={auth.currentUser?.uid} />}
+
+      {/* ---------- Auditores (perfil só leitura) ---------- */}
+      {secao === 'auditores' && !soLeitura && (
+        <div className="space-y-2">
+          <p className="text-[11px] text-theme-secondary">O auditor vê empresas, convites, usuários, cotações (inclusive excluídas), histórico e auditoria, sem poder alterar nada. A pessoa precisa ter conta no app.</p>
+          <form className="flex flex-wrap items-end gap-2" onSubmit={async ev => {
+            ev.preventDefault();
+            if (!emailAuditor.trim()) return;
+            const ok = await executar(() => adminFontes.adicionarAuditor(emailAuditor.trim()), `Auditor habilitado: ${emailAuditor.trim()}.`);
+            if (ok) setEmailAuditor('');
+          }}>
+            <div className="min-w-[14rem] flex-1">
+              <label className={rot} htmlFor="afv-aud-email">E-mail do auditor</label>
+              <input id="afv-aud-email" type="email" className={campo} value={emailAuditor} onChange={e => setEmailAuditor(e.target.value)} />
+            </div>
+            <button type="submit" disabled={ocupado || !emailAuditor.trim()} className={btnPrim}>Habilitar auditor</button>
+          </form>
+          {(dados?.auditores ?? []).length === 0 && <p className="text-sm text-theme-secondary">Nenhum auditor habilitado.</p>}
+          {(dados?.auditores ?? []).map(a => (
+            <div key={a.uid} className="bg-theme-card border border-theme rounded-xl p-3 flex items-start justify-between gap-2 flex-wrap text-xs text-theme-primary">
+              <div className="min-w-0">
+                <p className="font-bold text-sm break-all">{a.email}</p>
+                <p className="text-theme-secondary">Habilitado em {dataHoraBR(a.criadoEm)}{a.revogadoEm ? ` · revogado em ${dataHoraBR(a.revogadoEm)}` : ''}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${a.ativo ? COR_STATUS.VERIFIED : COR_STATUS.INACTIVE}`}>{a.ativo ? 'Ativo' : 'Revogado'}</span>
+                {a.ativo && <button onClick={() => { setRemoverAud({ uid: a.uid, email: a.email }); setMotivo(''); setMsg(null); }} className={btnMini}><UserX size={12} /> Revogar</button>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {removerAud && (
+        <Modal onClose={() => { setRemoverAud(null); setMsg(null); }} titulo={`Revogar auditor ${removerAud.email}`}>
+          <label className={rot} htmlFor="afv-motivo-aud">Motivo (obrigatório)</label>
+          <input id="afv-motivo-aud" className={campo} value={motivo} onChange={e => setMotivo(e.target.value)} autoFocus maxLength={300} />
+          {motivo.trim().length > 0 && !motivoOk && <p className="text-[11px] text-theme-secondary">Pelo menos 3 caracteres.</p>}
+          {erroMsg && <p role="alert" className={CLASSE_ERRO}>{erroMsg}</p>}
+          <div className="flex gap-2">
+            <button disabled={ocupado || !motivoOk} className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl font-bold text-sm disabled:opacity-50"
+              onClick={async () => { const ok = await executar(() => adminFontes.removerAuditor(removerAud.uid, motivo.trim()), 'Auditor revogado.'); if (ok) setRemoverAud(null); }}>
+              Revogar
+            </button>
+            <button onClick={() => { setRemoverAud(null); setMsg(null); }} className={btnSec}>Cancelar</button>
+          </div>
+        </Modal>
+      )}
+
       {/* ---------- Modal: status ---------- */}
       {statusAcao && (
         <Modal onClose={() => { setStatusAcao(null); setMsg(null); }} titulo={`${ROTULO_STATUS[statusAcao.status]}: ${statusAcao.empresa.nomeFantasia}`}>
@@ -533,11 +599,11 @@ export default function AdminFontesVerificadas() {
       {convite && (
         <Modal onClose={() => { setConvite(null); setMsg(null); }} titulo={`Convite — ${convite.empresa.nomeFantasia}`}>
           <form onSubmit={gerarConvite} className="space-y-3">
-            <div><label className={rot}>Nome da pessoa</label><input className={campo} value={convite.nome} onChange={e => setConvite({ ...convite, nome: e.target.value })} autoFocus /></div>
-            <div><label className={rot}>E-mail</label><input type="email" className={campo} value={convite.email} onChange={e => setConvite({ ...convite, email: e.target.value })} /></div>
+            <div><label className={rot} htmlFor="afv-convite-nome">Nome da pessoa</label><input id="afv-convite-nome" className={campo} value={convite.nome} onChange={e => setConvite({ ...convite, nome: e.target.value })} autoFocus /></div>
+            <div><label className={rot} htmlFor="afv-convite-email">E-mail</label><input id="afv-convite-email" type="email" className={campo} value={convite.email} onChange={e => setConvite({ ...convite, email: e.target.value })} /></div>
             <div>
-              <label className={rot}>Papel</label>
-              <select className={campo} value={convite.papel} onChange={e => setConvite({ ...convite, papel: e.target.value as PapelFonte })}>
+              <label className={rot} htmlFor="afv-convite-papel">Papel</label>
+              <select id="afv-convite-papel" className={campo} value={convite.papel} onChange={e => setConvite({ ...convite, papel: e.target.value as PapelFonte })}>
                 <option value="SOURCE_USER">Usuário — altera só as cotações que criar</option>
                 <option value="SOURCE_MANAGER">Gerente — altera as cotações de toda a empresa</option>
               </select>
@@ -565,20 +631,6 @@ export default function AdminFontesVerificadas() {
           <p className="text-[11px] text-theme-secondary">O link vale uma única vez e expira em {VALIDADE_CONVITE_DIAS} dias. Ao abrir, a pessoa cria a senha e aceita o Termo de Responsabilidade.</p>
         </Modal>
       )}
-    </div>
-  );
-}
-
-function Modal({ titulo, onClose, children }: { titulo: string; onClose: () => void; children: ReactNode }) {
-  return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-label={titulo}>
-      <div className="bg-theme-card border border-theme rounded-t-2xl sm:rounded-2xl w-full sm:max-w-md p-4 space-y-3 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-bold text-theme-primary text-sm">{titulo}</h3>
-          <button onClick={onClose} className="p-1 text-theme-secondary" aria-label="Fechar"><X size={18} /></button>
-        </div>
-        {children}
-      </div>
     </div>
   );
 }

@@ -9,9 +9,10 @@ import {
   json, ErroHttp, credenciaisOk, abrirFirestore, Fs, nomeDoc, idValido, lerDocs, consultar, gravar, filtroIgual, filtroE,
   wSet, wMerge, wAuditoria, idAleatorio, base64Url, sha256Hex, lerCorpo, respostaDeErro, empresaDeDoc, usuarioDeDoc,
   usuariosDaEmpresa, temUsuarioComTermo, projecaoPublica, wPublico, emailValido, Doc, wTocarEmpresa, wApagar, ConflitoFirestore,
+  contaPorEmail, ESCOPO_FIRESTORE, ESCOPO_AUTH,
 } from './_fontesFirestore';
 import {
-  EmpresaFonte, StatusEmpresa, PapelFonte, ConviteFonte, TIPOS_EMPRESA, VALIDADE_CONVITE_DIAS, soDigitos, validarCnpj,
+  EmpresaFonte, StatusEmpresa, PapelFonte, ConviteFonte, TIPOS_EMPRESA, VALIDADE_CONVITE_DIAS, soDigitos, validarCnpj, AuditorFonte,
 } from '../../shared/fontesCotacao';
 
 type Env = GoogleServiceAccountEnv;
@@ -212,7 +213,8 @@ async function alterarStatusEmpresa(fs: Fs, adminUid: string, corpo: any) {
   if (status === 'VERIFIED' && !atual.cnpjValido) throw new ErroHttp(400, 'O CNPJ não confere (dígitos verificadores). Corrija antes de verificar a empresa.');
 
   const empresa: EmpresaFonte = { ...atual, status, atualizadoPorUid: adminUid, atualizadoEm: fs.agora, projecaoRequestId: fs.requestId };
-  const evento = status === 'VERIFIED' ? 'COMPANY_REACTIVATED' : status === 'PENDING' ? 'COMPANY_UPDATED' : 'COMPANY_SUSPENDED';
+  const evento = status === 'VERIFIED' ? (atual.status === 'PENDING' ? 'COMPANY_VERIFIED' : 'COMPANY_REACTIVATED')
+    : status === 'PENDING' ? 'COMPANY_UPDATED' : status === 'INACTIVE' ? 'COMPANY_INACTIVATED' : 'COMPANY_SUSPENDED';
   const comTermo = temUsuarioComTermo(usuarios);
   await gravar(fs, [
     // Pré-condição na empresa: ativação/revogação em paralelo → 409, não selo velho.
@@ -312,22 +314,67 @@ const semTokenHash = (d: Doc, agora: string): ConviteFonte => {
   return c;
 };
 
-async function listar(fs: Fs) {
-  const [empresas, convites, usuarios, auditoria, negados] = await Promise.all([
+// Campos da auditoria que as telas mostram (sem IP/user agent): menos dados
+// para ler e converter — a listagem precisa caber no limite de CPU.
+const CAMPOS_AUDITORIA_TELA = ['evento', 'em', 'porUid', 'empresaId', 'alvo', 'cotacaoId', 'motivo', 'antes', 'depois', 'requestId'];
+const projecao = (campos: string[]) => ({ fields: campos.map(fieldPath => ({ fieldPath })) });
+
+/** Tudo o que o painel (admin) e a tela do auditor mostram. */
+export async function montarListagem(fs: Fs) {
+  const [empresas, convites, usuarios, auditoria, negados, auditores] = await Promise.all([
     consultar(fs, { from: [{ collectionId: 'fontesCotacao' }], limit: 500 }),
     consultar(fs, { from: [{ collectionId: 'convitesFonte' }], orderBy: [{ field: { fieldPath: 'criadoEm' }, direction: 'DESCENDING' }], limit: 500 }),
     consultar(fs, { from: [{ collectionId: 'usuariosFonte' }], limit: 1000 }),
-    consultar(fs, { from: [{ collectionId: 'auditoriaFonte' }], orderBy: [{ field: { fieldPath: 'em' }, direction: 'DESCENDING' }], limit: 200 }),
-    consultar(fs, { from: [{ collectionId: 'auditoriaFonteNegados' }], orderBy: [{ field: { fieldPath: 'em' }, direction: 'DESCENDING' }], limit: 50 }),
+    consultar(fs, { from: [{ collectionId: 'auditoriaFonte' }], select: projecao(CAMPOS_AUDITORIA_TELA), orderBy: [{ field: { fieldPath: 'em' }, direction: 'DESCENDING' }], limit: 200 }),
+    consultar(fs, { from: [{ collectionId: 'auditoriaFonteNegados' }], select: projecao(CAMPOS_AUDITORIA_TELA), orderBy: [{ field: { fieldPath: 'em' }, direction: 'DESCENDING' }], limit: 50 }),
+    consultar(fs, { from: [{ collectionId: 'auditoresFonte' }], limit: 200 }),
   ]);
-  return json(200, {
+  return {
     empresas: empresas.map(empresaDeDoc).sort((a, b) => String(a.nomeFantasia).localeCompare(String(b.nomeFantasia), 'pt-BR')),
     convites: convites.map(d => semTokenHash(d, fs.agora)),
     usuarios: usuarios.map(usuarioDeDoc),
     // Recusas ficam à parte: não empurram os eventos reais para fora da lista.
     auditoria: auditoria.filter(d => d.dados.evento !== 'ACCESS_DENIED').map(d => ({ ...d.dados, id: d.id })),
     auditoriaNegados: negados.map(d => ({ ...d.dados, id: d.id })),
-  });
+    auditores: auditores.map(d => ({ ...(d.dados as AuditorFonte), uid: d.id })),
+  };
+}
+
+async function listar(fs: Fs) {
+  return json(200, await montarListagem(fs));
+}
+
+// ---------- Auditores (perfil AUDITOR: só leitura) ----------
+async function adicionarAuditor(fs: Fs, adminUid: string, corpo: any) {
+  const email = typeof corpo.email === 'string' ? corpo.email.trim().toLowerCase() : '';
+  if (!emailValido(email)) throw new ErroHttp(400, 'Informe um e-mail válido.');
+  const conta = await contaPorEmail(fs, email);
+  if (!conta) throw new ErroHttp(404, 'Não há conta no app com este e-mail. Peça para a pessoa criar a conta (e confirmar o e-mail) e tente de novo.');
+  if (conta.desativada) throw new ErroHttp(409, 'Esta conta está desativada no Firebase Authentication.');
+  const nome = nomeDoc(fs, 'auditoresFonte', conta.uid);
+  const atual = (await lerDocs(fs, [nome])).get(nome);
+  if (atual?.dados.ativo === true) return json(200, { ok: true, semAlteracao: true });
+  const auditor: AuditorFonte = { uid: conta.uid, email, ativo: true, criadoEm: fs.agora, criadoPorUid: adminUid };
+  await gravar(fs, [
+    wSet(nome, auditor, atual ? { updateTime: atual.updateTime } : { exists: false }),
+    wAuditoria(fs, 'AUDITOR_ADDED', adminUid, { alvo: `auditoresFonte/${conta.uid}`, depois: { email } }),
+  ]);
+  return json(200, { ok: true, auditor });
+}
+
+async function removerAuditor(fs: Fs, adminUid: string, corpo: any) {
+  const { uid } = corpo;
+  if (!idValido('auditoresFonte', uid)) throw new ErroHttp(400, 'Auditor inválido.');
+  const motivo = motivoObrigatorio(corpo.motivo);
+  const nome = nomeDoc(fs, 'auditoresFonte', uid);
+  const atual = (await lerDocs(fs, [nome])).get(nome);
+  if (!atual) throw new ErroHttp(404, 'Auditor não encontrado.');
+  if (atual.dados.ativo !== true) return json(200, { ok: true, semAlteracao: true });
+  await gravar(fs, [
+    wMerge(nome, { ativo: false, revogadoEm: fs.agora, revogadoPorUid: adminUid }, ['ativo', 'revogadoEm', 'revogadoPorUid'], { updateTime: atual.updateTime }),
+    wAuditoria(fs, 'AUDITOR_REMOVED', adminUid, { alvo: `auditoresFonte/${uid}`, antes: { ativo: true }, depois: { ativo: false }, motivo }),
+  ]);
+  return json(200, { ok: true });
 }
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
@@ -336,7 +383,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (admin instanceof Response) return admin;
     if (!credenciaisOk(env)) return json(503, { error: 'Servidor sem as credenciais do Firebase.' });
     const corpo = await lerCorpo(request);
-    const fs = await abrirFirestore(request, env);
+    // Só "adicionarAuditor" consulta o Firebase Authentication.
+    const fs = await abrirFirestore(request, env, corpo.acao === 'adicionarAuditor' ? [ESCOPO_FIRESTORE, ESCOPO_AUTH] : [ESCOPO_FIRESTORE]);
     switch (corpo.acao) {
       case 'salvarEmpresa': return await salvarEmpresa(fs, admin.uid, corpo);
       case 'alterarStatusEmpresa': return await alterarStatusEmpresa(fs, admin.uid, corpo);
@@ -344,6 +392,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       case 'cancelarConvite': return await cancelarConvite(fs, admin.uid, corpo);
       case 'revogarUsuario': return await revogarUsuario(fs, admin.uid, corpo);
       case 'listar': return await listar(fs);
+      case 'adicionarAuditor': return await adicionarAuditor(fs, admin.uid, corpo);
+      case 'removerAuditor': return await removerAuditor(fs, admin.uid, corpo);
       default: return json(400, { error: 'Ação inválida.' });
     }
   } catch (e) {

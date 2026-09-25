@@ -4,7 +4,8 @@
 //    com o app fechado.
 
 // v3: descarta o cache antigo, que guardava tudo (inclusive /api/ e sites de fora).
-const CACHE_NAME = 'agrogestao-shell-v3';
+// v4: descarta páginas guardadas antes, que podiam conter um link de convite.
+const CACHE_NAME = 'agrogestao-shell-v4';
 const APP_SHELL = ['/', '/index.html', '/manifest.json', '/icon-192.png?v=2', '/icon-512.png?v=2'];
 
 self.addEventListener('install', (event) => {
@@ -34,6 +35,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/dados/')) return;
+  // Link de convite de fonte: o token não pode ficar guardado no aparelho.
+  if (url.searchParams.has('convite')) return;
   event.respondWith(
     fetch(req)
       .then((response) => {

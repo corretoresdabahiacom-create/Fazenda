@@ -808,14 +808,17 @@ service cloud.firestore {
     // insufficient permissions" mesmo pro Admin tentando salvar.
     // -------------------------------------------------------------------------
 
+    // Catálogo de produtos e praças: escrita SÓ pelo servidor
+    // (functions/api/admin-catalogo), que grava a auditoria no mesmo commit —
+    // as permissões das Fontes Verificadas apontam para estes ids.
     match /cotacoesManuais_produtos/{id} {
       allow get, list: if isSignedIn();
-      allow create, update, delete: if isBootstrapAdminEmail();
+      allow write: if false;
     }
 
     match /cotacoesManuais_localizacoes/{id} {
       allow get, list: if isSignedIn();
-      allow create, update, delete: if isBootstrapAdminEmail();
+      allow write: if false;
     }
 
     match /cotacoesManuais_precos/{id} {
@@ -871,6 +874,19 @@ service cloud.firestore {
     // Cotação EXCLUÍDA (ativa != true) só é lida pela própria empresa
     // (usuário de fonte vinculado a ela) e pelo admin; o público só lê as
     // ativas — a consulta pública filtra ativa == true.
+    // Perfil AUDITOR (só leitura), habilitado pelo admin via servidor.
+    function ehAuditorFonte() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/auditoresFonte/$(request.auth.uid))
+        && get(/databases/$(database)/documents/auditoresFonte/$(request.auth.uid)).data.ativo == true;
+    }
+
+    match /auditoresFonte/{uid} {
+      allow get: if (isSignedIn() && request.auth.uid == uid) || isBootstrapAdminEmail();
+      allow list: if isBootstrapAdminEmail();
+      allow write: if false;
+    }
+
     function ehDaEmpresaFonte(empresaId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/usuariosFonte/$(request.auth.uid))
@@ -880,13 +896,14 @@ service cloud.firestore {
 
     match /cotacoesFonte/{id} {
       allow get, list: if isSignedIn()
-        && (resource.data.ativa == true || isBootstrapAdminEmail() || ehDaEmpresaFonte(resource.data.empresaId));
+        && (resource.data.ativa == true || isBootstrapAdminEmail() || ehAuditorFonte() || ehDaEmpresaFonte(resource.data.empresaId));
       allow write: if false;
 
       match /versoes/{v} {
         allow get, list: if isSignedIn()
           && (get(/databases/$(database)/documents/cotacoesFonte/$(id)).data.ativa == true
             || isBootstrapAdminEmail()
+            || ehAuditorFonte()
             || ehDaEmpresaFonte(get(/databases/$(database)/documents/cotacoesFonte/$(id)).data.empresaId));
         allow write: if false;
       }

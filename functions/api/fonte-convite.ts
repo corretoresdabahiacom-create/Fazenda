@@ -11,12 +11,15 @@ import { verifyFirebaseIdToken, GoogleServiceAccountEnv } from './_googleAuth';
 import {
   json, ErroHttp, ConflitoFirestore, credenciaisOk, abrirFirestore, Fs, nomeDoc, lerDocs, consultar, gravar, filtroIgual,
   wSet, wMerge, wAuditoria, sha256Hex, lerCorpo, respostaDeErro, empresaDeDoc, wPublico, Doc, ESCOPO_AUTH, ESCOPO_FIRESTORE, wTocarEmpresa,
+  contaPorEmail, contarTentativa,
 } from './_fontesFirestore';
 import { TERMO_FONTE_TEXTO, TERMO_FONTE_VERSAO, UsuarioFonte, EmpresaFonte } from '../../shared/fontesCotacao';
 
 type Env = GoogleServiceAccountEnv;
 
 export const LIMITE_CORPO_CONVITE = 10 * 1024;
+/** Tentativas (verificar + ativar) por IP por hora neste endpoint sem login. */
+export const LIMITE_CONVITE_POR_HORA = 30;
 const FORMATO_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 export function mascararEmail(email: string): string {
@@ -44,18 +47,6 @@ async function buscarConvite(fs: Fs, token: string): Promise<Doc | null> {
 }
 
 const empresaHabilitada = (e: EmpresaFonte | null) => !!e && e.status !== 'SUSPENDED' && e.status !== 'INACTIVE';
-
-async function contaPorEmail(fs: Fs, email: string): Promise<{ uid: string; desativada: boolean } | null> {
-  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${fs.projectId}/accounts:lookup`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${fs.token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: [email] }),
-  });
-  if (!res.ok) throw new Error(`Firebase Authentication recusou a consulta (${res.status}): ${(await res.text()).slice(0, 200)}`);
-  const dados = (await res.json()) as { users?: { localId?: string; email?: string; disabled?: boolean }[] };
-  const u = (dados.users || []).find(x => String(x.email || '').toLowerCase() === email);
-  return u?.localId ? { uid: u.localId, desativada: u.disabled === true } : null;
-}
 
 async function criarConta(fs: Fs, email: string, senha: string, nome: string): Promise<string> {
   const res = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${fs.projectId}/accounts`, {
@@ -216,6 +207,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       if (corpo.termoVersao !== TERMO_FONTE_VERSAO) return json(400, { error: 'O termo foi atualizado. Recarregue a página e leia a versão atual.' });
     }
     const fs = await abrirFirestore(request, env, [ESCOPO_FIRESTORE, ESCOPO_AUTH]);
+    // Limite por IP (o endpoint não tem login). O IP vira hash; o contador
+    // guarda só a hora e quando pode ser apagado (política de TTL no campo
+    // expiraEm, se configurada no Firebase). Falha ao contar não bloqueia.
+    const agora = Date.parse(fs.agora);
+    const hora = new Date(agora).toISOString().slice(0, 13);
+    const ipHash = (await sha256Hex(request.headers.get('CF-Connecting-IP') || 'sem-ip')).slice(0, 32);
+    const n = await contarTentativa(fs, 'limiteConvite', `${ipHash}_${hora.replace(/[^0-9T]/g, '')}`, new Date(agora + 2 * 3600_000).toISOString());
+    if (n !== null && n > LIMITE_CONVITE_POR_HORA) {
+      return json(429, { error: 'Muitas tentativas a partir desta conexão. Espere uma hora e tente de novo.' });
+    }
     return corpo.acao === 'verificar' ? await verificar(fs, corpo) : await ativar(fs, corpo, request);
   } catch (e) {
     return respostaDeErro(e, 'fonte-convite');

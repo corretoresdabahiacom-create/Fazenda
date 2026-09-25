@@ -41,8 +41,9 @@ export function GraficoHistoricoFonte({ versoes, unidade }: { versoes: VersaoCot
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={serie} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="var(--border-color, #e5e7eb)" />
-          <XAxis dataKey="rotulo" tick={{ fontSize: 10 }} />
-          <YAxis tick={{ fontSize: 10 }} width={60} tickFormatter={(v: number) => v.toLocaleString('pt-BR')} domain={['auto', 'auto']} />
+          {/* Cor do tema: o cinza padrão do Recharts some no fundo escuro. */}
+          <XAxis dataKey="rotulo" tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
+          <YAxis tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} width={60} tickFormatter={(v: number) => v.toLocaleString('pt-BR')} domain={['auto', 'auto']} />
           <Tooltip formatter={(v: unknown, nome: unknown) => [typeof v === 'number' ? `${brl(v)} ${unidade}` : '—', String(nome)]} />
           <Legend wrapperStyle={{ fontSize: 11 }} />
           <Line type="monotone" dataKey="vista" name="À vista" stroke="#2d6a4f" strokeWidth={2} dot connectNulls={false} />

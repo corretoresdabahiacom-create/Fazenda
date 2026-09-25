@@ -13,6 +13,8 @@ import { useEffect, useState } from 'react';
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { hojeLocalISO } from '../lib/dataCotacao';
+import { adminCatalogo } from '../lib/fontesApi';
+import { mensagemDeErro } from '../lib/mensagemErro';
 import { Plus, Trash2, Edit3, X, Save } from 'lucide-react';
 
 export interface ProdutoManual {
@@ -118,16 +120,26 @@ function AbaLocalizacao({ localizacoes }: { localizacoes: LocalizacaoManual[] })
 
   async function salvar() {
     if (!form.local.trim()) return;
-    const id = editando?.id || `loc_${Date.now()}`;
-    await setDoc(doc(db, 'cotacoesManuais_localizacoes', id), form);
+    // Pelo servidor: grava o item e a auditoria juntos (ver admin-catalogo).
+    try {
+      await adminCatalogo.salvarLocalizacao(editando?.id, form);
+    } catch (err) {
+      alert(mensagemDeErro(err, 'Não foi possível salvar a localização.'));
+      return;
+    }
     setForm({ pais: 'Brasil', estado: 'Bahia', local: '', tipoLocal: 'cidade' });
     setEditando(null);
     setMostrarForm(false);
   }
 
   async function excluir(id: string) {
-    if (!confirm('Excluir esta localização? Preços já cadastrados pra ela vão ficar órfãos.')) return;
-    await deleteDoc(doc(db, 'cotacoesManuais_localizacoes', id));
+    if (!confirm('Excluir esta localização? Preços já cadastrados pra ela vão ficar órfãos, e ela sai das praças autorizadas das Fontes Verificadas (fica registrado na auditoria).')) return;
+    try {
+      const r = await adminCatalogo.excluirLocalizacao(id);
+      if (r.empresasAfetadas > 0) alert(`Localização excluída. Ela foi retirada das praças autorizadas de ${r.empresasAfetadas} empresa(s) fonte.`);
+    } catch (err) {
+      alert(mensagemDeErro(err, 'Não foi possível excluir a localização.'));
+    }
   }
 
   function abrirEdicao(l: LocalizacaoManual) {
@@ -195,16 +207,25 @@ function AbaProdutos({ produtos }: { produtos: ProdutoManual[] }) {
 
   async function salvar() {
     if (!form.nome.trim()) return;
-    const id = editando?.id || `prod_${Date.now()}`;
-    await setDoc(doc(db, 'cotacoesManuais_produtos', id), { nome: form.nome.trim(), categoria: form.categoria, icone: form.icone });
+    try {
+      await adminCatalogo.salvarProduto(editando?.id, { nome: form.nome.trim(), categoria: form.categoria, icone: form.icone });
+    } catch (err) {
+      alert(mensagemDeErro(err, 'Não foi possível salvar o produto.'));
+      return;
+    }
     setForm({ nome: '', categoria: 'Pecuária', icone: '📦' });
     setEditando(null);
     setMostrarForm(false);
   }
 
   async function excluir(id: string) {
-    if (!confirm('Excluir este produto? Preços já cadastrados pra ele vão ficar órfãos.')) return;
-    await deleteDoc(doc(db, 'cotacoesManuais_produtos', id));
+    if (!confirm('Excluir este produto? Preços já cadastrados pra ele vão ficar órfãos, e ele sai dos produtos autorizados das Fontes Verificadas (fica registrado na auditoria).')) return;
+    try {
+      const r = await adminCatalogo.excluirProduto(id);
+      if (r.empresasAfetadas > 0) alert(`Produto excluído. Ele foi retirado dos produtos autorizados de ${r.empresasAfetadas} empresa(s) fonte.`);
+    } catch (err) {
+      alert(mensagemDeErro(err, 'Não foi possível excluir o produto.'));
+    }
   }
 
   function abrirEdicao(p: ProdutoManual) {
@@ -216,7 +237,12 @@ function AbaProdutos({ produtos }: { produtos: ProdutoManual[] }) {
   async function popularPadrao() {
     for (const p of PRODUTOS_PADRAO) {
       const id = `prod_${p.nome.toLowerCase().replace(/\s+/g, '_')}`;
-      await setDoc(doc(db, 'cotacoesManuais_produtos', id), p);
+      try {
+        await adminCatalogo.salvarProduto(id, p);
+      } catch (err) {
+        alert(mensagemDeErro(err, `Não foi possível cadastrar "${p.nome}".`));
+        return;
+      }
     }
   }
 

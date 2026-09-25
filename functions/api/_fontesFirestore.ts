@@ -199,6 +199,42 @@ export async function gravar(fs: Fs, writes: any[]): Promise<void> {
   }
 }
 
+/**
+ * Conta uma tentativa na janela (documento do contador somado pelo próprio
+ * Firestore, numa chamada só) e devolve o total da janela. Falha ao contar
+ * devolve null — quem chama decide não bloquear.
+ */
+export async function contarTentativa(fs: Fs, colecao: string, chave: string, expiraEm: string): Promise<number | null> {
+  try {
+    const res = await chamar(fs, ':commit', {
+      writes: [{
+        update: { name: nomeDoc(fs, colecao, chave), fields: { expiraEm: { timestampValue: expiraEm } } },
+        updateMask: { fieldPaths: ['expiraEm'] },
+        updateTransforms: [{ fieldPath: 'n', increment: { integerValue: '1' } }],
+      }],
+    });
+    if (!res.ok) return null;
+    const j = (await res.json()) as { writeResults?: { transformResults?: { integerValue?: string }[] }[] };
+    const n = Number(j.writeResults?.[0]?.transformResults?.[0]?.integerValue);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Conta do Firebase Authentication com este e-mail (precisa do escopo ESCOPO_AUTH). */
+export async function contaPorEmail(fs: Fs, email: string): Promise<{ uid: string; desativada: boolean } | null> {
+  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${fs.projectId}/accounts:lookup`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${fs.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: [email] }),
+  });
+  if (!res.ok) throw new Error(`Firebase Authentication recusou a consulta (${res.status}): ${(await res.text()).slice(0, 200)}`);
+  const dados = (await res.json()) as { users?: { localId?: string; email?: string; disabled?: boolean }[] };
+  const u = (dados.users || []).find(x => String(x.email || '').toLowerCase() === email);
+  return u?.localId ? { uid: u.localId, desativada: u.disabled === true } : null;
+}
+
 /** Apaga um documento (com pré-condição, se dada). */
 export function wApagar(nome: string, pre?: Precondicao) {
   return { delete: nome, ...(pre ? { currentDocument: pre } : {}) };
