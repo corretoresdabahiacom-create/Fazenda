@@ -900,9 +900,11 @@ service cloud.firestore {
       allow write: if false;
 
       match /versoes/{v} {
+        // Versões têm uid de quem alterou e motivo: só empresa, admin e
+        // auditor. O público recebe o histórico de preços por
+        // functions/api/historico-cotacao (só versão, data e preços).
         allow get, list: if isSignedIn()
-          && (get(/databases/$(database)/documents/cotacoesFonte/$(id)).data.ativa == true
-            || isBootstrapAdminEmail()
+          && (isBootstrapAdminEmail()
             || ehAuditorFonte()
             || ehDaEmpresaFonte(get(/databases/$(database)/documents/cotacoesFonte/$(id)).data.empresaId));
         allow write: if false;

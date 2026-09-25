@@ -13,8 +13,9 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsi
 import { db } from '../lib/firebase';
 import type { VersaoCotacao } from '../../shared/fontesCotacao';
 import {
-  serieHistorico, dataHoraBR, rotuloCampo, valorCampoTexto, ROTULO_OPERACAO, brl,
+  serieHistorico, dataHoraBR, rotuloCampo, valorCampoTexto, ROTULO_OPERACAO, brl, type VersaoPublica,
 } from '../lib/cotacoesFonteFiltros';
+import { historicoPublico } from '../lib/fontesApi';
 
 export function useVersoesCotacao(cotacaoId: string | null, recarregar = 0) {
   const [versoes, setVersoes] = useState<VersaoCotacao[] | null>(null);
@@ -31,7 +32,23 @@ export function useVersoesCotacao(cotacaoId: string | null, recarregar = 0) {
   return { versoes, erro };
 }
 
-export function GraficoHistoricoFonte({ versoes, unidade }: { versoes: VersaoCotacao[]; unidade: string }) {
+/** Histórico para o público (tela de Cotações): só preços e datas, pelo servidor. */
+export function useHistoricoPublico(cotacaoId: string | null, recarregar = 0) {
+  const [versoes, setVersoes] = useState<VersaoPublica[] | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  useEffect(() => {
+    if (!cotacaoId) { setVersoes(null); return; }
+    let vivo = true;
+    setVersoes(null); setErro(null);
+    historicoPublico(cotacaoId)
+      .then(r => { if (vivo) setVersoes(r.versoes); })
+      .catch(() => { if (vivo) setErro('Não foi possível carregar o histórico.'); });
+    return () => { vivo = false; };
+  }, [cotacaoId, recarregar]);
+  return { versoes, erro };
+}
+
+export function GraficoHistoricoFonte({ versoes, unidade }: { versoes: VersaoPublica[]; unidade: string }) {
   const serie = serieHistorico(versoes);
   if (serie.length < 2) {
     return <p className="text-xs text-theme-secondary">Ainda não há alterações de preço suficientes para montar o gráfico.</p>;

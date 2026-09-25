@@ -245,7 +245,10 @@ export function mediasParaPublico(filtradas: CotacaoFonte[], f: Pick<FiltrosCota
 export interface PontoHistorico { versao: number; em: string; rotulo: string; vista: number | null; prazo: number | null; prazoDias: number | null }
 
 /** Série do gráfico: uma linha por versão com preço (exclusões ficam de fora). */
-export function serieHistorico(versoes: VersaoCotacao[]): PontoHistorico[] {
+/** O que o gráfico usa de cada versão (o histórico público só traz isto). */
+export type VersaoPublica = Pick<VersaoCotacao, 'versao' | 'em' | 'operacao' | 'precoVista' | 'precoPrazo' | 'prazoDias'>;
+
+export function serieHistorico(versoes: VersaoPublica[]): PontoHistorico[] {
   return [...versoes]
     .filter(v => v.operacao !== 'EXCLUSAO')
     .sort((a, b) => a.versao - b.versao)

@@ -11,6 +11,7 @@
 // console.* com o corpo do pedido.
 
 import { authFetch } from './authFetch';
+import type { VersaoPublica } from './cotacoesFonteFiltros';
 import type {
   EmpresaFonte, ConviteFonte, UsuarioFonte, RegistroAuditoria, StatusEmpresa, PapelFonte,
   DadosCotacaoEntrada, CotacaoFonte, AuditorFonte,
@@ -169,3 +170,7 @@ export const fonteCotacoes = {
   restaurar: (cotacaoId: string, motivo: string) =>
     postar<{ ok: true }>(COTACOES, { acao: 'restaurar', cotacaoId, motivo }, true),
 };
+
+// ---------- Histórico público (só versão, data e preços) ----------
+export const historicoPublico = (cotacaoId: string) =>
+  postar<{ versoes: VersaoPublica[] }>('/api/historico-cotacao', { cotacaoId }, true);

@@ -24,7 +24,7 @@ import {
 /** Quantas cotações ativas (as atualizadas por último) a tela baixa. */
 export const LIMITE_COTACOES_PUBLICAS = 500;
 import { ufDeTexto } from './AdminNotificationsBanner';
-import { useVersoesCotacao, GraficoHistoricoFonte } from './HistoricoCotacaoFonte';
+import { useHistoricoPublico, GraficoHistoricoFonte } from './HistoricoCotacaoFonte';
 
 const sel = 'w-full px-2.5 py-2 rounded-xl border border-theme bg-theme-card text-theme-primary text-xs';
 const rot = 'block text-[10px] font-bold text-theme-secondary uppercase mb-0.5';
@@ -82,7 +82,7 @@ export default function CotacoesFontesVerificadas() {
   const resumo = useMemo(() => mediasParaPublico(filtradas, f), [filtradas, f]);
   const grupos = resumo.disponivel ? resumo.grupos : [];
   const cotGrafico = filtradas.find(c => c.id === graficoDe) || null;
-  const { versoes } = useVersoesCotacao(cotGrafico ? cotGrafico.id : null, cotGrafico?.versao ?? 0);
+  const { versoes, erro: erroHistorico } = useHistoricoPublico(cotGrafico ? cotGrafico.id : null, cotGrafico?.versao ?? 0);
 
   // Nada publicado ainda e sem erro (ou sem login): não ocupa a tela.
   if (!logado || (!carregando && !erro && cotacoes.length === 0)) return null;
@@ -269,7 +269,8 @@ export default function CotacoesFontesVerificadas() {
                       <p className="text-xs font-bold text-theme-primary">
                         Histórico — {cotGrafico.produtoNome}, {cotGrafico.praca} — {uf(cotGrafico.estado)} ({publicas.get(cotGrafico.empresaId)?.nomeFantasia || cotGrafico.empresaNome})
                       </p>
-                      {versoes === null
+                      {erroHistorico ? <p className="text-xs text-red-600 dark:text-red-400">{erroHistorico}</p>
+                        : versoes === null
                         ? <p className="text-xs text-theme-secondary">Carregando...</p>
                         : <GraficoHistoricoFonte versoes={versoes} unidade={cotGrafico.unidade} />}
                       <p className="text-[10px] text-theme-secondary">Duas linhas separadas: à vista e a prazo. Elas nunca são somadas nem misturadas.</p>

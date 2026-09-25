@@ -891,3 +891,33 @@ describe('Admin sobre quem entrou pelo convite: suspender, reativar, cancelar, p
     expect((await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Preço errado' })).status).toBe(200);
   });
 });
+
+// ====================================================================
+describe('Histórico público pelo servidor', () => {
+  it('devolve só versão, data, operação e preços; excluída não tem histórico público', async () => {
+    const { corpo } = await criarComo('uA');
+    const id = corpo.cotacao.id;
+    // O fake não entende runQuery em subcoleção: responde com as versões gravadas.
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url: any, init: any) => {
+      if (String(url).includes(`/cotacoesFonte/${id}:runQuery`)) {
+        const q = JSON.parse(init.body).structuredQuery;
+        expect(q.from[0].collectionId).toBe('versoes');
+        const v = docs.get(`${BASE}/cotacoesFonte/${id}/versoes/1`)!;
+        return resposta(200, [{ document: { name: 'x', fields: v.fields, updateTime: v.updateTime } }]);
+      }
+      return original(url, init);
+    });
+    comoUsuario('qualquer');
+    const { onRequestPost: historicoPost } = await import('./historico-cotacao');
+    const r = await chamar(historicoPost, { cotacaoId: id });
+    expect(r.status).toBe(200);
+    const { versoes } = await r.json() as any;
+    expect(versoes).toEqual([{ versao: 1, em: expect.any(String), operacao: 'CRIACAO', precoVista: 300, precoPrazo: 310, prazoDias: 30 }]);
+    expect(JSON.stringify(versoes)).not.toContain('uA');
+    comoUsuario('uA');
+    await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Preço errado' });
+    comoUsuario('qualquer');
+    expect((await chamar(historicoPost, { cotacaoId: id })).status).toBe(404);
+  });
+});
