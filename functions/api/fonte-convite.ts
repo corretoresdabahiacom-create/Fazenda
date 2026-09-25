@@ -98,6 +98,39 @@ async function verificar(fs: Fs, corpo: any) {
   });
 }
 
+/** Tudo o que a ativação grava, num commit só (com pré-condições). */
+function writesAtivacao(fs: Fs, conviteDoc: Doc, empDoc: Doc, usuDoc: Doc | null, uid: string, email: string, termoHash: string, contaCriada: boolean): any[] {
+  const c = conviteDoc.dados;
+  const empresaId = String(c.empresaId);
+  const usuario: UsuarioFonte = {
+    uid, empresaId, papel: c.papel === 'SOURCE_MANAGER' ? 'SOURCE_MANAGER' : 'SOURCE_USER', ativo: true, email,
+    nome: String(c.nome || ''), termoVersao: TERMO_FONTE_VERSAO, termoHash, termoAceitoEm: fs.agora, criadoEm: fs.agora,
+  };
+  const writes: any[] = [
+    wMerge(conviteDoc.nome, { status: 'UTILIZADO', usadoEm: fs.agora, usadoPorUid: uid }, ['status', 'usadoEm', 'usadoPorUid'], { updateTime: conviteDoc.updateTime }),
+    wSet(nomeDoc(fs, 'usuariosFonte', uid), usuario, usuDoc ? { updateTime: usuDoc.updateTime } : { exists: false }),
+    // Pré-condição na empresa: suspensão/revogação em paralelo → conflito.
+    wTocarEmpresa(fs, empDoc),
+    wPublico(fs, empresaDeDoc(empDoc), true),
+    wAuditoria(fs, 'INVITE_ACCEPTED', uid, { empresaId, alvo: `convitesFonte/${conviteDoc.id}` }),
+  ];
+  if (contaCriada) writes.push(wAuditoria(fs, 'PASSWORD_CREATED', uid, { empresaId, alvo: `auth/${uid}` }));
+  writes.push(
+    wAuditoria(fs, 'TERM_ACCEPTED', uid, { empresaId, alvo: `usuariosFonte/${uid}`, depois: { termoVersao: TERMO_FONTE_VERSAO, termoHash } }),
+    wAuditoria(fs, 'USER_CREATED', uid, { empresaId, alvo: `usuariosFonte/${uid}`, depois: { papel: usuario.papel, email } }),
+  );
+  return writes;
+}
+
+/** A conta foi criada mas a ativação não fechou: a criação fica auditada assim mesmo. */
+async function registrarSenhaCriada(fs: Fs, uid: string, empresaId: string) {
+  try {
+    await gravar(fs, [wAuditoria(fs, 'PASSWORD_CREATED', uid, { empresaId, alvo: `auth/${uid}` })]);
+  } catch (e) {
+    console.warn('fonte-convite: não consegui registrar PASSWORD_CREATED:', e);
+  }
+}
+
 async function ativar(fs: Fs, corpo: any, request: Request) {
   const doc = await buscarConvite(fs, corpo.token);
   if (!doc) throw new ErroHttp(404, 'Convite não encontrado ou link incompleto.');
@@ -131,34 +164,39 @@ async function ativar(fs: Fs, corpo: any, request: Request) {
   }
 
   const nomeUsu = nomeDoc(fs, 'usuariosFonte', uid);
-  const usuDoc = (await lerDocs(fs, [nomeUsu])).get(nomeUsu);
-  if (usuDoc && usuDoc.dados.ativo === true && usuDoc.dados.empresaId !== empresaId) {
-    throw new ErroHttp(409, 'Esta conta já está vinculada a outra empresa. Fale com o administrador.');
-  }
-
+  let conviteDoc: Doc = doc;
+  let empresaDoc: Doc = empDoc!;
+  let usuDoc = (await lerDocs(fs, [nomeUsu])).get(nomeUsu) ?? null;
   const termoHash = await sha256Hex(TERMO_FONTE_TEXTO);
-  const usuario: UsuarioFonte = {
-    uid, empresaId, papel: c.papel === 'SOURCE_MANAGER' ? 'SOURCE_MANAGER' : 'SOURCE_USER', ativo: true, email,
-    nome: String(c.nome || ''), termoVersao: TERMO_FONTE_VERSAO, termoHash, termoAceitoEm: fs.agora, criadoEm: fs.agora,
-  };
-  const writes: any[] = [
-    wMerge(doc.nome, { status: 'UTILIZADO', usadoEm: fs.agora, usadoPorUid: uid }, ['status', 'usadoEm', 'usadoPorUid'], { updateTime: doc.updateTime }),
-    wSet(nomeUsu, usuario, usuDoc ? { updateTime: usuDoc.updateTime } : { exists: false }),
-    // Pré-condição na empresa: suspensão/revogação em paralelo → 409.
-    wTocarEmpresa(fs, empDoc!),
-    wPublico(fs, empresa!, true),
-    wAuditoria(fs, 'INVITE_ACCEPTED', uid, { empresaId, alvo: `convitesFonte/${doc.id}` }),
-  ];
-  if (contaCriada) writes.push(wAuditoria(fs, 'PASSWORD_CREATED', uid, { empresaId, alvo: `auth/${uid}` }));
-  writes.push(
-    wAuditoria(fs, 'TERM_ACCEPTED', uid, { empresaId, alvo: `usuariosFonte/${uid}`, depois: { termoVersao: TERMO_FONTE_VERSAO, termoHash } }),
-    wAuditoria(fs, 'USER_CREATED', uid, { empresaId, alvo: `usuariosFonte/${uid}`, depois: { papel: usuario.papel, email } }),
-  );
-  try {
-    await gravar(fs, writes);
-  } catch (e) {
-    if (e instanceof ConflitoFirestore) throw new ErroHttp(409, 'Este convite já foi utilizado.');
-    throw e;
+
+  // Conflito no commit (outro usuário da mesma empresa ativando ao mesmo
+  // tempo, admin editando a empresa...): relê convite, empresa e vínculo e
+  // tenta UMA vez de novo. A conta, se foi criada agora, já existe.
+  for (let tentativa = 1; ; tentativa++) {
+    if (usuDoc && usuDoc.dados.ativo === true && usuDoc.dados.empresaId !== empresaId) {
+      throw new ErroHttp(409, 'Esta conta já está vinculada a outra empresa. Fale com o administrador.');
+    }
+    try {
+      await gravar(fs, writesAtivacao(fs, conviteDoc, empresaDoc, usuDoc, uid, email, termoHash, contaCriada));
+      break;
+    } catch (e) {
+      if (!(e instanceof ConflitoFirestore)) throw e;
+      const lidos = await lerDocs(fs, [conviteDoc.nome, empresaDoc.nome, nomeUsu]);
+      const cv = lidos.get(conviteDoc.nome), emp = lidos.get(empresaDoc.nome);
+      // Pedido repetido (duplo clique) que já ativou este mesmo convite.
+      if (cv && cv.dados.status === 'UTILIZADO' && cv.dados.usadoPorUid === uid) break;
+      const motivoAgora = !cv ? 'Convite não encontrado.' : motivoConviteInvalido(cv.dados, fs.agora)
+        || (!emp || !empresaHabilitada(empresaDeDoc(emp)) ? 'A empresa deste convite não está habilitada no momento.' : null);
+      if (tentativa >= 2 || motivoAgora) {
+        if (contaCriada) await registrarSenhaCriada(fs, uid, empresaId);
+        // Convite/empresa não valem mais: entrar não resolve — só o motivo.
+        if (motivoAgora) throw new ErroHttp(409, contaCriada ? `Sua conta (${email}) foi criada, mas o convite não foi concluído: ${motivoAgora}` : motivoAgora);
+        // Só conflito de novo: com a conta criada, entrar com ela conclui.
+        if (contaCriada) throw new ErroHttp(409, 'Sua conta foi criada, mas o convite não foi concluído. Entre com o e-mail e a senha que você acabou de criar para concluir.', { precisaLogin: true, contaCriada: true, email });
+        throw new ErroHttp(409, 'Não foi possível concluir agora (os dados mudaram ao mesmo tempo). Tente de novo.');
+      }
+      conviteDoc = cv!; empresaDoc = emp!; usuDoc = lidos.get(nomeUsu) ?? null;
+    }
   }
   return json(200, { ok: true, email, contaCriada });
 }

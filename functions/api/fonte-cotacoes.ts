@@ -16,7 +16,7 @@ import { requireUser, GoogleServiceAccountEnv } from './_googleAuth';
 import { isAdminEmail } from '../../shared/adminEmails';
 import {
   json, ErroHttp, ConflitoFirestore, credenciaisOk, abrirFirestore, Fs, nomeDoc, nomeSubDoc, idValido, lerDocs, consultar, gravar,
-  filtroIgual, filtroE, wSet, wMerge, wAuditoria, wNegado, wVerificar, idAleatorio, lerCorpo, respostaDeErro, empresaDeDoc, usuarioDeDoc, Doc,
+  filtroIgual, filtroMaiorOuIgual, filtroE, wSet, wMerge, wAuditoria, wNegado, wVerificar, idAleatorio, lerCorpo, respostaDeErro, empresaDeDoc, usuarioDeDoc, Doc,
 } from './_fontesFirestore';
 import {
   CotacaoFonte, DadosCotacaoEntrada, VersaoCotacao, ContextoPermissao, CAMPOS_EDITAVEIS, ROTULO_FOB_CIF, ROTULO_INSPECAO,
@@ -90,19 +90,49 @@ function wPermissoes(usuDoc: Doc | null | undefined, empDoc: Doc | null | undefi
 
 const MSG_PERMISSOES = 'Suas permissões mudaram; tente de novo.';
 
+/**
+ * Amostra para o aviso de anomalia: as cotações mais recentes (últimos
+ * DIAS_RECENTES_ANOMALIA dias) do mesmo produto e praça, mais novas primeiro.
+ * Usa o índice composto de firestore.indexes.json (produtoId, localizacaoId,
+ * atualizadoEm DESC). Enquanto o índice não existir no projeto, o Firestore
+ * recusa a consulta ("requires an index") e cai na consulta antiga (só
+ * igualdades, até 200 documentos, filtrada e ordenada aqui).
+ */
 async function recentes(fs: Fs, produtoId: string, localizacaoId: string, excetoId?: string) {
-  // Só filtros de igualdade: dispensa índice composto; data filtrada aqui.
-  const docs = await consultar(fs, {
-    from: [{ collectionId: 'cotacoesFonte' }],
-    where: filtroE(filtroIgual('produtoId', produtoId), filtroIgual('localizacaoId', localizacaoId)),
-    limit: 200,
-  });
   const corte = new Date(Date.parse(fs.agora) - DIAS_RECENTES_ANOMALIA * 86400_000).toISOString();
+  const mesmaChave = [filtroIgual('produtoId', produtoId), filtroIgual('localizacaoId', localizacaoId)];
+  let docs: Doc[];
+  try {
+    docs = await consultar(fs, {
+      from: [{ collectionId: 'cotacoesFonte' }],
+      where: filtroE(...mesmaChave, filtroMaiorOuIgual('atualizadoEm', corte)),
+      orderBy: [{ field: { fieldPath: 'atualizadoEm' }, direction: 'DESCENDING' }],
+      // Folga para as excluídas, que saem no filtro abaixo.
+      limit: MAX_RECENTES_ANOMALIA * 2,
+    });
+  } catch (e) {
+    if (!/index/i.test(String((e as Error)?.message))) throw e;
+    console.warn('fonte-cotacoes: índice de cotacoesFonte ainda não criado; usando a consulta sem ordenação.');
+    docs = await consultar(fs, { from: [{ collectionId: 'cotacoesFonte' }], where: filtroE(...mesmaChave), limit: 200 });
+  }
   return docs.map(cotacaoDeDoc)
     .filter(c => c.id !== excetoId && !c.excluidoEm && String(c.atualizadoEm || '') >= corte)
     .sort((a, b) => String(b.atualizadoEm).localeCompare(String(a.atualizadoEm)))
     .slice(0, MAX_RECENTES_ANOMALIA);
 }
+
+/** Cotação ATIVA (não excluída) da mesma empresa + produto + praça, se houver. */
+async function ativaDaMesmaChave(fs: Fs, empresaId: string, produtoId: string, localizacaoId: string, excetoId?: string): Promise<CotacaoFonte | null> {
+  // Só igualdades: dispensa índice composto.
+  const docs = await consultar(fs, {
+    from: [{ collectionId: 'cotacoesFonte' }],
+    where: filtroE(filtroIgual('empresaId', empresaId), filtroIgual('produtoId', produtoId), filtroIgual('localizacaoId', localizacaoId)),
+    limit: 100,
+  });
+  return docs.map(cotacaoDeDoc).find(c => c.id !== excetoId && !c.excluidoEm) ?? null;
+}
+
+export const MSG_DUPLICADA = 'Sua empresa já tem uma cotação ativa deste produto nesta praça. Use "Alterar" nela para atualizar o preço.';
 
 // ---------- minhaEmpresa ----------
 // A fonte não lê fontesCotacao (regras: só admin); aqui recebe só o que
@@ -154,6 +184,11 @@ async function criar(s: Sessao, corpo: any) {
   const prod = lidos.get(nProd), loc = lidos.get(nLoc);
   if (!prod) throw new ErroHttp(400, 'Produto não encontrado no catálogo.');
   if (!loc) throw new ErroHttp(400, 'Praça não encontrada no catálogo.');
+
+  // Uma cotação ativa por empresa + produto + praça: preço novo = "Alterar"
+  // (que guarda o histórico), não uma segunda cotação.
+  const existente = await ativaDaMesmaChave(fs, empresa!.id, dados.produtoId!, dados.localizacaoId!);
+  if (existente) throw new ErroHttp(409, MSG_DUPLICADA, { cotacaoIdExistente: existente.id });
 
   const aviso = avisoAnomalia(
     { precoVista: dados.precoVista ?? null, precoPrazo: dados.precoPrazo ?? null },
@@ -316,6 +351,10 @@ async function excluirOuRestaurar(s: Sessao, corpo: any, acao: 'excluir' | 'rest
   const { cotacao: atual, doc, override, precondicoes } = r;
   if (acao === 'excluir' && atual.excluidoEm) throw new ErroHttp(409, 'Esta cotação já está excluída.');
   if (acao === 'restaurar' && !atual.excluidoEm) throw new ErroHttp(409, 'Esta cotação não está excluída.');
+  if (acao === 'restaurar') {
+    const existente = await ativaDaMesmaChave(fs, atual.empresaId, atual.produtoId, atual.localizacaoId, atual.id);
+    if (existente) throw new ErroHttp(409, 'Já existe outra cotação ativa deste produto nesta praça para esta empresa. Altere aquela (ou exclua-a) em vez de restaurar esta.', { cotacaoIdExistente: existente.id });
+  }
 
   const n = (Number(atual.versao) || 1) + 1;
   const cotacao: CotacaoFonte = { ...atual, versao: n, atualizadoPorUid: uid, atualizadoEm: fs.agora };

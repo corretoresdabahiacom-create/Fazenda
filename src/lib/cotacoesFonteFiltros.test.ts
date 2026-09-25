@@ -55,10 +55,10 @@ describe('mediasSeparadas — à vista e a prazo nunca se misturam', () => {
 describe('filtrarCotacoesFonte', () => {
   const lista = [
     cot({ id: 'a', precoVista: 300 }),
-    cot({ id: 'b', precoPrazo: 310, prazoDias: 30, fobCif: 'CIF', inspecao: 'SIE' }),
+    cot({ id: 'b', precoPrazo: 310, prazoDias: 30, fobCif: 'CIF', inspecao: 'SIE', localizacaoId: 'l2' }),
     cot({ id: 'c', precoVista: 305, precoPrazo: 315, prazoDias: 60, empresaId: 'e2' }),
     cot({ id: 'd', precoVista: 290, excluidoEm: '2026-09-23T11:00:00Z' }),
-    cot({ id: 'e', precoVista: 280, atualizadoEm: '2026-06-01T10:00:00Z', estado: 'GO' }),
+    cot({ id: 'e', precoVista: 280, atualizadoEm: '2026-06-01T10:00:00Z', estado: 'GO', localizacaoId: 'l3' }),
   ];
   // A maioria dos casos abaixo testa outros filtros: mostra também a empresa não verificada (e2).
   const ids = (f: Partial<typeof FILTROS_VAZIOS>) => filtrarCotacoesFonte(lista, { ...FILTROS_VAZIOS, incluirNaoVerificadas: true, ...f }, publicas, AGORA).map(c => c.id);
@@ -91,6 +91,20 @@ describe('filtrarCotacoesFonte', () => {
   it('estado e data', () => {
     expect(ids({ estado: 'GO' })).toEqual(['e']);
     expect(ids({ dias: 30 })).toEqual(['a', 'b', 'c']);
+  });
+  it('duplicadas da mesma empresa + produto + praça: só a mais recente conta (antes dos outros filtros)', () => {
+    const dup = [
+      cot({ id: 'velha', precoVista: 250, precoPrazo: 260, prazoDias: 30, atualizadoEm: '2026-09-20T10:00:00Z' }),
+      cot({ id: 'nova', precoVista: 300, precoPrazo: null, atualizadoEm: '2026-09-23T10:00:00Z' }),
+      cot({ id: 'outraEmpresa', empresaId: 'e2', precoVista: 310 }),
+      cot({ id: 'excluidaMaisNova', precoVista: 999, atualizadoEm: '2026-09-24T10:00:00Z', excluidoEm: '2026-09-24T10:00:00Z' }),
+    ];
+    const f = { ...FILTROS_VAZIOS, incluirNaoVerificadas: true };
+    expect(filtrarCotacoesFonte(dup, f, publicas, AGORA).map(c => c.id)).toEqual(['nova', 'outraEmpresa']);
+    // Filtrar "a prazo" (a nova não tem) não traz a velha de volta.
+    expect(filtrarCotacoesFonte(dup, { ...f, condicao: 'prazo', empresaId: 'e1' }, publicas, AGORA).map(c => c.id)).toEqual([]);
+    const m = mediasParaPublico(filtrarCotacoesFonte(dup, f, publicas, AGORA), { produtoId: 'boi' });
+    expect(m.disponivel && m.medias.vista).toMatchObject({ n: 2, media: 305 });
   });
 });
 

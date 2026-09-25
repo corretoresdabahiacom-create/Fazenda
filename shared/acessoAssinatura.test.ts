@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import {
   modoDeAcesso, podeEscrever, testeVencido, telaLiberada, motivoDoBloqueio,
   TELAS_SO_PARA_ASSINANTE, DIAS_DE_TESTE, mostrarFaixaDePerfilLimitado,
-  canceladaAindaComAcesso, fimDoAcessoAposCancelamento,
+  canceladaAindaComAcesso, fimDoAcessoAposCancelamento, mostrarFaixasDeAssinatura,
 } from './acessoAssinatura';
 
 const AGORA = '2026-09-22T12:00:00.000Z';
@@ -136,6 +136,24 @@ describe('Telas fechadas no modo somente leitura', () => {
   it('com acesso completo nada é bloqueado', () => {
     expect(telaLiberada('cotacoes', 'completo')).toBe(true);
     expect(telaLiberada('consultor-ia', 'completo')).toBe(true);
+  });
+});
+
+describe('Fonte de cotação ativa (frigorífico, cooperativa...)', () => {
+  it('abre o próprio painel e Cotações mesmo em somente leitura; o resto segue a assinatura', () => {
+    expect(telaLiberada('cotacoes', 'somente_leitura', true)).toBe(true);
+    expect(telaLiberada('fonte-cotacoes', 'somente_leitura', true)).toBe(true);
+    expect(telaLiberada('consultor-ia', 'somente_leitura', true)).toBe(false);
+    expect(telaLiberada('cotacoes', 'somente_leitura', false)).toBe(false);
+  });
+
+  it('não vê as faixas de assinatura nas telas dela; nas outras, vê', () => {
+    expect(mostrarFaixasDeAssinatura('fonte-cotacoes', true)).toBe(false);
+    expect(mostrarFaixasDeAssinatura('cotacoes', true)).toBe(false);
+    expect(mostrarFaixasDeAssinatura('animals', true)).toBe(true);
+    expect(mostrarFaixasDeAssinatura('cotacoes', false)).toBe(true);
+    expect(mostrarFaixasDeAssinatura('minha-assinatura', false)).toBe(false);
+    expect(mostrarFaixasDeAssinatura('clima', false)).toBe(false);
   });
 });
 

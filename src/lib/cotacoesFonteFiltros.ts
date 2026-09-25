@@ -118,6 +118,24 @@ export function empresaVerificada(empresaId: string, publicas: Map<string, Empre
   return e?.verificada === true;
 }
 
+const chaveCotacao = (c: Pick<CotacaoFonte, 'empresaId' | 'produtoId' | 'localizacaoId'>) => `${c.empresaId}|${c.produtoId}|${c.localizacaoId}`;
+
+/**
+ * Uma cotação por empresa + produto + praça: a atualizada por último.
+ * O servidor recusa a segunda cotação ativa da mesma chave, mas duplicadas
+ * antigas (ou dois cadastros no mesmo instante) não podem pesar em dobro
+ * na média nem mostrar um preço velho ao lado do novo. Excluídas saem.
+ */
+export function ultimaPorChave(cotacoes: CotacaoFonte[]): CotacaoFonte[] {
+  const ultima = new Map<string, CotacaoFonte>();
+  for (const c of cotacoes) {
+    if (c.excluidoEm) continue;
+    const k = chaveCotacao(c), atual = ultima.get(k);
+    if (!atual || String(c.atualizadoEm || '') > String(atual.atualizadoEm || '')) ultima.set(k, c);
+  }
+  return cotacoes.filter(c => !c.excluidoEm && ultima.get(chaveCotacao(c)) === c);
+}
+
 export function filtrarCotacoesFonte(
   cotacoes: CotacaoFonte[],
   f: FiltrosCotacaoFonte,
@@ -125,8 +143,9 @@ export function filtrarCotacoesFonte(
   agora: Date = new Date(),
 ): CotacaoFonte[] {
   const limite = f.dias > 0 ? agora.getTime() - f.dias * 24 * 60 * 60 * 1000 : null;
-  return cotacoes.filter(c => {
-    if (c.excluidoEm) return false;
+  // Antes dos filtros: uma duplicada velha não pode "aparecer" quando a
+  // nova é que foi filtrada fora.
+  return ultimaPorChave(cotacoes).filter(c => {
     if (f.produtoId && c.produtoId !== f.produtoId) return false;
     if (f.estado && c.estado !== f.estado) return false;
     if (f.localizacaoId && c.localizacaoId !== f.localizacaoId) return false;

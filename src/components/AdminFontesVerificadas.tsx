@@ -40,6 +40,7 @@ const rot = 'block text-[11px] font-bold text-theme-secondary mb-1';
 const btnPrim = 'bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2 rounded-xl font-bold text-sm disabled:opacity-50';
 const btnSec = 'border border-theme text-theme-primary bg-theme-card px-4 py-2 rounded-xl font-semibold text-sm disabled:opacity-50';
 const btnMini = 'flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-lg border border-theme text-theme-primary bg-theme-card disabled:opacity-50';
+const CLASSE_ERRO = 'text-sm rounded-xl p-3 border bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300';
 
 function formatarCnpj(c: string): string {
   const d = soDigitos(c);
@@ -64,7 +65,7 @@ const FORM_VAZIO: FormEmpresa = {
 type Secao = 'empresas' | 'convites' | 'usuarios' | 'auditoria';
 
 export default function AdminFontesVerificadas() {
-  const { produtos, localizacoes } = useCatalogoCotacoes();
+  const { produtos, localizacoes, carregado: catalogoCarregado } = useCatalogoCotacoes();
   const [dados, setDados] = useState<ListaAdminFontes | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
@@ -104,12 +105,12 @@ export default function AdminFontesVerificadas() {
     return m;
   }, [empresas, dados?.usuarios]);
 
-  const executar = async (acao: () => Promise<unknown>, ok: string) => {
+  const executar = async (acao: () => Promise<unknown>, ok: string | (() => string)) => {
     if (ocupado) return false;
     setOcupado(true); setMsg(null);
     try {
       await acao();
-      setMsg({ tipo: 'ok', texto: ok });
+      setMsg({ tipo: 'ok', texto: typeof ok === 'function' ? ok() : ok });
       await carregar();
       return true;
     } catch (err) {
@@ -156,11 +157,25 @@ export default function AdminFontesVerificadas() {
         ...(opc(form.respTelefone) ? { telefone: form.respTelefone.trim() } : {}),
       },
     };
-    const ok = await executar(() => adminFontes.salvarEmpresa(empresa), form.id ? 'Empresa atualizada.' : 'Empresa cadastrada (status: pendente).');
+    let avisos: string[] = [];
+    const ok = await executar(
+      async () => { avisos = (await adminFontes.salvarEmpresa(empresa)).avisos ?? []; },
+      () => [form.id ? 'Empresa atualizada.' : 'Empresa cadastrada (status: pendente).', ...avisos].join(' '),
+    );
     if (ok) setForm(null);
   };
 
   const alternar = (lista: string[], id: string) => (lista.includes(id) ? lista.filter(x => x !== id) : [...lista, id]);
+  // Ids autorizados que não existem mais no catálogo (item apagado em
+  // Cotações Manuais): aparecem para o admin tirar; o servidor também os
+  // retira ao salvar. Só depois de o catálogo vir do servidor.
+  const orfaosProd = form && catalogoCarregado ? form.produtosAutorizados.filter(id => !produtos.some(p => p.id === id)) : [];
+  const orfaosLoc = form && catalogoCarregado ? form.pracasAutorizadas.filter(id => !localizacoes.some(l => l.id === id)) : [];
+  // Erro com janela aberta aparece DENTRO dela (atrás do fundo escuro
+  // ninguém lê); com o formulário aberto, junto do botão Salvar.
+  const erroMsg = msg?.tipo === 'erro' ? msg.texto : null;
+  const erroEmJanela = !!(statusAcao || revogar || convite || form);
+  const motivoOk = motivo.trim().length >= 3;
 
   // ---------- Convite ----------
   const gerarConvite = async (ev: FormEvent) => {
@@ -206,7 +221,7 @@ export default function AdminFontesVerificadas() {
       </div>
 
       {erro && <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-3">{erro}</p>}
-      {msg && (
+      {msg && (msg.tipo === 'ok' || !erroEmJanela) && (
         <p className={`text-sm rounded-xl p-3 border ${msg.tipo === 'ok'
           ? 'bg-green-50 dark:bg-green-950/30 border-green-200 dark:border-green-800 text-green-800 dark:text-green-300'
           : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300'}`}>{msg.texto}</p>
@@ -230,7 +245,7 @@ export default function AdminFontesVerificadas() {
             <form onSubmit={salvarEmpresa} className="bg-theme-card border border-theme rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-theme-primary text-sm">{form.id ? 'Editar empresa' : 'Nova empresa'}</h3>
-                <button type="button" onClick={() => setForm(null)} className="p-1 text-theme-secondary" aria-label="Fechar"><X size={18} /></button>
+                <button type="button" onClick={() => { setForm(null); setMsg(null); }} className="p-1 text-theme-secondary" aria-label="Fechar"><X size={18} /></button>
               </div>
               <div className="grid sm:grid-cols-2 gap-3">
                 <div><label className={rot}>Razão social *</label><input className={campo} value={form.razaoSocial} onChange={e => setForm({ ...form, razaoSocial: e.target.value })} /></div>
@@ -287,6 +302,13 @@ export default function AdminFontesVerificadas() {
                         {p.icone} {p.nome} <span className="text-[10px] text-theme-secondary">({p.categoria})</span>
                       </label>
                     ))}
+                    {orfaosProd.map(id => (
+                      <label key={id} className="flex items-center gap-2 text-sm text-amber-800 dark:text-amber-300">
+                        <input type="checkbox" className="accent-[var(--primary)]" checked
+                          onChange={() => setForm({ ...form, produtosAutorizados: form.produtosAutorizados.filter(x => x !== id) })} />
+                        Não existe mais no catálogo <span className="text-[10px] font-mono">({id})</span> — desmarque (sai ao salvar)
+                      </label>
+                    ))}
                   </div>
                 </fieldset>
                 <fieldset className="border border-theme rounded-xl p-3">
@@ -300,13 +322,21 @@ export default function AdminFontesVerificadas() {
                         {l.local} — {l.estado}
                       </label>
                     ))}
+                    {orfaosLoc.map(id => (
+                      <label key={id} className="flex items-center gap-2 text-sm text-amber-800 dark:text-amber-300">
+                        <input type="checkbox" className="accent-[var(--primary)]" checked
+                          onChange={() => setForm({ ...form, pracasAutorizadas: form.pracasAutorizadas.filter(x => x !== id) })} />
+                        Não existe mais no catálogo <span className="text-[10px] font-mono">({id})</span> — desmarque (sai ao salvar)
+                      </label>
+                    ))}
                   </div>
                 </fieldset>
               </div>
 
+              {erroMsg && <p role="alert" className={CLASSE_ERRO}>{erroMsg}</p>}
               <div className="flex gap-2">
                 <button type="submit" disabled={ocupado} className={btnPrim}>{ocupado ? 'Salvando...' : 'Salvar'}</button>
-                <button type="button" onClick={() => setForm(null)} className={btnSec}>Cancelar</button>
+                <button type="button" onClick={() => { setForm(null); setMsg(null); }} className={btnSec}>Cancelar</button>
               </div>
             </form>
           )}
@@ -333,12 +363,20 @@ export default function AdminFontesVerificadas() {
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <button onClick={() => { editar(e); setMsg(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className={btnMini}><Edit3 size={12} /> Editar</button>
-                {e.status !== 'VERIFIED' && <button onClick={() => { setStatusAcao({ empresa: e, status: 'VERIFIED' }); setMotivo(''); }} className={btnMini}>Marcar verificada</button>}
-                {e.status !== 'SUSPENDED' && <button onClick={() => { setStatusAcao({ empresa: e, status: 'SUSPENDED' }); setMotivo(''); }} className={btnMini}>Suspender</button>}
-                {e.status !== 'INACTIVE' && <button onClick={() => { setStatusAcao({ empresa: e, status: 'INACTIVE' }); setMotivo(''); }} className={btnMini}>Inativar</button>}
-                {e.status !== 'PENDING' && <button onClick={() => { setStatusAcao({ empresa: e, status: 'PENDING' }); setMotivo(''); }} className={btnMini}>Voltar a pendente</button>}
-                <button onClick={() => { setConvite({ empresa: e, email: '', nome: '', papel: 'SOURCE_USER' }); setLinkGerado(null); setMsg(null); }} className={btnMini}><Send size={12} /> Gerar convite</button>
+                {/* O servidor recusa "verificada" com CNPJ inválido e convite para empresa suspensa/inativa. */}
+                {e.status !== 'VERIFIED' && (
+                  <button onClick={() => { setStatusAcao({ empresa: e, status: 'VERIFIED' }); setMotivo(''); setMsg(null); }} disabled={!e.cnpjValido} className={btnMini}
+                    title={e.cnpjValido ? undefined : 'CNPJ inválido: corrija em Editar antes de verificar.'}>Marcar verificada</button>
+                )}
+                {e.status !== 'SUSPENDED' && <button onClick={() => { setStatusAcao({ empresa: e, status: 'SUSPENDED' }); setMotivo(''); setMsg(null); }} className={btnMini}>Suspender</button>}
+                {e.status !== 'INACTIVE' && <button onClick={() => { setStatusAcao({ empresa: e, status: 'INACTIVE' }); setMotivo(''); setMsg(null); }} className={btnMini}>Inativar</button>}
+                {e.status !== 'PENDING' && <button onClick={() => { setStatusAcao({ empresa: e, status: 'PENDING' }); setMotivo(''); setMsg(null); }} className={btnMini}>Voltar a pendente</button>}
+                {e.status !== 'SUSPENDED' && e.status !== 'INACTIVE' && (
+                  <button onClick={() => { setConvite({ empresa: e, email: '', nome: '', papel: 'SOURCE_USER' }); setLinkGerado(null); setMsg(null); }} className={btnMini}><Send size={12} /> Gerar convite</button>
+                )}
               </div>
+              {!e.cnpjValido && e.status !== 'VERIFIED' && <p className="text-[11px] text-red-600 dark:text-red-400">CNPJ inválido: corrija em Editar para poder marcar como verificada.</p>}
+              {(e.status === 'SUSPENDED' || e.status === 'INACTIVE') && <p className="text-[11px] text-theme-secondary">Para convidar pessoas, reative a empresa (Marcar verificada ou Voltar a pendente).</p>}
             </div>
           ))}
         </div>
@@ -383,7 +421,7 @@ export default function AdminFontesVerificadas() {
               </div>
               <div className="flex items-center gap-2">
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${u.ativo ? COR_STATUS.VERIFIED : COR_STATUS.INACTIVE}`}>{u.ativo ? 'Ativo' : 'Inativo'}</span>
-                {u.ativo && <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome }); setMotivo(''); }} className={btnMini}><UserX size={12} /> Revogar</button>}
+                {u.ativo && <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome }); setMotivo(''); setMsg(null); }} className={btnMini}><UserX size={12} /> Revogar</button>}
               </div>
             </div>
           ))}
@@ -451,7 +489,7 @@ export default function AdminFontesVerificadas() {
 
       {/* ---------- Modal: status ---------- */}
       {statusAcao && (
-        <Modal onClose={() => setStatusAcao(null)} titulo={`${ROTULO_STATUS[statusAcao.status]}: ${statusAcao.empresa.nomeFantasia}`}>
+        <Modal onClose={() => { setStatusAcao(null); setMsg(null); }} titulo={`${ROTULO_STATUS[statusAcao.status]}: ${statusAcao.empresa.nomeFantasia}`}>
           <p className="text-sm text-theme-secondary">
             {statusAcao.status === 'VERIFIED'
               ? 'A empresa passa a poder publicar. O selo só aparece se também tiver CNPJ válido, responsável identificado e ao menos um usuário ativo com o termo aceito.'
@@ -461,35 +499,39 @@ export default function AdminFontesVerificadas() {
           </p>
           <label className={rot} htmlFor="afv-motivo">Motivo (obrigatório)</label>
           <input id="afv-motivo" className={campo} value={motivo} onChange={e => setMotivo(e.target.value)} autoFocus maxLength={300} />
+          {motivo.trim().length > 0 && !motivoOk && <p className="text-[11px] text-theme-secondary -mt-2">Pelo menos 3 caracteres.</p>}
+          {erroMsg && <p role="alert" className={CLASSE_ERRO}>{erroMsg}</p>}
           <div className="flex gap-2">
-            <button disabled={ocupado || !motivo.trim()} className={btnPrim}
+            <button disabled={ocupado || !motivoOk} className={btnPrim}
               onClick={async () => { const ok = await executar(() => adminFontes.alterarStatusEmpresa(statusAcao.empresa.id, statusAcao.status, motivo.trim()), 'Status alterado.'); if (ok) setStatusAcao(null); }}>
               Confirmar
             </button>
-            <button onClick={() => setStatusAcao(null)} className={btnSec}>Cancelar</button>
+            <button onClick={() => { setStatusAcao(null); setMsg(null); }} className={btnSec}>Cancelar</button>
           </div>
         </Modal>
       )}
 
       {/* ---------- Modal: revogar usuário ---------- */}
       {revogar && (
-        <Modal onClose={() => setRevogar(null)} titulo={`Revogar acesso de ${revogar.nome}`}>
+        <Modal onClose={() => { setRevogar(null); setMsg(null); }} titulo={`Revogar acesso de ${revogar.nome}`}>
           <p className="text-sm text-theme-secondary">A pessoa deixa de poder publicar ou alterar cotações. O histórico continua guardado.</p>
           <label className={rot} htmlFor="afv-motivo-rev">Motivo (obrigatório)</label>
           <input id="afv-motivo-rev" className={campo} value={motivo} onChange={e => setMotivo(e.target.value)} autoFocus maxLength={300} />
+          {motivo.trim().length > 0 && !motivoOk && <p className="text-[11px] text-theme-secondary -mt-2">Pelo menos 3 caracteres.</p>}
+          {erroMsg && <p role="alert" className={CLASSE_ERRO}>{erroMsg}</p>}
           <div className="flex gap-2">
-            <button disabled={ocupado || !motivo.trim()} className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl font-bold text-sm disabled:opacity-50"
+            <button disabled={ocupado || !motivoOk} className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl font-bold text-sm disabled:opacity-50"
               onClick={async () => { const ok = await executar(() => adminFontes.revogarUsuario(revogar.uid, motivo.trim()), 'Acesso revogado.'); if (ok) setRevogar(null); }}>
               Revogar
             </button>
-            <button onClick={() => setRevogar(null)} className={btnSec}>Cancelar</button>
+            <button onClick={() => { setRevogar(null); setMsg(null); }} className={btnSec}>Cancelar</button>
           </div>
         </Modal>
       )}
 
       {/* ---------- Modal: gerar convite ---------- */}
       {convite && (
-        <Modal onClose={() => setConvite(null)} titulo={`Convite — ${convite.empresa.nomeFantasia}`}>
+        <Modal onClose={() => { setConvite(null); setMsg(null); }} titulo={`Convite — ${convite.empresa.nomeFantasia}`}>
           <form onSubmit={gerarConvite} className="space-y-3">
             <div><label className={rot}>Nome da pessoa</label><input className={campo} value={convite.nome} onChange={e => setConvite({ ...convite, nome: e.target.value })} autoFocus /></div>
             <div><label className={rot}>E-mail</label><input type="email" className={campo} value={convite.email} onChange={e => setConvite({ ...convite, email: e.target.value })} /></div>
@@ -500,9 +542,10 @@ export default function AdminFontesVerificadas() {
                 <option value="SOURCE_MANAGER">Gerente — altera as cotações de toda a empresa</option>
               </select>
             </div>
+            {erroMsg && <p role="alert" className={CLASSE_ERRO}>{erroMsg}</p>}
             <div className="flex gap-2">
               <button type="submit" disabled={ocupado} className={btnPrim}>{ocupado ? 'Gerando...' : 'Gerar link'}</button>
-              <button type="button" onClick={() => setConvite(null)} className={btnSec}>Cancelar</button>
+              <button type="button" onClick={() => { setConvite(null); setMsg(null); }} className={btnSec}>Cancelar</button>
             </div>
           </form>
         </Modal>

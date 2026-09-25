@@ -143,6 +143,8 @@ export async function consultar(fs: Fs, structuredQuery: Record<string, unknown>
 
 export const filtroIgual = (campo: string, valor: unknown) =>
   ({ fieldFilter: { field: { fieldPath: campo }, op: 'EQUAL', value: paraValor(valor) } });
+export const filtroMaiorOuIgual = (campo: string, valor: unknown) =>
+  ({ fieldFilter: { field: { fieldPath: campo }, op: 'GREATER_THAN_OR_EQUAL', value: paraValor(valor) } });
 export const filtroE = (...filtros: any[]) =>
   (filtros.length === 1 ? filtros[0] : { compositeFilter: { op: 'AND', filters: filtros } });
 

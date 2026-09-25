@@ -54,6 +54,9 @@ export default function AtivarConviteFonte({ token, onConcluir, onIrParaLogin }:
   const [emailFixo, setEmailFixo] = useState(false);
   const [senhaLogin, setSenhaLogin] = useState('');
   const [avisoReset, setAvisoReset] = useState<string | null>(null);
+  // A conta foi criada agora, mas a ativação não fechou (conflito): o login
+  // é com a senha que a pessoa acabou de criar, não com uma "que já usa".
+  const [contaRecemCriada, setContaRecemCriada] = useState(false);
   // Sessão já aberta neste aparelho (ex.: a pessoa já usa o app).
   const [logado, setLogado] = useState<User | null>(auth.currentUser);
   const [avisoVerificacao, setAvisoVerificacao] = useState<string | null>(null);
@@ -97,6 +100,7 @@ export default function AtivarConviteFonte({ token, onConcluir, onIrParaLogin }:
       if (err instanceof ErroFontesApi && err.status === 409 && err.corpo.precisaLogin) {
         const email = typeof err.corpo.email === 'string' ? err.corpo.email : '';
         setEmailLogin(email); setEmailFixo(!!email);
+        setContaRecemCriada(err.corpo.contaCriada === true);
         setEtapa('precisaLogin');
         setErro(null);
       } else {
@@ -304,7 +308,9 @@ export default function AtivarConviteFonte({ token, onConcluir, onIrParaLogin }:
         {etapa === 'precisaLogin' && (
           <form onSubmit={entrarEAtivar} className="space-y-3">
             <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-sm text-amber-800 dark:text-amber-300">
-              Este e-mail já tem uma conta no Agro Gestão. Entre com a senha que você já usa para ligar o convite à sua conta.
+              {contaRecemCriada
+                ? 'Sua conta foi criada, mas o convite ainda não foi concluído. Entre com o e-mail e a senha que você acabou de criar para concluir.'
+                : 'Este e-mail já tem uma conta no Agro Gestão. Entre com a senha que você já usa para ligar o convite à sua conta.'}
             </div>
             <div>
               <label htmlFor="conv-email" className="block text-xs font-bold text-theme-secondary mb-1">E-mail</label>

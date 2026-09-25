@@ -168,9 +168,29 @@ export function podeEscrever(sub: AssinaturaParaAcesso | null | undefined, agora
 }
 
 /** true se a tela pode ser aberta no modo de acesso informado. */
-export function telaLiberada(view: string, modo: ModoDeAcesso): boolean {
+/**
+ * Telas que a FONTE DE COTAÇÃO ativa (frigorífico, cooperativa...) abre
+ * mesmo sem assinatura: o próprio painel e a tela de Cotações, onde
+ * confere o que publicou. A publicação dela não depende de assinatura
+ * (o servidor não confere); o resto do app segue a assinatura normal.
+ */
+export const TELAS_DA_FONTE: readonly string[] = ['fonte-cotacoes', 'cotacoes'];
+
+export function telaLiberada(view: string, modo: ModoDeAcesso, ehFonteAtiva = false): boolean {
   if (modo === 'completo') return true;
+  if (ehFonteAtiva && TELAS_DA_FONTE.includes(view)) return true;
   return !TELAS_SO_PARA_ASSINANTE.includes(view);
+}
+
+/**
+ * Faixas de assinatura (teste, atraso, somente leitura) no topo da tela.
+ * Não aparecem na própria tela de assinatura nem no clima e, para a fonte
+ * ativa, não aparecem nas telas dela: lá a assinatura não muda nada e o
+ * aviso de "somente leitura" diria algo que não é verdade.
+ */
+export function mostrarFaixasDeAssinatura(view: string, ehFonteAtiva: boolean): boolean {
+  if (view === 'minha-assinatura' || view === 'clima') return false;
+  return !(ehFonteAtiva && TELAS_DA_FONTE.includes(view));
 }
 
 /** Por que a conta está em somente leitura — texto para a tela. */

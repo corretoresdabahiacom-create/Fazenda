@@ -58,7 +58,9 @@ function casa(filtro: any, dados: Record<string, any>): boolean {
   if (!filtro) return true;
   if (filtro.compositeFilter) return filtro.compositeFilter.filters.every((f: any) => casa(f, dados));
   const f = filtro.fieldFilter;
-  return f.op === 'EQUAL' && JSON.stringify(dados[f.field.fieldPath]) === JSON.stringify(deCampos({ v: f.value }).v);
+  const valor = deCampos({ v: f.value }).v, campo = dados[f.field.fieldPath];
+  if (f.op === 'GREATER_THAN_OR_EQUAL') return campo !== undefined && String(campo) >= String(valor);
+  return f.op === 'EQUAL' && JSON.stringify(campo) === JSON.stringify(valor);
 }
 
 function resposta(status: number, corpo: unknown) { return new Response(JSON.stringify(corpo), { status }); }
@@ -85,7 +87,7 @@ async function fetchFalso(url: string, init: any = {}): Promise<Response> {
     return resposta(200, lista.map(([n, d]) => ({ document: { name: n, fields: d.fields, updateTime: d.updateTime } })));
   }
   if (url.endsWith(':commit')) {
-    antesDoCommit?.(); antesDoCommit = null;
+    { const f = antesDoCommit; antesDoCommit = null; f?.(); }
     const copia = new Map(docs);
     for (const w of corpo.writes) {
       const n = w.update.name, atual = copia.get(n), pre = w.currentDocument;
@@ -246,6 +248,41 @@ describe('fonte-cotacoes: criar', () => {
     expect(segundo.corpo.ok).toBe(true);
     expect(ler(`cotacoesFonte/${segundo.corpo.cotacao.id}`)!.alertaAnomalia).toMatch(/acima/);
   });
+  it('uma cotação ativa por empresa + produto + praça: a 2ª vira 409 apontando a existente', async () => {
+    const a = await criarComo('uA');
+    expect(a.res.status).toBe(200);
+    const b = await criarComo('uA2', { ...dadosOk, precoVista: 301 });
+    expect(b.res.status).toBe(409);
+    expect(b.corpo).toMatchObject({ error: expect.stringMatching(/Alterar/), cotacaoIdExistente: a.corpo.cotacao.id });
+    // Outra empresa, mesmo produto e praça: pode.
+    expect((await criarComo('uB')).res.status).toBe(200);
+    // Excluída a primeira, a empresa pode criar de novo.
+    comoUsuario('uA');
+    expect((await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: a.corpo.cotacao.id, motivo: 'Preço errado' })).status).toBe(200);
+    expect((await criarComo('uA')).res.status).toBe(200);
+  });
+
+  it('amostra de anomalia: consulta ordenada por atualizadoEm (índice); sem o índice, cai na consulta antiga', async () => {
+    for (const [i, v] of [300, 305, 298].entries()) {
+      semear(`cotacoesFonte/r${i}`, { produtoId: 'p1', localizacaoId: 'l1', precoVista: v, precoPrazo: null, atualizadoEm: AGORA, empresaId: 'B' });
+    }
+    const consultas = () => vi.mocked(fetch).mock.calls.filter(c => String(c[0]).endsWith(':runQuery')).map(c => JSON.parse((c[1] as any).body).structuredQuery);
+    expect((await criarComo('uA', { ...dadosOk, precoVista: 3000 })).corpo.precisaConfirmar).toBe(true);
+    const ordenada = consultas().find(q => q.orderBy);
+    expect(ordenada).toMatchObject({ orderBy: [{ field: { fieldPath: 'atualizadoEm' }, direction: 'DESCENDING' }], limit: 100 });
+    expect(JSON.stringify(ordenada.where)).toContain('GREATER_THAN_OR_EQUAL');
+
+    // Projeto ainda sem o índice: o Firestore recusa a consulta ordenada.
+    vi.mocked(fetch).mockImplementation(async (url: any, init: any) => {
+      if (String(url).endsWith(':runQuery') && JSON.parse(init.body).structuredQuery.orderBy) {
+        return resposta(400, [{ error: { code: 400, message: 'The query requires an index. You can create it here: https://...', status: 'FAILED_PRECONDITION' } }]);
+      }
+      return fetchFalso(url, init);
+    });
+    const r = await criarComo('uA', { ...dadosOk, precoVista: 3000 });
+    expect(r.res.status).toBe(200);
+    expect(r.corpo.precisaConfirmar).toBe(true);
+  });
 });
 
 // ====================================================================
@@ -364,6 +401,17 @@ describe('fonte-cotacoes: atualizar / excluir / restaurar', () => {
     expect(c.versao).toBe(3);
     expect(tipos()).toEqual(expect.arrayContaining(['PRICE_DELETED', 'PRICE_RESTORED']));
   });
+
+  it('restaurar é recusado se a empresa já tem outra cotação ativa da mesma chave', async () => {
+    comoUsuario('uA');
+    expect((await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Preço errado' })).status).toBe(200);
+    const nova = await criarComo('uA', { ...dadosOk, precoVista: 302 });
+    expect(nova.res.status).toBe(200);
+    const r = await chamar(cotacoesPost, { acao: 'restaurar', cotacaoId: id, motivo: 'Estava certo' });
+    expect(r.status).toBe(409);
+    expect(await r.json()).toMatchObject({ cotacaoIdExistente: nova.corpo.cotacao.id });
+    expect(ler(`cotacoesFonte/${id}`)!.excluidoEm).toBeDefined();
+  });
 });
 
 describe('fonte-cotacoes: minhaEmpresa', () => {
@@ -441,17 +489,61 @@ describe('fonte-convite', () => {
 
   it('duas ativações simultâneas: a pré-condição do commit deixa só uma passar', async () => {
     const { token, corpo: conv } = await gerar();
-    antesDoCommit = () => { docs.get(`${BASE}/convitesFonte/${conv.conviteId}`)!.updateTime = 'usado-por-outro'; };
+    // Outra pessoa usou o convite entre a leitura e o commit.
+    antesDoCommit = () => {
+      const d = docs.get(`${BASE}/convitesFonte/${conv.conviteId}`)!;
+      d.fields = paraCampos({ ...deCampos(d.fields), status: 'UTILIZADO', usadoPorUid: 'outro' });
+      d.updateTime = 'usado-por-outro';
+    };
     const res = await ativar(token);
     expect(res.status).toBe(409);
+    const corpo = await res.json() as any;
+    expect(corpo.error).toMatch(/foi criada.*já foi utilizado/);
+    expect(corpo.precisaLogin).toBeUndefined();
     expect([...docs.keys()].some(k => k.includes('/usuariosFonte/novo_'))).toBe(false);
+    // A criação da conta fica auditada mesmo sem a ativação.
+    expect(tipos()).toEqual(['INVITE_CREATED', 'PASSWORD_CREATED']);
   });
 
   it('ativação e suspensão da empresa ao mesmo tempo → 409, sem selo velho', async () => {
     const { token } = await gerar();
-    antesDoCommit = () => tocar('fontesCotacao/A');
-    expect((await ativar(token)).status).toBe(409);
+    antesDoCommit = () => {
+      const d = docs.get(`${BASE}/fontesCotacao/A`)!;
+      d.fields = paraCampos({ ...deCampos(d.fields), status: 'SUSPENDED' });
+      tocar('fontesCotacao/A');
+    };
+    const res = await ativar(token);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as any).error).toMatch(/não está habilitada/);
     expect(ler('fontesCotacaoPublico/A')).toBeNull();
+  });
+
+  it('conflito passageiro (empresa tocada sem mudar status): relê e conclui na 2ª tentativa', async () => {
+    const { token } = await gerar();
+    antesDoCommit = () => tocar('fontesCotacao/A');
+    const res = await ativar(token);
+    expect(res.status).toBe(200);
+    const uid = contas.get('nova@frig.com')!.localId;
+    expect(ler(`usuariosFonte/${uid}`)).toMatchObject({ empresaId: 'A', ativo: true });
+    expect(ler('fontesCotacaoPublico/A')).toMatchObject({ verificada: true });
+    expect(tipos().filter(t => t === 'PASSWORD_CREATED')).toHaveLength(1);
+  });
+
+  it('conflito nas duas tentativas com conta criada: 409 precisaLogin, e a senha criada fica auditada', async () => {
+    const { token } = await gerar();
+    let vezes = 0;
+    const tocarDeNovo = () => { tocar('fontesCotacao/A'); if (++vezes < 2) antesDoCommit = tocarDeNovo; };
+    antesDoCommit = tocarDeNovo;
+    const res = await ativar(token);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ precisaLogin: true, contaCriada: true, email: 'nova@frig.com', error: expect.stringMatching(/senha que você acabou de criar/) });
+    expect([...docs.keys()].some(k => k.includes('/usuariosFonte/novo_'))).toBe(false);
+    expect(tipos()).toEqual(['INVITE_CREATED', 'PASSWORD_CREATED']);
+    // Entrando com a conta criada, o mesmo convite conclui.
+    const uid = contas.get('nova@frig.com')!.localId;
+    const r2 = await ativar(token, { senha: '' }, { Authorization: `Bearer idtoken:${uid}:nova@frig.com` });
+    expect(r2.status).toBe(200);
+    expect(ler(`usuariosFonte/${uid}`)).toMatchObject({ empresaId: 'A', ativo: true });
   });
 
   it('token com formato inválido ou ação desconhecida: recusa sem gerar token do Google', async () => {
@@ -532,6 +624,21 @@ describe('admin-fontes', () => {
     expect((await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...empresaNova, produtosAutorizados: ['naoexiste'] } })).status).toBe(400);
     expect((await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...empresaNova, pracasAutorizadas: ['naoexiste'] } })).status).toBe(400);
     expect((await chamar(adminPost, { acao: 'salvarEmpresa', empresa: empresaNova })).status).toBe(409); // CNPJ da empresa B
+  });
+
+  it('item apagado do catálogo que já estava autorizado sai da lista com aviso (não trava o cadastro)', async () => {
+    comoAdmin();
+    const atual = ler('fontesCotacao/A')!;
+    const doc = docs.get(`${BASE}/fontesCotacao/A`)!;
+    doc.fields = paraCampos({ ...atual, produtosAutorizados: ['p1', 'apagado'] });
+    const res = await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...atual, id: 'A', produtosAutorizados: ['p1', 'apagado'] } });
+    expect(res.status).toBe(200);
+    const corpo = await res.json() as any;
+    expect(corpo.avisos).toEqual([expect.stringMatching(/1 produto/)]);
+    expect(ler('fontesCotacao/A')!.produtosAutorizados).toEqual(['p1']);
+    // Id novo que não existe continua sendo erro.
+    const r2 = await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...atual, id: 'A', produtosAutorizados: ['p1', 'outroInexistente'] } });
+    expect(r2.status).toBe(400);
   });
 
   it('mudança de permissões registra antes/depois', async () => {

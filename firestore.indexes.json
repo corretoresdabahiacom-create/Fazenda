@@ -1,0 +1,14 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "cotacoesFonte",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "produtoId", "order": "ASCENDING" },
+        { "fieldPath": "localizacaoId", "order": "ASCENDING" },
+        { "fieldPath": "atualizadoEm", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

@@ -33,6 +33,7 @@ const campo = 'w-full px-3 py-2 rounded-xl border border-theme bg-theme-card tex
 const rotulo = 'block text-xs font-bold text-theme-secondary mb-1';
 const btnPrim = 'bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50';
 const btnSec = 'border border-theme text-theme-primary bg-theme-card px-4 py-2.5 rounded-xl font-semibold text-sm';
+const CLASSE_ERRO = 'text-sm rounded-xl p-3 border bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300';
 
 const STATUS_EMPRESA: Record<string, string> = {
   PENDING: 'Em análise', VERIFIED: 'Verificada', SUSPENDED: 'Suspensa', INACTIVE: 'Inativa',
@@ -51,7 +52,9 @@ const FORM_VAZIO: Formulario = {
 
 function paraDados(f: Formulario): DadosCotacaoEntrada {
   const vista = lerPreco(f.precoVista), prazo = lerPreco(f.precoPrazo);
-  const dias = f.prazoDias.trim() === '' ? null : Number(f.prazoDias);
+  // Sem preço a prazo não há prazo em dias (o campo some da tela, mas o
+  // texto antigo ficaria no estado e iria junto).
+  const dias = prazo === null || f.prazoDias.trim() === '' ? null : Number(f.prazoDias);
   const obs = f.observacao.trim();
   return {
     produtoId: f.produtoId, localizacaoId: f.localizacaoId, unidade: f.unidade.trim(),
@@ -104,7 +107,9 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
   }, [usuario.empresaId]);
 
   const nomeEmpresa = minha?.nomeFantasia || publica?.nomeFantasia || 'sua empresa';
-  const statusEmpresa = minha?.status || publica?.status;
+  // A projeção pública chega ao vivo (onSnapshot); minhaEmpresa é lida uma
+  // vez só. Suspensão/reativação pelo admin aparece sem recarregar.
+  const statusEmpresa = publica?.status ?? minha?.status;
   const termoEmDia = usuario.termoVersao === TERMO_FONTE_VERSAO;
   const podePublicarEmGeral = statusEmpresa === 'VERIFIED' && termoEmDia && usuario.ativo;
 
@@ -159,6 +164,11 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
 
   const alteracoesDaEdicao: AlteracaoCampo[] = editando ? diferencas(editando, paraDados(form)) : [];
 
+  // Uma cotação ativa por produto + praça na empresa: preço novo = Alterar.
+  const ativaDaChave = (produtoId: string, localizacaoId: string, excetoId?: string) =>
+    cotacoes.find(c => !c.excluidoEm && c.id !== excetoId && c.produtoId === produtoId && c.localizacaoId === localizacaoId);
+  const duplicadaDoForm = !editando && form.produtoId && form.localizacaoId ? ativaDaChave(form.produtoId, form.localizacaoId) : undefined;
+
   const revisar = (e: FormEvent) => {
     e.preventDefault();
     const dados = paraDados(form);
@@ -167,6 +177,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
       const m = motivoParaNaoPublicar(ctxPara(), dados.produtoId, dados.localizacaoId);
       if (m) erros.push(m);
     }
+    if (duplicadaDoForm) erros.push('Sua empresa já tem uma cotação ativa deste produto nesta praça. Use "Alterar a existente" para atualizar o preço.');
     if (editando && alteracoesDaEdicao.length === 0) erros.push('Nada foi alterado.');
     setErrosForm(erros);
     if (erros.length) return;
@@ -198,7 +209,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
 
   const executarAcaoMotivo = async () => {
     if (!acaoMotivo || enviando) return;
-    if (!motivo.trim()) { setMensagem({ tipo: 'erro', texto: 'Escreva o motivo.' }); return; }
+    if (motivo.trim().length < 3) { setMensagem({ tipo: 'erro', texto: 'Escreva o motivo (pelo menos 3 caracteres).' }); return; }
     setEnviando(true); setMensagem(null);
     try {
       if (acaoMotivo.tipo === 'excluir') await fonteCotacoes.excluir(acaoMotivo.cot.id, motivo.trim());
@@ -258,7 +269,9 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
         {erroCatalogo && <p className="text-xs text-red-600 dark:text-red-400">{erroCatalogo}</p>}
       </div>
 
-      {mensagem && (
+      {/* Erro de publicar/excluir aparece DENTRO do cartão de confirmação ou
+          da janela de motivo (aqui ficaria atrás dela / fora da tela). */}
+      {mensagem && (mensagem.tipo === 'ok' || (modo === 'lista' && !acaoMotivo)) && (
         <p className={`text-sm rounded-xl p-3 border ${mensagem.tipo === 'ok'
           ? 'bg-green-50 dark:bg-green-950/30 border-green-200 dark:border-green-800 text-green-800 dark:text-green-300'
           : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300'}`}>
@@ -303,6 +316,14 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
                 <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">Nenhuma praça autorizada para sua empresa.</p>
               )}
             </div>
+            {duplicadaDoForm && (
+              <div className="sm:col-span-2 text-sm text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-3 space-y-2">
+                <p>Sua empresa já tem uma cotação ativa deste produto nesta praça (atualizada em {dataHoraBR(duplicadaDoForm.atualizadoEm)}). Para mudar o preço, altere essa cotação — a versão anterior fica no histórico.</p>
+                <button type="button" onClick={() => editar(duplicadaDoForm)} className="flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700">
+                  <Edit3 size={13} /> Alterar a existente
+                </button>
+              </div>
+            )}
             <div>
               <label className={rotulo} htmlFor="fc-vista">Preço à vista (R$)</label>
               <input id="fc-vista" inputMode="decimal" className={campo} placeholder="Ex.: 350,00" value={form.precoVista}
@@ -395,6 +416,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
               </ul>
             </div>
           )}
+          {mensagem?.tipo === 'erro' && <p role="alert" className={CLASSE_ERRO}>{mensagem.texto}</p>}
           {avisoAnomalia && (
             <div className="flex gap-2 text-sm text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-3">
               <AlertTriangle size={18} className="shrink-0 mt-0.5" />
@@ -408,7 +430,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
             <button onClick={() => publicar(!!avisoAnomalia)} disabled={enviando} className={btnPrim}>
               {enviando ? 'Publicando...' : avisoAnomalia ? 'O preço está certo — publicar' : 'Confirmar e publicar'}
             </button>
-            <button onClick={() => { setModo('form'); setAvisoAnomalia(null); }} disabled={enviando} className={btnSec}>Cancelar</button>
+            <button onClick={() => { setModo('form'); setAvisoAnomalia(null); setMensagem(null); }} disabled={enviando} className={btnSec}>Cancelar</button>
           </div>
         </div>
       )}
@@ -443,6 +465,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
             // mesmo com a empresa suspensa. O servidor confere de novo.
             const bloqueioExcluir = motivoParaNaoExcluir(ctxPara(c), c);
             const vista = textoVista(c), prazo = textoPrazo(c);
+            const outraAtiva = c.excluidoEm ? ativaDaChave(c.produtoId, c.localizacaoId, c.id) : undefined;
             return (
               <div key={c.id} className="bg-theme-card border border-theme rounded-2xl p-4 space-y-2">
                 <div className="flex items-start justify-between gap-2">
@@ -465,12 +488,13 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
                   {!c.excluidoEm && !bloqueioExcluir && (
                     <button onClick={() => { setAcaoMotivo({ tipo: 'excluir', cot: c }); setMotivo(''); }} className="flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400"><Trash2 size={13} /> Excluir</button>
                   )}
-                  {c.excluidoEm && !bloqueio && (
+                  {c.excluidoEm && !bloqueio && !outraAtiva && (
                     <button onClick={() => { setAcaoMotivo({ tipo: 'restaurar', cot: c }); setMotivo(''); }} className="flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-lg border border-theme text-theme-primary"><RotateCcw size={13} /> Restaurar</button>
                   )}
                   <button onClick={() => setHistoricoDe(historicoDe === c.id ? null : c.id)} className="flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-lg border border-theme text-theme-secondary"><History size={13} /> Histórico</button>
                 </div>
                 {bloqueio && !c.excluidoEm && <p className="text-[11px] text-theme-secondary">{bloqueio}</p>}
+                {outraAtiva && !bloqueio && <p className="text-[11px] text-theme-secondary">Já há outra cotação ativa deste produto nesta praça; altere aquela em vez de restaurar esta.</p>}
                 {historicoDe === c.id && <HistoricoInline cotacaoId={c.id} uid={uid} versao={c.versao} />}
               </div>
             );
@@ -491,11 +515,13 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
             <label className={rotulo} htmlFor="fc-motivo-acao">Motivo (obrigatório)</label>
             <p className="text-[11px] text-theme-secondary -mt-2">O motivo fica visível no histórico da cotação.</p>
             <input id="fc-motivo-acao" className={campo} maxLength={300} value={motivo} onChange={e => setMotivo(e.target.value)} autoFocus />
+            {motivo.trim().length > 0 && motivo.trim().length < 3 && <p className="text-[11px] text-theme-secondary -mt-2">Pelo menos 3 caracteres.</p>}
+            {mensagem?.tipo === 'erro' && <p role="alert" className={CLASSE_ERRO}>{mensagem.texto}</p>}
             <div className="flex gap-2">
-              <button onClick={executarAcaoMotivo} disabled={enviando || !motivo.trim()} className={acaoMotivo.tipo === 'excluir' ? 'bg-red-600 hover:bg-red-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50' : btnPrim}>
+              <button onClick={executarAcaoMotivo} disabled={enviando || motivo.trim().length < 3} className={acaoMotivo.tipo === 'excluir' ? 'bg-red-600 hover:bg-red-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50' : btnPrim}>
                 {enviando ? 'Enviando...' : acaoMotivo.tipo === 'excluir' ? 'Excluir' : 'Restaurar'}
               </button>
-              <button onClick={() => setAcaoMotivo(null)} disabled={enviando} className={btnSec}>Cancelar</button>
+              <button onClick={() => { setAcaoMotivo(null); setMensagem(null); }} disabled={enviando} className={btnSec}>Cancelar</button>
             </div>
           </div>
         </div>

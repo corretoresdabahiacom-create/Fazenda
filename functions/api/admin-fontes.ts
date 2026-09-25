@@ -115,15 +115,29 @@ async function salvarEmpresa(fs: Fs, adminUid: string, corpo: any) {
     consultar(fs, { from: [{ collectionId: 'fontesCotacao' }], where: filtroIgual('cnpj', dados.cnpj), limit: 5 }),
     novo ? Promise.resolve([]) : usuariosDaEmpresa(fs, id),
   ]);
-  const faltaProd = dados.produtosAutorizados.filter((_, i) => !lidos.get(nomesProd[i]));
-  const faltaLoc = dados.pracasAutorizadas.filter((_, i) => !lidos.get(nomesLoc[i]));
-  if (faltaProd.length) throw new ErroHttp(400, `Produto(s) não encontrado(s) no catálogo: ${faltaProd.join(', ')}.`);
-  if (faltaLoc.length) throw new ErroHttp(400, `Praça(s) não encontrada(s) no catálogo: ${faltaLoc.join(', ')}.`);
-  if (mesmoCnpj.some(d => d.id !== id)) throw new ErroHttp(409, 'Já existe uma empresa cadastrada com este CNPJ.');
-
   const atualDoc = novo ? null : lidos.get(nomeEmp);
   if (!novo && !atualDoc) throw new ErroHttp(404, 'Empresa não encontrada.');
   const atual = atualDoc ? empresaDeDoc(atualDoc) : null;
+
+  // Item apagado do catálogo que JÁ estava autorizado sai da lista (com
+  // aviso) em vez de travar o cadastro; item novo inexistente é erro.
+  const faltaProd = dados.produtosAutorizados.filter((_, i) => !lidos.get(nomesProd[i]));
+  const faltaLoc = dados.pracasAutorizadas.filter((_, i) => !lidos.get(nomesLoc[i]));
+  const eraDaEmpresa = (lista: string[] | undefined) => (x: string) => (lista || []).includes(x);
+  const novoProdFalta = faltaProd.filter(x => !eraDaEmpresa(atual?.produtosAutorizados)(x));
+  const novoLocFalta = faltaLoc.filter(x => !eraDaEmpresa(atual?.pracasAutorizadas)(x));
+  if (novoProdFalta.length) throw new ErroHttp(400, `Produto(s) não encontrado(s) no catálogo: ${novoProdFalta.join(', ')}.`);
+  if (novoLocFalta.length) throw new ErroHttp(400, `Praça(s) não encontrada(s) no catálogo: ${novoLocFalta.join(', ')}.`);
+  if (mesmoCnpj.some(d => d.id !== id)) throw new ErroHttp(409, 'Já existe uma empresa cadastrada com este CNPJ.');
+  const avisos: string[] = [];
+  if (faltaProd.length) {
+    dados.produtosAutorizados = dados.produtosAutorizados.filter(x => !faltaProd.includes(x));
+    avisos.push(`${faltaProd.length} produto(s) que não existem mais no catálogo saíram da lista autorizada.`);
+  }
+  if (faltaLoc.length) {
+    dados.pracasAutorizadas = dados.pracasAutorizadas.filter(x => !faltaLoc.includes(x));
+    avisos.push(`${faltaLoc.length} praça(s) que não existem mais no catálogo saíram da lista autorizada.`);
+  }
 
   const empresa: EmpresaFonte = {
     ...dados,
@@ -161,7 +175,7 @@ async function salvarEmpresa(fs: Fs, adminUid: string, corpo: any) {
     wPublico(fs, empresa, temUsuarioComTermo(usuarios)),
   );
   await gravar(fs, writes);
-  return json(200, { ok: true, empresa, publico: projecaoPublica(empresa, temUsuarioComTermo(usuarios)) });
+  return json(200, { ok: true, empresa, publico: projecaoPublica(empresa, temUsuarioComTermo(usuarios)), ...(avisos.length ? { avisos } : {}) });
 }
 
 async function alterarStatusEmpresa(fs: Fs, adminUid: string, corpo: any) {

@@ -65,7 +65,7 @@ const ADMIN = '/api/admin-fontes';
 export const adminFontes = {
   listar: () => postar<ListaAdminFontes>(ADMIN, { acao: 'listar' }, true),
   salvarEmpresa: (empresa: Partial<EmpresaFonte>) =>
-    postar<{ empresa: EmpresaFonte }>(ADMIN, { acao: 'salvarEmpresa', empresa }, true),
+    postar<{ empresa: EmpresaFonte; avisos?: string[] }>(ADMIN, { acao: 'salvarEmpresa', empresa }, true),
   alterarStatusEmpresa: (empresaId: string, status: StatusEmpresa, motivo: string) =>
     postar<{ ok: true }>(ADMIN, { acao: 'alterarStatusEmpresa', empresaId, status, motivo }, true),
   gerarConvite: (empresaId: string, email: string, nome: string, papel: PapelFonte) =>

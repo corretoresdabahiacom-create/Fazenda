@@ -98,7 +98,7 @@ import { isAdminEmail } from '../shared/adminEmails';
 import { APP_VERSAO, EM_BETA } from './lib/versao';
 import RodapeAviso from './components/RodapeAviso';
 import {
-  modoDeAcesso, motivoDoBloqueio, telaLiberada, mostrarFaixaDePerfilLimitado, type ModoDeAcesso,
+  modoDeAcesso, motivoDoBloqueio, telaLiberada, mostrarFaixaDePerfilLimitado, mostrarFaixasDeAssinatura, type ModoDeAcesso,
 } from '../shared/acessoAssinatura';
 
 type View = 'dashboard' | 'payments' | 'expenses' | 'inventory' | 'animals' | 'pastures' | 'map' | 'tasks' | 'reports' | 'settings' | 'weighing' | 'nutrition';
@@ -904,7 +904,10 @@ export default function App() {
   const modoAcesso: ModoDeAcesso = isBootstrapAdmin ? 'completo' : modoDeAcesso(mySubscription);
   const somenteLeitura = modoAcesso === 'somente_leitura';
   const motivoSomenteLeitura = somenteLeitura ? motivoDoBloqueio(mySubscription) : null;
-  const navItems = todosNavItems.filter(item => telaLiberada(item.id, modoAcesso));
+  // Fonte de cotação ativa: painel e Cotações abrem sem assinatura.
+  const ehFonteAtiva = usuarioFonte?.ativo === true;
+  const faixasDeAssinatura = mostrarFaixasDeAssinatura(activeView, ehFonteAtiva);
+  const navItems = todosNavItems.filter(item => telaLiberada(item.id, modoAcesso, ehFonteAtiva));
 
   // Rótulo do plano mostrado no cabeçalho, ao lado do e-mail. Diz o
   // ESTADO da conta, não só o nome do plano contratado: "Teste" e
@@ -930,7 +933,7 @@ export default function App() {
     // A tela pode ter ficado aberta quando a assinatura venceu, ou o
     // usuário pode chegar nela por um atalho antigo — sem esta guarda o
     // filtro do menu sozinho não impediria nada.
-    if (!telaLiberada(activeView, modoAcesso)) {
+    if (!telaLiberada(activeView, modoAcesso, ehFonteAtiva)) {
       return (
         <div className="max-w-sm mx-auto text-center space-y-4 py-10">
           <CreditCard size={44} className="text-[var(--primary)] mx-auto" />
@@ -1479,7 +1482,7 @@ export default function App() {
             shrink-0 nas demais telas: elas mantêm a altura natural e
             quem rola é o <main>, como sempre foi. */}
         <div className={activeView === 'clima' ? 'flex flex-col flex-1 min-h-0' : 'shrink-0 p-4 md:p-6 max-w-[1600px] mx-auto w-full'}>
-          {mySubscription?.status === SubscriptionStatus.ATRASADA && activeView !== 'minha-assinatura' && activeView !== 'clima' && (
+          {mySubscription?.status === SubscriptionStatus.ATRASADA && faixasDeAssinatura && (
             <div className="bg-red-50 border border-red-200 rounded-2xl p-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-xs text-red-700 font-semibold">⚠️ Seu pagamento está atrasado — regularize para evitar a suspensão do acesso.</p>
               <button onClick={() => setActiveView('minha-assinatura')} className="text-xs font-bold text-red-700 underline shrink-0">
@@ -1487,7 +1490,7 @@ export default function App() {
               </button>
             </div>
           )}
-          {somenteLeitura && activeView !== 'minha-assinatura' && activeView !== 'clima' && (
+          {somenteLeitura && faixasDeAssinatura && (
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-xs text-amber-800 font-semibold">
                 🔒 {motivoSomenteLeitura} Sua conta está em <strong>somente leitura</strong>: os dados continuam aqui para
@@ -1498,7 +1501,7 @@ export default function App() {
               </button>
             </div>
           )}
-          {!isBootstrapAdmin && !somenteLeitura && inExtendedTrialWindow && activeView !== 'minha-assinatura' && activeView !== 'clima' && (
+          {!isBootstrapAdmin && !somenteLeitura && inExtendedTrialWindow && faixasDeAssinatura && (
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-xs text-amber-800 font-semibold">
                 🎁 Seus 3 dias grátis acabaram. O acesso completo continua até o 10º dia do teste — faltam {10 - trialDaysUsed} dia(s). Para a conta não passar a somente leitura depois disso, assine um plano: a primeira mensalidade só é cobrada no fim do teste e dá para cancelar antes sem pagar nada (seus dados continuam disponíveis para consulta de qualquer forma).
