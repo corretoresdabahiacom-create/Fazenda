@@ -5,7 +5,7 @@
 
 import { mensagemDeErro } from './lib/mensagemErro';
 import { dataLocal, hojeISO } from './lib/datas';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { 
   LayoutDashboard, 
   Users, 
@@ -53,37 +53,63 @@ import ThemeToggle from './components/ThemeToggle';
 import { computeObligations, ObligationAlert } from './utils/obligations';
 
 // Components
-import Dashboard from './components/Dashboard';
-import EmployeePayments from './components/EmployeePayments';
-import Expenses from './components/Expenses';
-import Inventory from './components/Inventory';
-import Animals from './components/Animals';
-import Pastures from './components/Pastures';
-import Properties from './components/Properties';
-import PecuariaProfissional from './components/PecuariaProfissional';
-import Agricultura from './components/Agricultura';
-import Financeiro from './components/Financeiro';
-import Maquinas from './components/Maquinas';
-import RHRural from './components/RHRural';
-import Documentos from './components/Documentos';
-import ConsultorRuralIA from './components/ConsultorRuralIA';
-import Tasks from './components/Tasks';
-import Reports from './components/Reports';
-import FarmSettingsComp from './components/FarmSettings';
-import FarmMap from './components/FarmMap';
+const importarDashboard = () => import('./components/Dashboard');
+const Dashboard = lazy(importarDashboard);
+const importarEmployeePayments = () => import('./components/EmployeePayments');
+const EmployeePayments = lazy(importarEmployeePayments);
+const importarExpenses = () => import('./components/Expenses');
+const Expenses = lazy(importarExpenses);
+const importarInventory = () => import('./components/Inventory');
+const Inventory = lazy(importarInventory);
+const importarAnimals = () => import('./components/Animals');
+const Animals = lazy(importarAnimals);
+const importarPastures = () => import('./components/Pastures');
+const Pastures = lazy(importarPastures);
+const importarProperties = () => import('./components/Properties');
+const Properties = lazy(importarProperties);
+const importarPecuariaProfissional = () => import('./components/PecuariaProfissional');
+const PecuariaProfissional = lazy(importarPecuariaProfissional);
+const importarAgricultura = () => import('./components/Agricultura');
+const Agricultura = lazy(importarAgricultura);
+const importarFinanceiro = () => import('./components/Financeiro');
+const Financeiro = lazy(importarFinanceiro);
+const importarMaquinas = () => import('./components/Maquinas');
+const Maquinas = lazy(importarMaquinas);
+const importarRHRural = () => import('./components/RHRural');
+const RHRural = lazy(importarRHRural);
+const importarDocumentos = () => import('./components/Documentos');
+const Documentos = lazy(importarDocumentos);
+const importarConsultorRuralIA = () => import('./components/ConsultorRuralIA');
+const ConsultorRuralIA = lazy(importarConsultorRuralIA);
+const importarTasks = () => import('./components/Tasks');
+const Tasks = lazy(importarTasks);
+const importarReports = () => import('./components/Reports');
+const Reports = lazy(importarReports);
+const importarFarmSettingsComp = () => import('./components/FarmSettings');
+const FarmSettingsComp = lazy(importarFarmSettingsComp);
+const importarFarmMap = () => import('./components/FarmMap');
+const FarmMap = lazy(importarFarmMap);
 import ObligationsDrawer from './components/ObligationsDrawer';
-import HelpScreen from './components/HelpScreen';
-import AdminPanel from './components/AdminPanel';
-import AdminFontesVerificadas from './components/AdminFontesVerificadas';
+const importarHelpScreen = () => import('./components/HelpScreen');
+const HelpScreen = lazy(importarHelpScreen);
+const importarAdminPanel = () => import('./components/AdminPanel');
+const AdminPanel = lazy(importarAdminPanel);
+const importarAdminFontesVerificadas = () => import('./components/AdminFontesVerificadas');
+const AdminFontesVerificadas = lazy(importarAdminFontesVerificadas);
 import { useAuditorFonte } from './lib/useAuditorFonte';
 import Logo from './components/Logo';
-import Cotacoes from './components/Cotacoes';
+const importarCotacoes = () => import('./components/Cotacoes');
+const Cotacoes = lazy(importarCotacoes);
 import AvisoLegalCotacoes from './components/AvisoLegalCotacoes';
 import { enablePushNotifications } from './lib/pushNotifications';
-import MinhaAssinatura from './components/MinhaAssinatura';
-import SalesPage from './components/SalesPage';
-import AtivarConviteFonte from './components/AtivarConviteFonte';
-import PainelFonteCotacao from './components/PainelFonteCotacao';
+const importarMinhaAssinatura = () => import('./components/MinhaAssinatura');
+const MinhaAssinatura = lazy(importarMinhaAssinatura);
+const importarSalesPage = () => import('./components/SalesPage');
+const SalesPage = lazy(importarSalesPage);
+const importarAtivarConviteFonte = () => import('./components/AtivarConviteFonte');
+const AtivarConviteFonte = lazy(importarAtivarConviteFonte);
+const importarPainelFonteCotacao = () => import('./components/PainelFonteCotacao');
+const PainelFonteCotacao = lazy(importarPainelFonteCotacao);
 import { useUsuarioFonte } from './lib/useUsuarioFonte';
 import { db } from './lib/firebase';
 import { doc, onSnapshot, setDoc, collection, query as fsQuery, where } from 'firebase/firestore';
@@ -92,8 +118,13 @@ import {
   TextoDosTermos, ReaceiteDosTermos, VERSAO_DOS_TERMOS, marcarAceiteNestaSessao, aceitouNestaSessao,
   marcarAceiteNoLogin, aceiteDoLoginPendente, limparAceiteDoLogin,
 } from './components/TermosDeUso';
-import WeighingWorksheet from './components/WeighingWorksheet';
-import NutritionCalculator from './components/NutritionCalculator';
+const importarWeighingWorksheet = () => import('./components/WeighingWorksheet');
+const WeighingWorksheet = lazy(importarWeighingWorksheet);
+const importarNutritionCalculator = () => import('./components/NutritionCalculator');
+const NutritionCalculator = lazy(importarNutritionCalculator);
+// Depois que o app abre, baixa as outras telas em segundo plano: assim elas
+// ficam no cache do aparelho e continuam abrindo sem internet (offline).
+const TELAS_SOB_DEMANDA = [importarDashboard, importarEmployeePayments, importarExpenses, importarInventory, importarAnimals, importarPastures, importarProperties, importarPecuariaProfissional, importarAgricultura, importarFinanceiro, importarMaquinas, importarRHRural, importarDocumentos, importarConsultorRuralIA, importarTasks, importarReports, importarFarmSettingsComp, importarFarmMap, importarHelpScreen, importarAdminPanel, importarAdminFontesVerificadas, importarCotacoes, importarMinhaAssinatura, importarSalesPage, importarAtivarConviteFonte, importarPainelFonteCotacao, importarWeighingWorksheet, importarNutritionCalculator];
 import { NotificationService } from './utils/notificationService';
 import { useFirebase } from './contexts/FirebaseContext';
 import { isAdminEmail } from '../shared/adminEmails';
@@ -106,6 +137,11 @@ import {
 type View = 'dashboard' | 'payments' | 'expenses' | 'inventory' | 'animals' | 'pastures' | 'map' | 'tasks' | 'reports' | 'settings' | 'weighing' | 'nutrition';
 
 export default function App() {
+  useEffect(() => {
+    const t = setTimeout(() => { TELAS_SOB_DEMANDA.forEach(f => { f().catch(() => { /* sem rede: tenta de novo ao abrir a tela */ }); }); }, 4000);
+    return () => clearTimeout(t);
+  }, []);
+
   const { 
     user, 
     userRole,
@@ -539,7 +575,7 @@ export default function App() {
 
   if (conviteToken) {
     // Ativou: já abre "Minhas cotações (fonte)".
-    return <AtivarConviteFonte token={conviteToken} onConcluir={() => { sairDoConvite(); setActiveView('fonte-cotacoes' as View); }} onIrParaLogin={sairDoConvite} />;
+    return <Suspense fallback={<div className="p-6 text-sm text-theme-secondary">Carregando...</div>}><AtivarConviteFonte token={conviteToken} onConcluir={() => { sairDoConvite(); setActiveView('fonte-cotacoes' as View); }} onIrParaLogin={sairDoConvite} /></Suspense>;
   }
 
   if (loading) {
@@ -801,10 +837,12 @@ export default function App() {
 
           {/* Sales Page (full-screen funnel) */}
           {isPlansOpen && (
-            <SalesPage
-              onClose={() => setIsPlansOpen(false)}
-              onStartTrial={() => { setIsPlansOpen(false); setIsRegistering(true); }}
-            />
+            <Suspense fallback={null}>
+              <SalesPage
+                onClose={() => setIsPlansOpen(false)}
+                onStartTrial={() => { setIsPlansOpen(false); setIsRegistering(true); }}
+              />
+            </Suspense>
           )}
 
           {/* Forgot Password Modal */}
@@ -1395,7 +1433,7 @@ export default function App() {
           </div>
         </header>
 
-        {isHelpOpen && <HelpScreen onClose={() => setIsHelpOpen(false)} />}
+        {isHelpOpen && <Suspense fallback={null}><HelpScreen onClose={() => setIsHelpOpen(false)} /></Suspense>}
 
         {/* Faixa de perfil de visualização.
             NÃO aparece para administrador do sistema: o cabeçalho dizia
@@ -1537,7 +1575,10 @@ export default function App() {
               transition={{ duration: 0.2 }}
               className={activeView === 'clima' ? 'flex-1 min-h-0' : ''}
             >
-              {renderView()}
+              {/* Telas carregadas sob demanda: o app abre mais rápido no celular. */}
+              <Suspense fallback={<div className="p-6 text-sm text-theme-secondary">Carregando...</div>}>
+                {renderView()}
+              </Suspense>
             </motion.div>
           </AnimatePresence>
 
