@@ -79,6 +79,12 @@ export interface UsuarioFonte {
   revogadoEm?: string; revogadoPorUid?: string;
   /** Suspensão (reversível) pelo admin: ativo=false enquanto durar. Revogação é definitiva. */
   suspensoEm?: string; suspensoPorUid?: string;
+  /**
+   * Restrição POR PESSOA, definida pelo admin: subconjunto dos produtos/praças
+   * autorizados da empresa. Ausente = pode tudo o que a empresa pode.
+   */
+  produtosPermitidos?: string[];
+  pracasPermitidas?: string[];
 }
 
 export interface ConviteFonte {
@@ -167,7 +173,9 @@ export type EventoAuditoria =
   // empresas podem publicar); auditores habilitados/revogados.
   | 'CATALOG_CHANGED' | 'AUDITOR_ADDED' | 'AUDITOR_REMOVED'
   // Acesso de um usuário de fonte suspenso (reversível) e reativado.
-  | 'USER_SUSPENDED' | 'USER_REACTIVATED';
+  | 'USER_SUSPENDED' | 'USER_REACTIVATED'
+  // Entrada/saída no app de quem é fonte ativa; troca de e-mail pelo admin.
+  | 'LOGIN' | 'LOGOUT' | 'EMAIL_CHANGED';
 
 /** Perfil AUDITOR: só lê (empresas, convites, usuários, cotações, histórico e auditoria). */
 export interface AuditorFonte {
@@ -284,6 +292,8 @@ export function motivoParaNaoPublicar(ctx: ContextoPermissao, produtoId: string,
   if (usuario.termoVersao !== TERMO_FONTE_VERSAO) return 'Aceite o Termo de Responsabilidade antes de publicar.';
   if (!empresa.produtosAutorizados.includes(produtoId)) return 'Produto não autorizado para sua empresa.';
   if (!empresa.pracasAutorizadas.includes(localizacaoId)) return 'Praça não autorizada para sua empresa.';
+  if (Array.isArray(usuario.produtosPermitidos) && !usuario.produtosPermitidos.includes(produtoId)) return 'Produto não liberado para você (restrição definida pelo administrador).';
+  if (Array.isArray(usuario.pracasPermitidas) && !usuario.pracasPermitidas.includes(localizacaoId)) return 'Praça não liberada para você (restrição definida pelo administrador).';
   return null;
 }
 

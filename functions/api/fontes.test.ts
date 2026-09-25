@@ -751,15 +751,18 @@ describe('admin-fontes', () => {
     expect(r.convites[0].tokenHash).toBeUndefined();
     expect(r.empresas.map((e: any) => e.id)).toEqual(expect.arrayContaining(['A', 'B', 'S']));
     expect(r.usuarios.length).toBeGreaterThan(0);
-    expect(Array.isArray(r.auditoria)).toBe(true);
-    expect(Array.isArray(r.auditoriaNegados)).toBe(true);
+    // A auditoria vem à parte (aba própria), não na listagem principal.
+    expect(r.auditoria).toBeUndefined();
+    const a = await (await chamar(adminPost, { acao: 'listarAuditoria' })).json() as any;
+    expect(Array.isArray(a.auditoria)).toBe(true);
+    expect(Array.isArray(a.auditoriaNegados)).toBe(true);
   });
 
   it('listar: recusas vêm à parte e não empurram eventos reais', async () => {
     semear('auditoriaFonte/e1', { evento: 'PRICE_CREATED', porUid: 'uA', requestId: 'r', em: AGORA });
     for (let i = 0; i < 60; i++) semear(`auditoriaFonteNegados/n${i}`, { evento: 'ACCESS_DENIED', porUid: `u${i}`, requestId: 'r', em: AGORA });
     comoAdmin();
-    const r = await (await chamar(adminPost, { acao: 'listar' })).json() as any;
+    const r = await (await chamar(adminPost, { acao: 'listarAuditoria' })).json() as any;
     expect(r.auditoria.map((e: any) => e.id)).toEqual(['e1']);
     expect(r.auditoriaNegados).toHaveLength(50);
   });
@@ -789,7 +792,8 @@ describe('P3: eventos de status, auditor, catálogo e limite do convite', () => 
     expect(r.status).toBe(200);
     const corpo = await r.json() as any;
     expect(corpo.empresas.length).toBeGreaterThan(0);
-    expect(corpo.auditoria.map((e: any) => e.evento)).toContain('AUDITOR_ADDED');
+    const aud = await (await chamar(auditoriaPost, { acao: 'listarAuditoria' })).json() as any;
+    expect(aud.auditoria.map((e: any) => e.evento)).toContain('AUDITOR_ADDED');
     // Nenhuma ação de escrita existe para o auditor.
     expect((await chamar(auditoriaPost, { acao: 'salvarEmpresa' })).status).toBe(400);
     expect((await chamar(adminPost, { acao: 'listar' })).status).toBe(403);
@@ -952,5 +956,81 @@ describe('Backup e limpeza (admin)', () => {
     expect(docs.has(`${BASE}/limiteConvite/novo`)).toBe(true);
     expect(ler('usoIA/u_2020-01-01')).toBeNull();
     expect(ler('usoIA/u_2999-01-01')).not.toBeNull();
+  });
+});
+
+// ====================================================================
+describe('Equipe pelo gerente, permissão por pessoa, troca de e-mail e sessões', () => {
+  const equipe = async (uid: string, corpo: Record<string, any>) => {
+    comoUsuario(uid);
+    const { onRequestPost } = await import('./fonte-equipe');
+    const res = await chamar(onRequestPost, corpo);
+    return { res, corpo: await res.json() as any };
+  };
+
+  it('gerente lista, convida (sempre usuário comum), suspende, reativa e cancela acesso da própria equipe', async () => {
+    expect((await equipe('uA', { acao: 'listar' })).res.status).toBe(403); // usuário comum
+    const l = await equipe('uGer', { acao: 'listar' });
+    expect(l.res.status).toBe(200);
+    expect(l.corpo.usuarios.map((u: any) => u.uid)).toEqual(expect.arrayContaining(['uA', 'uA2', 'uGer']));
+    const c = await equipe('uGer', { acao: 'convidar', email: 'novo@frig.com', nome: 'Novo', papel: 'SOURCE_MANAGER' });
+    expect(c.res.status).toBe(200);
+    expect(c.corpo.link).toMatch(/\?convite=/);
+    expect(ler(`convitesFonte/${c.corpo.conviteId}`)).toMatchObject({ papel: 'SOURCE_USER', criadoPorUid: 'uGer', empresaId: 'A' });
+    expect((await equipe('uGer', { acao: 'suspender', uid: 'uA', motivo: 'Averiguação' })).res.status).toBe(200);
+    expect(ler('usuariosFonte/uA')).toMatchObject({ ativo: false, suspensoPorUid: 'uGer' });
+    expect((await equipe('uGer', { acao: 'reativar', uid: 'uA', motivo: 'Esclarecido' })).res.status).toBe(200);
+    expect((await equipe('uGer', { acao: 'revogar', uid: 'uA2', motivo: 'Saiu' })).res.status).toBe(200);
+    // Limites: outra empresa, a si mesmo, outro gerente.
+    expect((await equipe('uGer', { acao: 'suspender', uid: 'uB', motivo: 'xxx' })).res.status).toBe(404);
+    expect((await equipe('uGer', { acao: 'suspender', uid: 'uGer', motivo: 'xxx' })).res.status).toBe(403);
+    semear('usuariosFonte/uGer2', usuarioBase('uGer2', 'A', { papel: 'SOURCE_MANAGER' }));
+    expect((await equipe('uGer', { acao: 'suspender', uid: 'uGer2', motivo: 'xxx' })).res.status).toBe(403);
+    expect(eventos().filter(e => e.porUid === 'uGer').map(e => e.evento)).toEqual(expect.arrayContaining(['INVITE_CREATED', 'USER_SUSPENDED', 'USER_REACTIVATED', 'USER_DISABLED']));
+  });
+
+  it('permissão por pessoa: admin restringe produtos/praças dentro do que a empresa pode', async () => {
+    const d = docs.get(`${BASE}/fontesCotacao/A`)!;
+    d.fields = paraCampos({ ...deCampos(d.fields), produtosAutorizados: ['p1', 'p2'] });
+    comoAdmin();
+    expect((await chamar(adminPost, { acao: 'alterarPermissoesUsuario', uid: 'uA', produtos: ['p9'], motivo: 'Teste' })).status).toBe(400);
+    expect((await chamar(adminPost, { acao: 'alterarPermissoesUsuario', uid: 'uA', produtos: ['p2'], motivo: 'Só vaca' })).status).toBe(200);
+    const r1 = await criarComo('uA');
+    expect(r1.res.status).toBe(403);
+    expect(r1.corpo.error).toMatch(/não liberado para você/);
+    expect((await criarComo('uA', { ...dadosOk, produtoId: 'p2' })).res.status).toBe(200);
+    comoAdmin();
+    expect((await chamar(adminPost, { acao: 'alterarPermissoesUsuario', uid: 'uA', produtos: null, motivo: 'Liberado' })).status).toBe(200);
+    expect(ler('usuariosFonte/uA')!.produtosPermitidos).toBeUndefined();
+    expect((await criarComo('uA')).res.status).toBe(200);
+  });
+
+  it('troca de e-mail: muda o login (e-mail volta a "não confirmado") e o cadastro, com auditoria', async () => {
+    contas.set('ua@x.com', { localId: 'uA' });
+    contas.set('ocupado@x.com', { localId: 'outro' });
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const atualizacoes: any[] = [];
+    vi.mocked(fetch).mockImplementation(async (url: any, init: any) => {
+      if (String(url).endsWith('accounts:update')) { atualizacoes.push(JSON.parse(init.body)); return resposta(200, {}); }
+      return original(url, init);
+    });
+    comoAdmin();
+    expect((await chamar(adminPost, { acao: 'trocarEmail', uid: 'uA', email: 'ocupado@x.com', motivo: 'Mudou' })).status).toBe(409);
+    expect((await chamar(adminPost, { acao: 'trocarEmail', uid: 'uA', email: 'Novo@Frig.com', motivo: 'Mudou de e-mail' })).status).toBe(200);
+    expect(atualizacoes).toEqual([{ localId: 'uA', email: 'novo@frig.com', emailVerified: false }]);
+    expect(ler('usuariosFonte/uA')!.email).toBe('novo@frig.com');
+    expect(eventos().find(e => e.evento === 'EMAIL_CHANGED')).toMatchObject({ antes: { email: 'uA@x.com' }, depois: { email: 'novo@frig.com' } });
+  });
+
+  it('LOGIN/LOGOUT: só fonte ativa registra, no máximo um de cada por minuto', async () => {
+    comoUsuario('uA');
+    for (let i = 0; i < 3; i++) expect((await chamar(cotacoesPost, { acao: 'sessao', evento: 'LOGIN' })).status).toBe(200);
+    await chamar(cotacoesPost, { acao: 'sessao', evento: 'LOGOUT' });
+    expect(tipos().filter(t => t === 'LOGIN')).toHaveLength(1);
+    expect(tipos().filter(t => t === 'LOGOUT')).toHaveLength(1);
+    comoUsuario('semVinculo');
+    const r = await (await chamar(cotacoesPost, { acao: 'sessao', evento: 'LOGIN' })).json() as any;
+    expect(r.registrado).toBe(false);
+    expect((await chamar(cotacoesPost, { acao: 'sessao', evento: 'OUTRO' })).status).toBe(400);
   });
 });

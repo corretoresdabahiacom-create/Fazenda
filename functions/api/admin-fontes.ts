@@ -226,6 +226,12 @@ async function alterarStatusEmpresa(fs: Fs, adminUid: string, corpo: any) {
 }
 
 async function gerarConvite(fs: Fs, adminUid: string, corpo: any, origem: string) {
+  return criarConvite(fs, adminUid, corpo, origem);
+}
+
+/** Gera o convite (admin, ou gerente da empresa — este só SOURCE_USER, conferido por quem chama). */
+export async function criarConvite(fs: Fs, porUid: string, corpo: any, origem: string) {
+  const adminUid = porUid;
   const { empresaId, papel } = corpo;
   if (!idValido('fontesCotacao', empresaId)) throw new ErroHttp(400, 'Empresa inválida.');
   const erros: string[] = [];
@@ -270,7 +276,7 @@ async function gerarConvite(fs: Fs, adminUid: string, corpo: any, origem: string
   return json(200, { ok: true, conviteId, link: `${origem}/?convite=${token}`, expiraEm });
 }
 
-async function cancelarConvite(fs: Fs, adminUid: string, corpo: any) {
+export async function cancelarConvite(fs: Fs, adminUid: string, corpo: any) {
   const { conviteId } = corpo;
   if (!idValido('convitesFonte', conviteId)) throw new ErroHttp(400, 'Convite inválido.');
   const nome = nomeDoc(fs, 'convitesFonte', conviteId);
@@ -304,7 +310,7 @@ function writesSelo(fs: Fs, empDoc: Doc | null, usuarios: UsuarioFonte[], uid: s
 }
 
 /** Cancelar o acesso — DEFINITIVO (para voltar, só com novo convite). Vale também para quem está suspenso. */
-async function revogarUsuario(fs: Fs, adminUid: string, corpo: any) {
+export async function revogarUsuario(fs: Fs, adminUid: string, corpo: any) {
   const motivo = motivoObrigatorio(corpo.motivo);
   const { nome, doc, usuario, empDoc, usuarios, uid } = await carregarUsuario(fs, corpo.uid);
   if (usuario.revogadoEm || (!usuario.ativo && !usuario.suspensoEm)) throw new ErroHttp(409, 'Este acesso já está revogado.');
@@ -317,7 +323,7 @@ async function revogarUsuario(fs: Fs, adminUid: string, corpo: any) {
 }
 
 /** Suspender — reversível: a pessoa não publica, não altera e não vê as excluídas até ser reativada. */
-async function suspenderUsuario(fs: Fs, adminUid: string, corpo: any) {
+export async function suspenderUsuario(fs: Fs, adminUid: string, corpo: any) {
   const motivo = motivoObrigatorio(corpo.motivo);
   const { nome, doc, usuario, empDoc, usuarios, uid } = await carregarUsuario(fs, corpo.uid);
   if (usuario.revogadoEm || !usuario.ativo) throw new ErroHttp(409, usuario.suspensoEm ? 'Este acesso já está suspenso.' : 'Este acesso está revogado.');
@@ -329,7 +335,7 @@ async function suspenderUsuario(fs: Fs, adminUid: string, corpo: any) {
   return json(200, { ok: true });
 }
 
-async function reativarUsuario(fs: Fs, adminUid: string, corpo: any) {
+export async function reativarUsuario(fs: Fs, adminUid: string, corpo: any) {
   const motivo = motivoObrigatorio(corpo.motivo);
   const { nome, doc, usuario, empDoc, usuarios, uid } = await carregarUsuario(fs, corpo.uid);
   if (usuario.ativo) throw new ErroHttp(409, 'Este acesso já está ativo.');
@@ -340,6 +346,64 @@ async function reativarUsuario(fs: Fs, adminUid: string, corpo: any) {
     wAuditoria(fs, 'USER_REACTIVATED', adminUid, { empresaId: usuario.empresaId, alvo: `usuariosFonte/${uid}`, antes: { ativo: false, suspenso: true }, depois: { ativo: true }, motivo }),
     ...writesSelo(fs, empDoc, usuarios, uid, true),
   ]);
+  return json(200, { ok: true });
+}
+
+/** Restringe (ou libera) produtos/praças POR PESSOA, dentro do que a empresa pode. */
+async function alterarPermissoesUsuario(fs: Fs, adminUid: string, corpo: any) {
+  const motivo = motivoObrigatorio(corpo.motivo);
+  const { nome, doc, usuario, empDoc, uid } = await carregarUsuario(fs, corpo.uid);
+  if (usuario.revogadoEm) throw new ErroHttp(409, 'Este acesso está revogado.');
+  if (!empDoc) throw new ErroHttp(404, 'Empresa não encontrada.');
+  const empresa = empresaDeDoc(empDoc);
+  const lerLista = (v: unknown, daEmpresa: string[], rotulo: string): string[] | null => {
+    if (v === null || v === undefined) return null; // sem restrição
+    if (!Array.isArray(v) || v.length > MAX_IDS_AUTORIZADOS || !v.every(x => typeof x === 'string')) throw new ErroHttp(400, `Lista de ${rotulo} inválida.`);
+    const fora = v.filter(x => !daEmpresa.includes(x));
+    if (fora.length) throw new ErroHttp(400, `${rotulo[0].toUpperCase()}${rotulo.slice(1)} fora do que a empresa pode publicar: ${fora.join(', ')}.`);
+    return [...new Set(v as string[])];
+  };
+  const produtos = lerLista(corpo.produtos, empresa.produtosAutorizados || [], 'produtos');
+  const pracas = lerLista(corpo.pracas, empresa.pracasAutorizadas || [], 'praças');
+  const antes = { produtosPermitidos: usuario.produtosPermitidos ?? null, pracasPermitidas: usuario.pracasPermitidas ?? null };
+  const depois = { produtosPermitidos: produtos, pracasPermitidas: pracas };
+  if (igual(antes, depois)) return json(200, { ok: true, semAlteracao: true });
+  const dados: Record<string, unknown> = {};
+  if (produtos) dados.produtosPermitidos = produtos;
+  if (pracas) dados.pracasPermitidas = pracas;
+  await gravar(fs, [
+    // Lista ausente = campo apagado = sem restrição.
+    wMerge(nome, dados, ['produtosPermitidos', 'pracasPermitidas'], { updateTime: doc.updateTime }),
+    wAuditoria(fs, 'PERMISSION_CHANGED', adminUid, { empresaId: usuario.empresaId, alvo: `usuariosFonte/${uid}`, antes, depois, motivo }),
+  ]);
+  return json(200, { ok: true });
+}
+
+/** Troca o e-mail de login de quem entrou pelo convite (a pessoa confirma o novo antes de publicar). */
+async function trocarEmail(fs: Fs, adminUid: string, corpo: any) {
+  const motivo = motivoObrigatorio(corpo.motivo);
+  const novo = typeof corpo.email === 'string' ? corpo.email.trim().toLowerCase() : '';
+  if (!emailValido(novo)) throw new ErroHttp(400, 'Informe um e-mail válido.');
+  const { nome, doc, usuario, uid } = await carregarUsuario(fs, corpo.uid);
+  if (usuario.revogadoEm) throw new ErroHttp(409, 'Este acesso está revogado.');
+  if (String(usuario.email).toLowerCase() === novo) return json(200, { ok: true, semAlteracao: true });
+  const outra = await contaPorEmail(fs, novo);
+  if (outra && outra.uid !== uid) throw new ErroHttp(409, 'Já existe outra conta com este e-mail.');
+  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${fs.projectId}/accounts:update`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${fs.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ localId: uid, email: novo, emailVerified: false }),
+  });
+  if (!res.ok) throw new Error(`Firebase Authentication recusou a troca de e-mail (${res.status}): ${(await res.text()).slice(0, 200)}`);
+  try {
+    await gravar(fs, [
+      wMerge(nome, { email: novo }, ['email'], { updateTime: doc.updateTime }),
+      wAuditoria(fs, 'EMAIL_CHANGED', adminUid, { empresaId: usuario.empresaId, alvo: `usuariosFonte/${uid}`, antes: { email: usuario.email }, depois: { email: novo }, motivo }),
+    ]);
+  } catch (e) {
+    // O login já mudou; o registro não. Diz exatamente isso.
+    throw new ErroHttp(409, `O e-mail de login já foi trocado para ${novo}, mas o cadastro de fonte não foi atualizado (mudou ao mesmo tempo). Tente de novo.`);
+  }
   return json(200, { ok: true });
 }
 
@@ -371,24 +435,36 @@ const semTokenHash = (d: Doc, agora: string): ConviteFonte => {
 const CAMPOS_AUDITORIA_TELA = ['evento', 'em', 'porUid', 'empresaId', 'alvo', 'cotacaoId', 'motivo', 'antes', 'depois', 'requestId'];
 const projecao = (campos: string[]) => ({ fields: campos.map(fieldPath => ({ fieldPath })) });
 
-/** Tudo o que o painel (admin) e a tela do auditor mostram. */
+/**
+ * Empresas, convites, usuários e auditores (a aba "Auditoria" é lida à
+ * parte, só quando aberta — a listagem inteira de uma vez não caberia no
+ * limite de CPU com muitos dados).
+ */
 export async function montarListagem(fs: Fs) {
-  const [empresas, convites, usuarios, auditoria, negados, auditores] = await Promise.all([
+  const [empresas, convites, usuarios, auditores] = await Promise.all([
     consultar(fs, { from: [{ collectionId: 'fontesCotacao' }], limit: 500 }),
-    consultar(fs, { from: [{ collectionId: 'convitesFonte' }], orderBy: [{ field: { fieldPath: 'criadoEm' }, direction: 'DESCENDING' }], limit: 500 }),
+    consultar(fs, { from: [{ collectionId: 'convitesFonte' }], orderBy: [{ field: { fieldPath: 'criadoEm' }, direction: 'DESCENDING' }], limit: 300 }),
     consultar(fs, { from: [{ collectionId: 'usuariosFonte' }], limit: 1000 }),
-    consultar(fs, { from: [{ collectionId: 'auditoriaFonte' }], select: projecao(CAMPOS_AUDITORIA_TELA), orderBy: [{ field: { fieldPath: 'em' }, direction: 'DESCENDING' }], limit: 200 }),
-    consultar(fs, { from: [{ collectionId: 'auditoriaFonteNegados' }], select: projecao(CAMPOS_AUDITORIA_TELA), orderBy: [{ field: { fieldPath: 'em' }, direction: 'DESCENDING' }], limit: 50 }),
     consultar(fs, { from: [{ collectionId: 'auditoresFonte' }], limit: 200 }),
   ]);
   return {
     empresas: empresas.map(empresaDeDoc).sort((a, b) => String(a.nomeFantasia).localeCompare(String(b.nomeFantasia), 'pt-BR')),
     convites: convites.map(d => semTokenHash(d, fs.agora)),
     usuarios: usuarios.map(usuarioDeDoc),
+    auditores: auditores.map(d => ({ ...(d.dados as AuditorFonte), uid: d.id })),
+  };
+}
+
+/** Os últimos 200 eventos e as últimas 50 recusas (sem IP/user agent). */
+export async function montarAuditoria(fs: Fs) {
+  const [auditoria, negados] = await Promise.all([
+    consultar(fs, { from: [{ collectionId: 'auditoriaFonte' }], select: projecao(CAMPOS_AUDITORIA_TELA), orderBy: [{ field: { fieldPath: 'em' }, direction: 'DESCENDING' }], limit: 200 }),
+    consultar(fs, { from: [{ collectionId: 'auditoriaFonteNegados' }], select: projecao(CAMPOS_AUDITORIA_TELA), orderBy: [{ field: { fieldPath: 'em' }, direction: 'DESCENDING' }], limit: 50 }),
+  ]);
+  return {
     // Recusas ficam à parte: não empurram os eventos reais para fora da lista.
     auditoria: auditoria.filter(d => d.dados.evento !== 'ACCESS_DENIED').map(d => ({ ...d.dados, id: d.id })),
     auditoriaNegados: negados.map(d => ({ ...d.dados, id: d.id })),
-    auditores: auditores.map(d => ({ ...(d.dados as AuditorFonte), uid: d.id })),
   };
 }
 
@@ -436,7 +512,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (!credenciaisOk(env)) return json(503, { error: 'Servidor sem as credenciais do Firebase.' });
     const corpo = await lerCorpo(request);
     // Só "adicionarAuditor" consulta o Firebase Authentication.
-    const fs = await abrirFirestore(request, env, corpo.acao === 'adicionarAuditor' ? [ESCOPO_FIRESTORE, ESCOPO_AUTH] : [ESCOPO_FIRESTORE]);
+    const fs = await abrirFirestore(request, env, corpo.acao === 'adicionarAuditor' || corpo.acao === 'trocarEmail' ? [ESCOPO_FIRESTORE, ESCOPO_AUTH] : [ESCOPO_FIRESTORE]);
     switch (corpo.acao) {
       case 'salvarEmpresa': return await salvarEmpresa(fs, admin.uid, corpo);
       case 'alterarStatusEmpresa': return await alterarStatusEmpresa(fs, admin.uid, corpo);
@@ -446,6 +522,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       case 'suspenderUsuario': return await suspenderUsuario(fs, admin.uid, corpo);
       case 'reativarUsuario': return await reativarUsuario(fs, admin.uid, corpo);
       case 'alterarPapel': return await alterarPapel(fs, admin.uid, corpo);
+      case 'alterarPermissoesUsuario': return await alterarPermissoesUsuario(fs, admin.uid, corpo);
+      case 'trocarEmail': return await trocarEmail(fs, admin.uid, corpo);
+      case 'listarAuditoria': return json(200, await montarAuditoria(fs));
       case 'listar': return await listar(fs);
       case 'adicionarAuditor': return await adicionarAuditor(fs, admin.uid, corpo);
       case 'removerAuditor': return await removerAuditor(fs, admin.uid, corpo);

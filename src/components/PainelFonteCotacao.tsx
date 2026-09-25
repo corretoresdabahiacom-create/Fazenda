@@ -30,6 +30,7 @@ import {
 import { ufDeTexto } from './AdminNotificationsBanner';
 import { useVersoesCotacao, ListaVersoesFonte } from './HistoricoCotacaoFonte';
 import ModalFonte from './ModalFonte';
+import EquipeFonte from './EquipeFonte';
 
 const campo = 'w-full px-3 py-2 rounded-xl border border-theme bg-theme-card text-theme-primary text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]';
 const rotulo = 'block text-xs font-bold text-theme-secondary mb-1';
@@ -154,12 +155,15 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
   const termoEmDia = usuario.termoVersao === TERMO_FONTE_VERSAO;
   const podePublicarEmGeral = statusEmpresa === 'VERIFIED' && termoEmDia && usuario.ativo && emailConfirmado;
 
+  // Da empresa e, se o admin restringiu, só os liberados para esta pessoa.
   const produtosPermitidos = useMemo(
-    () => minha ? produtos.filter(p => minha.produtosAutorizados.includes(p.id)) : produtos,
-    [produtos, minha]);
+    () => (minha ? produtos.filter(p => minha.produtosAutorizados.includes(p.id)) : produtos)
+      .filter(p => !usuario.produtosPermitidos || usuario.produtosPermitidos.includes(p.id)),
+    [produtos, minha, usuario.produtosPermitidos]);
   const pracasPermitidas = useMemo(
-    () => minha ? localizacoes.filter(l => minha.pracasAutorizadas.includes(l.id)) : localizacoes,
-    [localizacoes, minha]);
+    () => (minha ? localizacoes.filter(l => minha.pracasAutorizadas.includes(l.id)) : localizacoes)
+      .filter(l => !usuario.pracasPermitidas || usuario.pracasPermitidas.includes(l.id)),
+    [localizacoes, minha, usuario.pracasPermitidas]);
 
   const nomePraca = (id: string, fallback?: { praca: string; estado: string }) => {
     const l = localizacoes.find(x => x.id === id);
@@ -574,6 +578,8 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
             </div>
         </ModalFonte>
       )}
+
+      {usuario.papel === 'SOURCE_MANAGER' && modo === 'lista' && <EquipeFonte uidAtual={uid} nomeEmpresa={nomeEmpresa} />}
 
       <p className="text-[11px] text-theme-secondary flex items-center gap-1">
         <BadgeCheck size={12} /> Toda criação, alteração e exclusão fica registrada com autor, data e hora.

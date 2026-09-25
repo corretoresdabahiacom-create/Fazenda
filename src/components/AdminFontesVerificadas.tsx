@@ -10,7 +10,7 @@
 import type { FormEvent } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Edit3, X, Copy, Send, Ban, RefreshCw, BadgeCheck, UserX } from 'lucide-react';
-import { adminFontes, auditoriaFontes, type ListaAdminFontes } from '../lib/fontesApi';
+import { adminFontes, auditoriaFontes, type ListaAdminFontes, type AuditoriaFontes } from '../lib/fontesApi';
 import { auth } from '../lib/firebase';
 import Modal from './ModalFonte';
 import AdminCotacoesFonte from './AdminCotacoesFonte';
@@ -78,6 +78,9 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
   const [removerAud, setRemoverAud] = useState<{ uid: string; email: string } | null>(null);
   const { produtos, localizacoes, carregado: catalogoCarregado } = useCatalogoCotacoes();
   const [dados, setDados] = useState<ListaAdminFontes | null>(null);
+  // Aba "Auditoria": lida só quando aberta (e a cada "Atualizar" com ela aberta).
+  const [dadosAuditoria, setDadosAuditoria] = useState<AuditoriaFontes | null>(null);
+  const [erroAuditoria, setErroAuditoria] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
   const [secao, setSecao] = useState<Secao>('empresas');
@@ -90,6 +93,9 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
   const [linkGerado, setLinkGerado] = useState<{ link: string; empresa: string; email: string } | null>(null);
   // Ação do admin sobre quem entrou pelo convite (sempre com motivo).
   const [revogar, setRevogar] = useState<{ uid: string; nome: string; tipo: 'revogar' | 'suspender' | 'reativar' | 'papel'; papel?: PapelFonte } | null>(null);
+  // Permissões por pessoa (null = tudo o que a empresa pode) e troca de e-mail.
+  const [permissoes, setPermissoes] = useState<{ uid: string; nome: string; empresaId: string; produtos: string[] | null; pracas: string[] | null } | null>(null);
+  const [trocaEmail, setTrocaEmail] = useState<{ uid: string; nome: string; atual: string; novo: string } | null>(null);
   const [motivo, setMotivo] = useState('');
   const [copiado, setCopiado] = useState(false);
 
@@ -105,6 +111,15 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
     }
   }, [soLeitura]);
   useEffect(() => { carregar(); }, [carregar]);
+  useEffect(() => {
+    if (secao !== 'auditoria') return;
+    let vivo = true;
+    setErroAuditoria(null);
+    (soLeitura ? auditoriaFontes.listarAuditoria() : adminFontes.listarAuditoria())
+      .then(r => { if (vivo) setDadosAuditoria(r); })
+      .catch(err => { if (vivo) setErroAuditoria(mensagemDeErro(err, 'Não foi possível carregar a auditoria.')); });
+    return () => { vivo = false; };
+  }, [secao, soLeitura, dados]);
   // Abrir o formulário leva a tela até ele (a página rola dentro do <main>,
   // não na janela — window.scrollTo não fazia nada).
   useEffect(() => { if (form) formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [form?.id, !!form]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -189,7 +204,7 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
   // Erro com janela aberta aparece DENTRO dela (atrás do fundo escuro
   // ninguém lê); com o formulário aberto, junto do botão Salvar.
   const erroMsg = msg?.tipo === 'erro' ? msg.texto : null;
-  const erroEmJanela = !!(statusAcao || revogar || convite || form || removerAud);
+  const erroEmJanela = !!(statusAcao || revogar || convite || form || removerAud || permissoes || trocaEmail);
   const motivoOk = motivo.trim().length >= 3;
 
   // ---------- Convite ----------
@@ -222,8 +237,8 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
 
   const convites = [...(dados?.convites ?? [])].sort((a, b) => (b.criadoEm || '').localeCompare(a.criadoEm || ''));
   const usuarios = [...(dados?.usuarios ?? [])].sort((a, b) => (b.criadoEm || '').localeCompare(a.criadoEm || ''));
-  const auditoria = [...(dados?.auditoria ?? [])].sort((a, b) => (b.em || '').localeCompare(a.em || ''));
-  const negados = [...(Array.isArray(dados?.auditoriaNegados) ? dados!.auditoriaNegados! : [])].sort((a, b) => (b.em || '').localeCompare(a.em || ''));
+  const auditoria = [...(dadosAuditoria?.auditoria ?? [])].sort((a, b) => (b.em || '').localeCompare(a.em || ''));
+  const negados = [...(Array.isArray(dadosAuditoria?.auditoriaNegados) ? dadosAuditoria!.auditoriaNegados! : [])].sort((a, b) => (b.em || '').localeCompare(a.em || ''));
 
   return (
     <div className="space-y-3">
@@ -435,6 +450,9 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
                 </p>
                 {u.revogadoEm && <p className="text-red-600 dark:text-red-400">Acesso cancelado em {dataHoraBR(u.revogadoEm)} (definitivo)</p>}
                 {!u.revogadoEm && u.suspensoEm && <p className="text-amber-700 dark:text-amber-400">Suspenso em {dataHoraBR(u.suspensoEm)}</p>}
+                {(u.produtosPermitidos || u.pracasPermitidas) && (
+                  <p className="text-theme-secondary">Restrito a {u.produtosPermitidos ? `${u.produtosPermitidos.length} produto(s)` : 'todos os produtos da empresa'} e {u.pracasPermitidas ? `${u.pracasPermitidas.length} praça(s)` : 'todas as praças da empresa'}</p>
+                )}
               </div>
               <div className="flex items-center gap-1.5 flex-wrap justify-end">
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${u.ativo ? COR_STATUS.VERIFIED : u.revogadoEm || !u.suspensoEm ? COR_STATUS.INACTIVE : COR_STATUS.PENDING}`}>
@@ -447,6 +465,8 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
                   <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome, tipo: 'papel', papel: u.papel === 'SOURCE_MANAGER' ? 'SOURCE_USER' : 'SOURCE_MANAGER' }); setMotivo(''); setMsg(null); }} className={btnMini}>
                     Tornar {u.papel === 'SOURCE_MANAGER' ? 'Usuário' : 'Gerente'}
                   </button>
+                  <button onClick={() => { setPermissoes({ uid: u.uid, nome: u.nome, empresaId: u.empresaId, produtos: u.produtosPermitidos ? [...u.produtosPermitidos] : null, pracas: u.pracasPermitidas ? [...u.pracasPermitidas] : null }); setMotivo(''); setMsg(null); }} className={btnMini}>Permissões</button>
+                  <button onClick={() => { setTrocaEmail({ uid: u.uid, nome: u.nome, atual: u.email, novo: '' }); setMotivo(''); setMsg(null); }} className={btnMini}>Trocar e-mail</button>
                   <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome, tipo: 'revogar' }); setMotivo(''); setMsg(null); }} className={btnMini}><UserX size={12} /> Cancelar acesso</button>
                 </>)}
               </div>
@@ -454,7 +474,7 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
           ))}
           {!soLeitura && usuarios.length > 0 && (
             <p className="text-[11px] text-theme-secondary">
-              Suspender é temporário (Reativar devolve). Cancelar acesso é definitivo: para voltar, só com um convite novo. Produtos e praças são da empresa (Empresas → Editar). Para impedir a pessoa de entrar no app, use Painel Admin → Usuários → Desativar conta.
+              Suspender é temporário (Reativar devolve). Cancelar acesso é definitivo: para voltar, só com um convite novo. Produtos e praças: os da empresa (Empresas → Editar); "Permissões" restringe por pessoa. O gerente da empresa também convida, suspende e cancela usuários comuns dela. Para impedir a pessoa de entrar no app, use Painel Admin → Usuários → Desativar conta.
             </p>
           )}
         </div>
@@ -463,6 +483,8 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
       {/* ---------- Auditoria ---------- */}
       {secao === 'auditoria' && (
         <div className="space-y-2">
+          {erroAuditoria && <p role="alert" className={CLASSE_ERRO}>{erroAuditoria}</p>}
+          {!dadosAuditoria && !erroAuditoria && <p className="text-sm text-theme-secondary">Carregando auditoria...</p>}
           <details className="bg-theme-card border border-theme rounded-xl p-2.5">
             <summary className="cursor-pointer text-xs font-bold text-theme-primary">Tentativas negadas ({negados.length})</summary>
             <div className="mt-2 space-y-1.5">
@@ -622,6 +644,64 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
               {revogar.tipo === 'revogar' ? 'Cancelar acesso' : revogar.tipo === 'suspender' ? 'Suspender' : revogar.tipo === 'reativar' ? 'Reativar' : 'Alterar papel'}
             </button>
             <button onClick={() => { setRevogar(null); setMsg(null); }} className={btnSec}>Voltar</button>
+          </div>
+        </Modal>
+      )}
+
+      {/* ---------- Modal: permissões por pessoa ---------- */}
+      {permissoes && (() => {
+        const emp = empresas.find(e => e.id === permissoes.empresaId);
+        const prodEmp = emp?.produtosAutorizados || [], locEmp = emp?.pracasAutorizadas || [];
+        const nomeProd = (id: string) => produtos.find(p => p.id === id)?.nome || id;
+        const nomeLoc = (id: string) => { const l = localizacoes.find(x => x.id === id); return l ? `${l.local} — ${l.estado}` : id; };
+        const Lista = ({ titulo, daEmpresa, sel, rotulo, mudar }: { titulo: string; daEmpresa: string[]; sel: string[] | null; rotulo: (id: string) => string; mudar: (v: string[] | null) => void }) => (
+          <fieldset className="border border-theme rounded-xl p-2 space-y-1">
+            <legend className="text-xs font-bold text-theme-secondary px-1">{titulo}</legend>
+            <label className="flex items-center gap-2 text-sm text-theme-primary">
+              <input type="checkbox" className="accent-[var(--primary)]" checked={sel === null} onChange={e => mudar(e.target.checked ? null : [...daEmpresa])} /> Todos os da empresa
+            </label>
+            {sel !== null && daEmpresa.map(id => (
+              <label key={id} className="flex items-center gap-2 text-sm text-theme-primary pl-4">
+                <input type="checkbox" className="accent-[var(--primary)]" checked={sel.includes(id)} onChange={() => mudar(sel.includes(id) ? sel.filter(x => x !== id) : [...sel, id])} /> {rotulo(id)}
+              </label>
+            ))}
+            {daEmpresa.length === 0 && <p className="text-xs text-theme-secondary">A empresa não tem nenhum autorizado.</p>}
+          </fieldset>
+        );
+        return (
+          <Modal onClose={() => { setPermissoes(null); setMsg(null); }} titulo={`Permissões de ${permissoes.nome}`}>
+            <p className="text-xs text-theme-secondary">Só dentro do que a empresa pode publicar. "Todos os da empresa" acompanha as mudanças no cadastro da empresa.</p>
+            <Lista titulo="Produtos" daEmpresa={prodEmp} sel={permissoes.produtos} rotulo={nomeProd} mudar={v => setPermissoes({ ...permissoes, produtos: v })} />
+            <Lista titulo="Praças" daEmpresa={locEmp} sel={permissoes.pracas} rotulo={nomeLoc} mudar={v => setPermissoes({ ...permissoes, pracas: v })} />
+            <label className={rot} htmlFor="afv-motivo-perm">Motivo (obrigatório)</label>
+            <input id="afv-motivo-perm" className={campo} value={motivo} onChange={e => setMotivo(e.target.value)} maxLength={300} />
+            {erroMsg && <p role="alert" className={CLASSE_ERRO}>{erroMsg}</p>}
+            <div className="flex gap-2">
+              <button disabled={ocupado || !motivoOk} className={btnPrim}
+                onClick={async () => { const p = permissoes; const ok = await executar(() => adminFontes.alterarPermissoesUsuario(p.uid, p.produtos, p.pracas, motivo.trim()), 'Permissões alteradas.'); if (ok) setPermissoes(null); }}>
+                Salvar permissões
+              </button>
+              <button onClick={() => { setPermissoes(null); setMsg(null); }} className={btnSec}>Voltar</button>
+            </div>
+          </Modal>
+        );
+      })()}
+
+      {/* ---------- Modal: trocar e-mail ---------- */}
+      {trocaEmail && (
+        <Modal onClose={() => { setTrocaEmail(null); setMsg(null); }} titulo={`Trocar o e-mail de ${trocaEmail.nome}`}>
+          <p className="text-xs text-theme-secondary">E-mail atual: {trocaEmail.atual}. O login passa a ser o novo e-mail; a pessoa precisa confirmá-lo (link enviado pelo app) antes de voltar a publicar.</p>
+          <label className={rot} htmlFor="afv-email-novo">Novo e-mail</label>
+          <input id="afv-email-novo" type="email" className={campo} value={trocaEmail.novo} onChange={e => setTrocaEmail({ ...trocaEmail, novo: e.target.value })} autoFocus />
+          <label className={rot} htmlFor="afv-motivo-email">Motivo (obrigatório)</label>
+          <input id="afv-motivo-email" className={campo} value={motivo} onChange={e => setMotivo(e.target.value)} maxLength={300} />
+          {erroMsg && <p role="alert" className={CLASSE_ERRO}>{erroMsg}</p>}
+          <div className="flex gap-2">
+            <button disabled={ocupado || !motivoOk || !trocaEmail.novo.trim()} className={btnPrim}
+              onClick={async () => { const t = trocaEmail; const ok = await executar(() => adminFontes.trocarEmail(t.uid, t.novo.trim(), motivo.trim()), `E-mail trocado para ${t.novo.trim().toLowerCase()}.`); if (ok) setTrocaEmail(null); }}>
+              Trocar e-mail
+            </button>
+            <button onClick={() => { setTrocaEmail(null); setMsg(null); }} className={btnSec}>Voltar</button>
           </div>
         </Modal>
       )}

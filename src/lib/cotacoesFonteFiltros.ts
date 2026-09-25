@@ -102,11 +102,31 @@ export interface FiltrosCotacaoFonte {
   cif: boolean;
   inspecao: '' | RegimeInspecao;
   dias: 0 | 7 | 30 | 90;   // 0 = qualquer data
+  regiao?: '' | Regiao;
+}
+
+// ---------- Regiões (IBGE) ----------
+export type Regiao = 'Norte' | 'Nordeste' | 'Centro-Oeste' | 'Sudeste' | 'Sul';
+export const REGIOES: Regiao[] = ['Norte', 'Nordeste', 'Centro-Oeste', 'Sudeste', 'Sul'];
+const ESTADOS: [string, string, Regiao][] = [
+  ['AC', 'Acre', 'Norte'], ['AP', 'Amapá', 'Norte'], ['AM', 'Amazonas', 'Norte'], ['PA', 'Pará', 'Norte'], ['RO', 'Rondônia', 'Norte'], ['RR', 'Roraima', 'Norte'], ['TO', 'Tocantins', 'Norte'],
+  ['AL', 'Alagoas', 'Nordeste'], ['BA', 'Bahia', 'Nordeste'], ['CE', 'Ceará', 'Nordeste'], ['MA', 'Maranhão', 'Nordeste'], ['PB', 'Paraíba', 'Nordeste'], ['PE', 'Pernambuco', 'Nordeste'],
+  ['PI', 'Piauí', 'Nordeste'], ['RN', 'Rio Grande do Norte', 'Nordeste'], ['SE', 'Sergipe', 'Nordeste'],
+  ['DF', 'Distrito Federal', 'Centro-Oeste'], ['GO', 'Goiás', 'Centro-Oeste'], ['MT', 'Mato Grosso', 'Centro-Oeste'], ['MS', 'Mato Grosso do Sul', 'Centro-Oeste'],
+  ['ES', 'Espírito Santo', 'Sudeste'], ['MG', 'Minas Gerais', 'Sudeste'], ['RJ', 'Rio de Janeiro', 'Sudeste'], ['SP', 'São Paulo', 'Sudeste'],
+  ['PR', 'Paraná', 'Sul'], ['RS', 'Rio Grande do Sul', 'Sul'], ['SC', 'Santa Catarina', 'Sul'],
+];
+const semAcento = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+/** Região do estado ("Bahia" ou "BA"); null se não reconhecer (não chuta). */
+export function regiaoDeEstado(estado: string | undefined | null): Regiao | null {
+  const t = semAcento(String(estado || ''));
+  const achado = ESTADOS.find(([uf, nome]) => uf.toLowerCase() === t || semAcento(nome) === t);
+  return achado ? achado[2] : null;
 }
 
 export const FILTROS_VAZIOS: FiltrosCotacaoFonte = {
   produtoId: '', estado: '', localizacaoId: '', empresaId: '', soVerificadas: false, incluirNaoVerificadas: false,
-  condicao: 'todas', prazo: '', fob: false, cif: false, inspecao: '', dias: 0,
+  condicao: 'todas', prazo: '', fob: false, cif: false, inspecao: '', dias: 0, regiao: '',
 };
 
 function publicaDe(empresaId: string, publicas: Map<string, EmpresaFontePublica> | Record<string, EmpresaFontePublica>) {
@@ -153,6 +173,7 @@ export function filtrarCotacoesFonte(
   // nova é que foi filtrada fora.
   return ultimaPorChave(cotacoes).filter(c => {
     if (f.produtoId && c.produtoId !== f.produtoId) return false;
+    if (f.regiao && regiaoDeEstado(c.estado) !== f.regiao) return false;
     if (f.estado && c.estado !== f.estado) return false;
     if (f.localizacaoId && c.localizacaoId !== f.localizacaoId) return false;
     if (f.empresaId && c.empresaId !== f.empresaId) return false;

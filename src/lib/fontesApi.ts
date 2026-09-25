@@ -56,17 +56,26 @@ export interface ListaAdminFontes {
   empresas: EmpresaFonte[];
   convites: ConviteFonte[];
   usuarios: UsuarioFonte[];
-  auditoria: RegistroAuditoria[];
-  /** Eventos ACCESS_DENIED (tentativas negadas), separados. Pode não vir. */
-  auditoriaNegados?: RegistroAuditoria[];
   /** Perfis AUDITOR (só leitura). Pode não vir. */
   auditores?: AuditorFonte[];
+}
+
+/** Aba "Auditoria": lida à parte, só quando aberta. */
+export interface AuditoriaFontes {
+  auditoria: RegistroAuditoria[];
+  /** Eventos ACCESS_DENIED (tentativas negadas), separados. */
+  auditoriaNegados?: RegistroAuditoria[];
 }
 
 const ADMIN = '/api/admin-fontes';
 
 export const adminFontes = {
   listar: () => postar<ListaAdminFontes>(ADMIN, { acao: 'listar' }, true),
+  listarAuditoria: () => postar<AuditoriaFontes>(ADMIN, { acao: 'listarAuditoria' }, true),
+  alterarPermissoesUsuario: (uid: string, produtos: string[] | null, pracas: string[] | null, motivo: string) =>
+    postar<{ ok: true; semAlteracao?: boolean }>(ADMIN, { acao: 'alterarPermissoesUsuario', uid, produtos, pracas, motivo }, true),
+  trocarEmail: (uid: string, email: string, motivo: string) =>
+    postar<{ ok: true; semAlteracao?: boolean }>(ADMIN, { acao: 'trocarEmail', uid, email, motivo }, true),
   salvarEmpresa: (empresa: Partial<EmpresaFonte>) =>
     postar<{ empresa: EmpresaFonte; avisos?: string[] }>(ADMIN, { acao: 'salvarEmpresa', empresa }, true),
   alterarStatusEmpresa: (empresaId: string, status: StatusEmpresa, motivo: string) =>
@@ -93,6 +102,7 @@ export const adminFontes = {
 
 export const auditoriaFontes = {
   listar: () => postar<ListaAdminFontes>('/api/auditoria-fontes', { acao: 'listar' }, true),
+  listarAuditoria: () => postar<AuditoriaFontes>('/api/auditoria-fontes', { acao: 'listarAuditoria' }, true),
 };
 
 // ---------- Catálogo de produtos e praças (admin, com auditoria) ----------
@@ -169,6 +179,25 @@ export const fonteCotacoes = {
     postar<{ ok: true }>(COTACOES, { acao: 'excluir', cotacaoId, motivo }, true),
   restaurar: (cotacaoId: string, motivo: string) =>
     postar<{ ok: true }>(COTACOES, { acao: 'restaurar', cotacaoId, motivo }, true),
+  /** Registra LOGIN/LOGOUT de quem é fonte ativa (o servidor ignora os demais). */
+  sessao: (evento: 'LOGIN' | 'LOGOUT') =>
+    postar<{ ok: true; registrado: boolean }>(COTACOES, { acao: 'sessao', evento }, true),
+};
+
+// ---------- Equipe (gerente da empresa-fonte) ----------
+
+export interface MembroEquipe { uid: string; nome: string; email: string; papel: PapelFonte; ativo: boolean; suspensoEm?: string; revogadoEm?: string }
+export interface ConviteEquipe { id: string; nome: string; email: string; papel: PapelFonte; status: string; expiraEm: string; criadoEm: string }
+
+const EQUIPE = '/api/fonte-equipe';
+
+export const fonteEquipe = {
+  listar: () => postar<{ usuarios: MembroEquipe[]; convites: ConviteEquipe[] }>(EQUIPE, { acao: 'listar' }, true),
+  convidar: (email: string, nome: string) => postar<{ conviteId: string; link: string; expiraEm: string }>(EQUIPE, { acao: 'convidar', email, nome }, true),
+  cancelarConvite: (conviteId: string) => postar<{ ok: true }>(EQUIPE, { acao: 'cancelarConvite', conviteId }, true),
+  suspender: (uid: string, motivo: string) => postar<{ ok: true }>(EQUIPE, { acao: 'suspender', uid, motivo }, true),
+  reativar: (uid: string, motivo: string) => postar<{ ok: true }>(EQUIPE, { acao: 'reativar', uid, motivo }, true),
+  revogar: (uid: string, motivo: string) => postar<{ ok: true }>(EQUIPE, { acao: 'revogar', uid, motivo }, true),
 };
 
 // ---------- Histórico público (só versão, data e preços) ----------

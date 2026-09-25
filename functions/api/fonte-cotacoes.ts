@@ -16,7 +16,7 @@ import { requireUser, GoogleServiceAccountEnv } from './_googleAuth';
 import { isAdminEmail } from '../../shared/adminEmails';
 import {
   json, ErroHttp, ConflitoFirestore, credenciaisOk, abrirFirestore, Fs, nomeDoc, nomeSubDoc, idValido, lerDocs, consultar, gravar,
-  filtroIgual, filtroMaiorOuIgual, filtroE, wSet, wMerge, wAuditoria, wNegado, wVerificar, idAleatorio, lerCorpo, respostaDeErro, empresaDeDoc, usuarioDeDoc, Doc,
+  filtroIgual, filtroMaiorOuIgual, filtroE, wSet, registroAuditoria, wMerge, wAuditoria, wNegado, wVerificar, idAleatorio, lerCorpo, respostaDeErro, empresaDeDoc, usuarioDeDoc, Doc,
 } from './_fontesFirestore';
 import {
   CotacaoFonte, DadosCotacaoEntrada, VersaoCotacao, ContextoPermissao, CAMPOS_EDITAVEIS, ROTULO_FOB_CIF, ROTULO_INSPECAO,
@@ -136,6 +136,28 @@ async function ativaDaMesmaChave(fs: Fs, empresaId: string, produtoId: string, l
 }
 
 export const MSG_DUPLICADA = 'Sua empresa já tem uma cotação ativa deste produto nesta praça. Use "Alterar" nela para atualizar o preço.';
+
+// ---------- sessao (LOGIN / LOGOUT) ----------
+// O app avisa quando uma fonte ativa entra (abre o app logada) e quando sai
+// (botão Sair). Só vínculo ativo registra; no máximo um de cada por minuto
+// (id fixo por minuto, exists:false) — ninguém enche a auditoria.
+async function registrarSessao(s: Sessao, evento: unknown) {
+  if (evento !== 'LOGIN' && evento !== 'LOGOUT') throw new ErroHttp(400, 'Evento inválido.');
+  const { fs, uid } = s;
+  const nUsu = nomeDoc(fs, 'usuariosFonte', uid);
+  const usuDoc = (await lerDocs(fs, [nUsu])).get(nUsu);
+  const usuario = usuDoc ? usuarioDeDoc(usuDoc) : null;
+  if (!usuario || usuario.ativo !== true) return json(200, { ok: true, registrado: false });
+  const minuto = fs.agora.slice(0, 16).replace(/\D/g, '');
+  const id = `sessao_${uid}_${minuto}_${evento}`;
+  const r = { ...registroAuditoria(fs, evento, uid, { empresaId: usuario.empresaId, alvo: `usuariosFonte/${uid}` }), id };
+  try {
+    await gravar(fs, [wSet(nomeDoc(fs, 'auditoriaFonte', id), r as any, { exists: false })]);
+  } catch (e) {
+    if (!(e instanceof ConflitoFirestore)) throw e;
+  }
+  return json(200, { ok: true, registrado: true });
+}
 
 // ---------- minhaEmpresa ----------
 // A fonte não lê fontesCotacao (regras: só admin); aqui recebe só o que
@@ -392,7 +414,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (!credenciaisOk(env)) return json(503, { error: 'Servidor sem as credenciais do Firebase.' });
     const corpo = await lerCorpo(request, 16 * 1024);
     const acao = corpo.acao;
-    if (!['minhaEmpresa', 'criar', 'atualizar', 'excluir', 'restaurar'].includes(acao)) return json(400, { error: 'Ação inválida.' });
+    if (!['minhaEmpresa', 'criar', 'atualizar', 'excluir', 'restaurar', 'sessao'].includes(acao)) return json(400, { error: 'Ação inválida.' });
     const ehAdmin = isAdminEmail(auth.email, auth.email_verified);
     // Publicar exige e-mail confirmado: o convite circula por WhatsApp e a
     // conta nasce com e-mail NÃO confirmado. Excluir não exige (tirar do ar
@@ -410,6 +432,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       if (sub?.dados.status === 'Bloqueada') return json(403, { error: MSG_CONTA_BLOQUEADA });
     }
     if (acao === 'minhaEmpresa') return await minhaEmpresa(s);
+    if (acao === 'sessao') return await registrarSessao(s, corpo.evento);
     if (acao === 'criar') return await criar(s, corpo);
     if (acao === 'atualizar') return await atualizar(s, corpo);
     return await excluirOuRestaurar(s, corpo, acao);

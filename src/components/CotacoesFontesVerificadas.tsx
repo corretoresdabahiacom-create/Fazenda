@@ -18,7 +18,7 @@ import {
 } from '../../shared/fontesCotacao';
 import {
   filtrarCotacoesFonte, mediasParaPublico, empresaAtiva, FILTROS_VAZIOS, textoVista, textoPrazo, dataHoraBR, rotuloTipo, brl,
-  sufixoUnidade, type FiltrosCotacaoFonte, type CondicaoFiltro, type PrazoFiltro, type ResumoPreco,
+  sufixoUnidade, regiaoDeEstado, REGIOES, type FiltrosCotacaoFonte, type CondicaoFiltro, type PrazoFiltro, type ResumoPreco, type Regiao,
 } from '../lib/cotacoesFonteFiltros';
 
 /** Quantas cotações ativas (as atualizadas por último) a tela baixa. */
@@ -70,13 +70,13 @@ export default function CotacoesFontesVerificadas() {
       // daria uma lista vazia).
       if (!f.incluirNaoVerificadas && !empresaAtiva(c.empresaId, publicas)) continue;
       produtos.set(c.produtoId, c.produtoNome);
-      estados.add(c.estado);
+      if (!f.regiao || regiaoDeEstado(c.estado) === f.regiao) estados.add(c.estado);
       if (!f.estado || c.estado === f.estado) pracas.set(c.localizacaoId, `${c.praca} — ${uf(c.estado)}`);
       empresas.set(c.empresaId, publicas.get(c.empresaId)?.nomeFantasia || c.empresaNome);
     }
     const ord = (m: Map<string, string>) => [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]));
     return { produtos: ord(produtos), estados: [...estados].sort(), pracas: ord(pracas), empresas: ord(empresas) };
-  }, [cotacoes, publicas, f.estado, f.incluirNaoVerificadas]);
+  }, [cotacoes, publicas, f.estado, f.incluirNaoVerificadas, f.regiao]);
 
   const filtradas = useMemo(() => filtrarCotacoesFonte(cotacoes, f, publicas), [cotacoes, f, publicas]);
   const resumo = useMemo(() => mediasParaPublico(filtradas, f), [filtradas, f]);
@@ -140,6 +140,13 @@ export default function CotacoesFontesVerificadas() {
                     <select id="cfv-produto" className={sel} value={f.produtoId} onChange={e => set('produtoId', e.target.value)}>
                       <option value="">Todos</option>
                       {opcoes.produtos.map(([id, n]) => <option key={id} value={id}>{n}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={rot} htmlFor="cfv-regiao">Região</label>
+                    <select id="cfv-regiao" className={sel} value={f.regiao || ''} onChange={e => setF(p => ({ ...p, regiao: e.target.value as '' | Regiao, estado: '', localizacaoId: '' }))}>
+                      <option value="">Todas</option>
+                      {REGIOES.map(r => <option key={r} value={r}>{r}</option>)}
                     </select>
                   </div>
                   <div>

@@ -54,7 +54,7 @@ const SECTIONS: Section[] = [
       'Empresas com status diferente de "Verificada" (pendente, suspensa ou inativa) ficam escondidas e fora da média — a caixa "Mostrar também fontes suspensas/não verificadas" nos filtros as mostra, com aviso em cada cartão. Uma empresa "Verificada" que está sem o selo (por exemplo, sem nenhum usuário com o termo atual aceito) continua aparecendo, com a indicação "Fonte não verificada" no cartão.',
       'FOB/CIF (quem paga o frete) e a inspeção (SIF, SIE, SIM, SISBI) são informações à parte, dadas pela empresa: use os filtros para comparar só cotações nas mesmas condições.',
       'Toda alteração fica guardada: toque em "Ver histórico" numa cotação para ver o gráfico com as duas linhas (à vista e a prazo).',
-      'Se você representa uma empresa e recebeu um convite, abra o link, crie a senha e aceite o termo. Depois aparece no menu a opção "Minhas cotações (fonte)", onde você publica, altera e exclui as cotações (sempre com confirmação). Para publicar e alterar, o seu e-mail precisa estar confirmado: abra o link do e-mail de confirmação (dá para pedir de novo na própria tela).',
+      'Se você representa uma empresa e recebeu um convite, abra o link, crie a senha e aceite o termo. Depois aparece no menu a opção "Minhas cotações (fonte)", onde você publica, altera e exclui as cotações (sempre com confirmação). Para publicar e alterar, o seu e-mail precisa estar confirmado: abra o link do e-mail de confirmação (dá para pedir de novo na própria tela). Quem é gerente da empresa também convida pessoas e suspende ou cancela o acesso dos usuários dela, na parte "Equipe da empresa".',
     ],
   },
   {

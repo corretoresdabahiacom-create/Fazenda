@@ -97,6 +97,7 @@ const AdminPanel = lazy(importarAdminPanel);
 const importarAdminFontesVerificadas = () => import('./components/AdminFontesVerificadas');
 const AdminFontesVerificadas = lazy(importarAdminFontesVerificadas);
 import { useAuditorFonte } from './lib/useAuditorFonte';
+import { fonteCotacoes } from './lib/fontesApi';
 import Logo from './components/Logo';
 const importarCotacoes = () => import('./components/Cotacoes');
 const Cotacoes = lazy(importarCotacoes);
@@ -282,6 +283,14 @@ export default function App() {
   const usuarioFonte = useUsuarioFonte(user?.uid);
   // Perfil AUDITOR das fontes (só leitura), habilitado pelo admin.
   const auditorFonte = useAuditorFonte(user?.uid);
+
+  // Fonte ativa entrou (abriu o app logada): registra LOGIN uma vez por sessão do navegador.
+  useEffect(() => {
+    if (!user?.uid || !usuarioFonte?.ativo) return;
+    const chave = `sessaoFonte:${user.uid}`;
+    try { if (sessionStorage.getItem(chave)) return; sessionStorage.setItem(chave, '1'); } catch { /* sem storage: registra */ }
+    fonteCotacoes.sessao('LOGIN').catch(() => { /* sem rede: não bloqueia o app */ });
+  }, [user?.uid, usuarioFonte?.ativo]);
 
   useEffect(() => {
     if (!user?.uid) {
@@ -566,6 +575,12 @@ export default function App() {
     // que entrar nesta aba — senão o aceite dela seria registrado sem
     // que ela tivesse marcado nada.
     setAcceptedTerms(false);
+    // Fonte ativa: registra a saída na auditoria antes de encerrar a sessão
+    // (no máximo 2 s de espera; sem rede, sai assim mesmo).
+    if (usuarioFonte?.ativo) {
+      await Promise.race([fonteCotacoes.sessao('LOGOUT').catch(() => undefined), new Promise(r => setTimeout(r, 2000))]);
+      try { sessionStorage.removeItem(`sessaoFonte:${user?.uid}`); } catch { /* sem storage */ }
+    }
     try {
       await logout();
     } catch (error) {

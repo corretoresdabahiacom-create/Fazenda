@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   filtrarCotacoesFonte, mediasSeparadas, serieHistorico, lerPreco, FILTROS_VAZIOS, textoVista, textoPrazo,
-  unidadePadrao, problemaSenha, empresaVerificada, jsonCurto, mediasParaPublico, valorCampoTexto, rotuloCampo,
+  unidadePadrao, problemaSenha, empresaVerificada, jsonCurto, mediasParaPublico, valorCampoTexto, rotuloCampo, regiaoDeEstado,
 } from './cotacoesFonteFiltros';
 import type { CotacaoFonte, EmpresaFontePublica, VersaoCotacao } from '../../shared/fontesCotacao';
 
@@ -87,6 +87,13 @@ describe('filtrarCotacoesFonte', () => {
   it('só verificadas usa a projeção pública', () => {
     expect(ids({ soVerificadas: true, incluirNaoVerificadas: true })).toEqual(['a', 'b', 'e']);
     expect(empresaVerificada('desconhecida', publicas)).toBe(false);
+  });
+  it('região (IBGE) pelo estado, com nome ou sigla; estado desconhecido não entra', () => {
+    expect(ids({ regiao: 'Centro-Oeste' })).toEqual(['e']); // 'GO'
+    expect(ids({ regiao: 'Nordeste' })).toEqual(['a', 'b', 'c']); // 'BA'
+    expect(regiaoDeEstado('São Paulo')).toBe('Sudeste');
+    expect(regiaoDeEstado('sao paulo')).toBe('Sudeste');
+    expect(regiaoDeEstado('XX')).toBeNull();
   });
   it('estado e data', () => {
     expect(ids({ estado: 'GO' })).toEqual(['e']);
