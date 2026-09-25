@@ -880,7 +880,8 @@ export default function App() {
     { id: 'minha-assinatura', label: 'Minha Assinatura', icon: CreditCard },
   ];
 
-  if (usuarioFonte && usuarioFonte.ativo) {
+  // Suspenso (reversível) continua vendo o item, para ler o aviso de suspensão.
+  if (usuarioFonte && (usuarioFonte.ativo || (usuarioFonte.suspensoEm && !usuarioFonte.revogadoEm))) {
     todosNavItems.splice(2, 0, { id: 'fonte-cotacoes', label: 'Minhas cotações (fonte)', icon: BadgeCheck });
   }
 
@@ -989,6 +990,9 @@ export default function App() {
       case 'fonte-cotacoes':
         // undefined = vínculo ainda carregando (não dizer "não está ativo" antes da hora).
         if (usuarioFonte === undefined) return <div className="p-6 text-sm text-theme-secondary">Carregando...</div>;
+        if (usuarioFonte && !usuarioFonte.ativo && usuarioFonte.suspensoEm && !usuarioFonte.revogadoEm) {
+          return <div className="p-6 text-sm text-amber-800 dark:text-amber-300">Seu acesso de fonte de cotação está suspenso pelo administrador do Agro Gestão. Enquanto isso, você não publica nem altera cotações. Fale com o administrador.</div>;
+        }
         if (!usuarioFonte || !usuarioFonte.ativo) return <div className="p-6 text-sm text-theme-secondary">Seu acesso de fonte de cotação não está ativo.</div>;
         return <PainelFonteCotacao uid={user?.uid || ''} usuario={usuarioFonte} />;
       case 'dashboard': 

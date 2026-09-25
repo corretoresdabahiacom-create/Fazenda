@@ -88,7 +88,8 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
   const [statusAcao, setStatusAcao] = useState<{ empresa: EmpresaFonte; status: StatusEmpresa } | null>(null);
   const [convite, setConvite] = useState<{ empresa: EmpresaFonte; email: string; nome: string; papel: PapelFonte } | null>(null);
   const [linkGerado, setLinkGerado] = useState<{ link: string; empresa: string; email: string } | null>(null);
-  const [revogar, setRevogar] = useState<{ uid: string; nome: string } | null>(null);
+  // Ação do admin sobre quem entrou pelo convite (sempre com motivo).
+  const [revogar, setRevogar] = useState<{ uid: string; nome: string; tipo: 'revogar' | 'suspender' | 'reativar' | 'papel'; papel?: PapelFonte } | null>(null);
   const [motivo, setMotivo] = useState('');
   const [copiado, setCopiado] = useState(false);
 
@@ -432,14 +433,30 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
                   Termo: {u.termoVersao ? `versão ${u.termoVersao}${u.termoVersao === TERMO_FONTE_VERSAO ? ' (atual)' : ' (desatualizado)'}` : 'não aceito'}
                   {u.termoAceitoEm ? ` em ${dataHoraBR(u.termoAceitoEm)}` : ''}
                 </p>
-                {u.revogadoEm && <p className="text-red-600 dark:text-red-400">Revogado em {dataHoraBR(u.revogadoEm)}</p>}
+                {u.revogadoEm && <p className="text-red-600 dark:text-red-400">Acesso cancelado em {dataHoraBR(u.revogadoEm)} (definitivo)</p>}
+                {!u.revogadoEm && u.suspensoEm && <p className="text-amber-700 dark:text-amber-400">Suspenso em {dataHoraBR(u.suspensoEm)}</p>}
               </div>
-              <div className="flex items-center gap-2">
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${u.ativo ? COR_STATUS.VERIFIED : COR_STATUS.INACTIVE}`}>{u.ativo ? 'Ativo' : 'Inativo'}</span>
-                {u.ativo && !soLeitura && <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome }); setMotivo(''); setMsg(null); }} className={btnMini}><UserX size={12} /> Revogar</button>}
+              <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${u.ativo ? COR_STATUS.VERIFIED : u.revogadoEm || !u.suspensoEm ? COR_STATUS.INACTIVE : COR_STATUS.PENDING}`}>
+                  {u.ativo ? 'Ativo' : u.revogadoEm || !u.suspensoEm ? 'Cancelado' : 'Suspenso'}
+                </span>
+                {!soLeitura && !u.revogadoEm && (u.ativo || u.suspensoEm) && (<>
+                  {u.ativo
+                    ? <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome, tipo: 'suspender' }); setMotivo(''); setMsg(null); }} className={btnMini}>Suspender</button>
+                    : <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome, tipo: 'reativar' }); setMotivo(''); setMsg(null); }} className={btnMini}>Reativar</button>}
+                  <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome, tipo: 'papel', papel: u.papel === 'SOURCE_MANAGER' ? 'SOURCE_USER' : 'SOURCE_MANAGER' }); setMotivo(''); setMsg(null); }} className={btnMini}>
+                    Tornar {u.papel === 'SOURCE_MANAGER' ? 'Usuário' : 'Gerente'}
+                  </button>
+                  <button onClick={() => { setRevogar({ uid: u.uid, nome: u.nome, tipo: 'revogar' }); setMotivo(''); setMsg(null); }} className={btnMini}><UserX size={12} /> Cancelar acesso</button>
+                </>)}
               </div>
             </div>
           ))}
+          {!soLeitura && usuarios.length > 0 && (
+            <p className="text-[11px] text-theme-secondary">
+              Suspender é temporário (Reativar devolve). Cancelar acesso é definitivo: para voltar, só com um convite novo. Produtos e praças são da empresa (Empresas → Editar). Para impedir a pessoa de entrar no app, use Painel Admin → Usuários → Desativar conta.
+            </p>
+          )}
         </div>
       )}
 
@@ -577,20 +594,34 @@ export default function AdminFontesVerificadas({ modo = 'admin' }: { modo?: 'adm
         </Modal>
       )}
 
-      {/* ---------- Modal: revogar usuário ---------- */}
+      {/* ---------- Modal: ação sobre usuário (suspender/reativar/papel/cancelar) ---------- */}
       {revogar && (
-        <Modal onClose={() => { setRevogar(null); setMsg(null); }} titulo={`Revogar acesso de ${revogar.nome}`}>
-          <p className="text-sm text-theme-secondary">A pessoa deixa de poder publicar ou alterar cotações. O histórico continua guardado.</p>
+        <Modal onClose={() => { setRevogar(null); setMsg(null); }} titulo={
+          revogar.tipo === 'revogar' ? `Cancelar o acesso de ${revogar.nome}` : revogar.tipo === 'suspender' ? `Suspender ${revogar.nome}`
+            : revogar.tipo === 'reativar' ? `Reativar ${revogar.nome}` : `Tornar ${revogar.nome} ${revogar.papel === 'SOURCE_MANAGER' ? 'Gerente' : 'Usuário'}`}>
+          <p className="text-sm text-theme-secondary">
+            {revogar.tipo === 'revogar' && 'Definitivo: a pessoa deixa de publicar e alterar cotações e, para voltar, precisa de um convite novo. O histórico continua guardado.'}
+            {revogar.tipo === 'suspender' && 'Temporário: a pessoa deixa de publicar e alterar cotações até você reativar. O histórico continua guardado.'}
+            {revogar.tipo === 'reativar' && 'A pessoa volta a publicar e alterar cotações com o mesmo papel de antes.'}
+            {revogar.tipo === 'papel' && (revogar.papel === 'SOURCE_MANAGER' ? 'Gerente altera e exclui as cotações de toda a empresa.' : 'Usuário altera e exclui só as cotações que ele mesmo criou.')}
+          </p>
           <label className={rot} htmlFor="afv-motivo-rev">Motivo (obrigatório)</label>
           <input id="afv-motivo-rev" className={campo} value={motivo} onChange={e => setMotivo(e.target.value)} autoFocus maxLength={300} />
           {motivo.trim().length > 0 && !motivoOk && <p className="text-[11px] text-theme-secondary -mt-2">Pelo menos 3 caracteres.</p>}
           {erroMsg && <p role="alert" className={CLASSE_ERRO}>{erroMsg}</p>}
           <div className="flex gap-2">
-            <button disabled={ocupado || !motivoOk} className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl font-bold text-sm disabled:opacity-50"
-              onClick={async () => { const ok = await executar(() => adminFontes.revogarUsuario(revogar.uid, motivo.trim()), 'Acesso revogado.'); if (ok) setRevogar(null); }}>
-              Revogar
+            <button disabled={ocupado || !motivoOk} className={revogar.tipo === 'revogar' || revogar.tipo === 'suspender' ? 'bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl font-bold text-sm disabled:opacity-50' : btnPrim}
+              onClick={async () => {
+                const m = motivo.trim(), r = revogar;
+                const ok = r.tipo === 'revogar' ? await executar(() => adminFontes.revogarUsuario(r.uid, m), 'Acesso cancelado.')
+                  : r.tipo === 'suspender' ? await executar(() => adminFontes.suspenderUsuario(r.uid, m), 'Acesso suspenso.')
+                    : r.tipo === 'reativar' ? await executar(() => adminFontes.reativarUsuario(r.uid, m), 'Acesso reativado.')
+                      : await executar(() => adminFontes.alterarPapel(r.uid, r.papel!, m), 'Papel alterado.');
+                if (ok) setRevogar(null);
+              }}>
+              {revogar.tipo === 'revogar' ? 'Cancelar acesso' : revogar.tipo === 'suspender' ? 'Suspender' : revogar.tipo === 'reativar' ? 'Reativar' : 'Alterar papel'}
             </button>
-            <button onClick={() => { setRevogar(null); setMsg(null); }} className={btnSec}>Cancelar</button>
+            <button onClick={() => { setRevogar(null); setMsg(null); }} className={btnSec}>Voltar</button>
           </div>
         </Modal>
       )}

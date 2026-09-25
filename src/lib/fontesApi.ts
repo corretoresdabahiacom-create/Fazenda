@@ -76,6 +76,12 @@ export const adminFontes = {
     postar<{ ok: true }>(ADMIN, { acao: 'cancelarConvite', conviteId }, true),
   revogarUsuario: (uid: string, motivo: string) =>
     postar<{ ok: true }>(ADMIN, { acao: 'revogarUsuario', uid, motivo }, true),
+  suspenderUsuario: (uid: string, motivo: string) =>
+    postar<{ ok: true }>(ADMIN, { acao: 'suspenderUsuario', uid, motivo }, true),
+  reativarUsuario: (uid: string, motivo: string) =>
+    postar<{ ok: true }>(ADMIN, { acao: 'reativarUsuario', uid, motivo }, true),
+  alterarPapel: (uid: string, papel: PapelFonte, motivo: string) =>
+    postar<{ ok: true; semAlteracao?: boolean }>(ADMIN, { acao: 'alterarPapel', uid, papel, motivo }, true),
   adicionarAuditor: (email: string) =>
     postar<{ ok: true; semAlteracao?: boolean }>(ADMIN, { acao: 'adicionarAuditor', email }, true),
   removerAuditor: (uid: string, motivo: string) =>

@@ -837,3 +837,57 @@ describe('P3: eventos de status, auditor, catálogo e limite do convite', () => 
     expect(JSON.stringify([...docs.keys()])).not.toContain('203.0.113.9');
   });
 });
+
+// ====================================================================
+describe('Admin sobre quem entrou pelo convite: suspender, reativar, cancelar, papel, bloqueio', () => {
+  it('suspender (reversível): não publica e perde o selo; reativar devolve; motivo obrigatório', async () => {
+    comoAdmin();
+    expect((await chamar(adminPost, { acao: 'suspenderUsuario', uid: 'uA' })).status).toBe(400);
+    expect((await chamar(adminPost, { acao: 'suspenderUsuario', uid: 'uA', motivo: 'Preço suspeito' })).status).toBe(200);
+    expect(ler('usuariosFonte/uA')).toMatchObject({ ativo: false, suspensoPorUid: 'adm' });
+    expect((await criarComo('uA')).res.status).toBe(403);
+    comoAdmin();
+    expect((await chamar(adminPost, { acao: 'suspenderUsuario', uid: 'uA', motivo: 'De novo' })).status).toBe(409);
+    expect((await chamar(adminPost, { acao: 'reativarUsuario', uid: 'uA', motivo: 'Esclarecido' })).status).toBe(200);
+    const u = ler('usuariosFonte/uA')!;
+    expect(u.ativo).toBe(true);
+    expect(u.suspensoEm).toBeUndefined();
+    expect((await criarComo('uA')).res.status).toBe(200);
+    expect(tipos()).toEqual(expect.arrayContaining(['USER_SUSPENDED', 'USER_REACTIVATED']));
+  });
+
+  it('cancelar acesso é definitivo: vale para suspenso, e revogado não é reativado', async () => {
+    comoAdmin();
+    await chamar(adminPost, { acao: 'suspenderUsuario', uid: 'uA2', motivo: 'Averiguação' });
+    expect((await chamar(adminPost, { acao: 'revogarUsuario', uid: 'uA2', motivo: 'Saiu da empresa' })).status).toBe(200);
+    expect(ler('usuariosFonte/uA2')).toMatchObject({ ativo: false, revogadoPorUid: 'adm' });
+    expect(ler('usuariosFonte/uA2')!.suspensoEm).toBeUndefined();
+    const r = await chamar(adminPost, { acao: 'reativarUsuario', uid: 'uA2', motivo: 'Voltou' });
+    expect(r.status).toBe(409);
+    expect(((await r.json()) as any).error).toMatch(/novo convite/);
+    expect((await chamar(adminPost, { acao: 'revogarUsuario', uid: 'uA2', motivo: 'De novo' })).status).toBe(409);
+  });
+
+  it('trocar o papel (Usuário ↔ Gerente) com PERMISSION_CHANGED; o novo papel vale na hora', async () => {
+    const outra = (await criarComo('uA2')).corpo.cotacao.id; // criada por uA2
+    comoUsuario('uA');
+    expect((await chamar(cotacoesPost, { acao: 'atualizar', cotacaoId: outra, dados: { precoVista: 301 } })).status).toBe(403);
+    comoAdmin();
+    expect((await chamar(adminPost, { acao: 'alterarPapel', uid: 'uA', papel: 'ADMIN', motivo: 'x y z' })).status).toBe(400);
+    expect((await chamar(adminPost, { acao: 'alterarPapel', uid: 'uA', papel: 'SOURCE_MANAGER', motivo: 'Promovido a gerente' })).status).toBe(200);
+    expect(ler('usuariosFonte/uA')!.papel).toBe('SOURCE_MANAGER');
+    expect(eventos().find(e => e.evento === 'PERMISSION_CHANGED')).toMatchObject({ antes: { papel: 'SOURCE_USER' }, depois: { papel: 'SOURCE_MANAGER' } });
+    comoUsuario('uA');
+    expect((await chamar(cotacoesPost, { acao: 'atualizar', cotacaoId: outra, dados: { precoVista: 301 } })).status).toBe(200);
+  });
+
+  it('conta bloqueada pelo admin (assinatura "Bloqueada") não publica; excluir continua', async () => {
+    const id = (await criarComo('uA')).corpo.cotacao.id;
+    semear('subscriptions/uA', { status: 'Bloqueada' });
+    const r = await criarComo('uA', { ...dadosOk, localizacaoId: 'l1', produtoId: 'p1' });
+    expect(r.res.status).toBe(403);
+    expect(r.corpo.error).toMatch(/bloqueada/);
+    comoUsuario('uA');
+    expect((await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Preço errado' })).status).toBe(200);
+  });
+});

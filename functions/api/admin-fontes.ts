@@ -12,7 +12,7 @@ import {
   contaPorEmail, ESCOPO_FIRESTORE, ESCOPO_AUTH,
 } from './_fontesFirestore';
 import {
-  EmpresaFonte, StatusEmpresa, PapelFonte, ConviteFonte, TIPOS_EMPRESA, VALIDADE_CONVITE_DIAS, soDigitos, validarCnpj, AuditorFonte,
+  EmpresaFonte, StatusEmpresa, PapelFonte, ConviteFonte, TIPOS_EMPRESA, VALIDADE_CONVITE_DIAS, soDigitos, validarCnpj, AuditorFonte, UsuarioFonte,
 } from '../../shared/fontesCotacao';
 
 type Env = GoogleServiceAccountEnv;
@@ -284,25 +284,77 @@ async function cancelarConvite(fs: Fs, adminUid: string, corpo: any) {
   return json(200, { ok: true });
 }
 
-async function revogarUsuario(fs: Fs, adminUid: string, corpo: any) {
-  const { uid } = corpo;
+/** Lê o vínculo, a empresa e os usuários da empresa (para recalcular o selo). */
+async function carregarUsuario(fs: Fs, uid: unknown) {
   if (!idValido('usuariosFonte', uid)) throw new ErroHttp(400, 'Usuário inválido.');
-  const motivo = motivoObrigatorio(corpo.motivo);
   const nome = nomeDoc(fs, 'usuariosFonte', uid);
   const doc = (await lerDocs(fs, [nome])).get(nome);
   if (!doc) throw new ErroHttp(404, 'Usuário de fonte não encontrado.');
   const usuario = usuarioDeDoc(doc);
-  if (!usuario.ativo) throw new ErroHttp(409, 'Este acesso já está revogado.');
-
   const nomeEmp = nomeDoc(fs, 'fontesCotacao', usuario.empresaId);
   const [lidos, usuarios] = await Promise.all([lerDocs(fs, [nomeEmp]), usuariosDaEmpresa(fs, usuario.empresaId)]);
-  const empDoc = lidos.get(nomeEmp);
-  const writes: any[] = [
-    wMerge(nome, { ativo: false, revogadoEm: fs.agora, revogadoPorUid: adminUid }, ['ativo', 'revogadoEm', 'revogadoPorUid'], { updateTime: doc.updateTime }),
-    wAuditoria(fs, 'USER_DISABLED', adminUid, { empresaId: usuario.empresaId, alvo: `usuariosFonte/${uid}`, antes: { ativo: true }, depois: { ativo: false }, motivo }),
-  ];
-  if (empDoc) writes.push(wTocarEmpresa(fs, empDoc), wPublico(fs, empresaDeDoc(empDoc), temUsuarioComTermo(usuarios, uid)));
-  await gravar(fs, writes);
+  return { nome, doc, usuario, empDoc: lidos.get(nomeEmp) ?? null, usuarios, uid: String(uid) };
+}
+
+/** Selo recalculado com o usuário no novo estado (ativo ou não), no mesmo commit. */
+function writesSelo(fs: Fs, empDoc: Doc | null, usuarios: UsuarioFonte[], uid: string, ativoDepois: boolean): any[] {
+  if (!empDoc) return [];
+  const depois = usuarios.map(u => (u.uid === uid ? { ...u, ativo: ativoDepois } : u));
+  return [wTocarEmpresa(fs, empDoc), wPublico(fs, empresaDeDoc(empDoc), temUsuarioComTermo(depois))];
+}
+
+/** Cancelar o acesso — DEFINITIVO (para voltar, só com novo convite). Vale também para quem está suspenso. */
+async function revogarUsuario(fs: Fs, adminUid: string, corpo: any) {
+  const motivo = motivoObrigatorio(corpo.motivo);
+  const { nome, doc, usuario, empDoc, usuarios, uid } = await carregarUsuario(fs, corpo.uid);
+  if (usuario.revogadoEm || (!usuario.ativo && !usuario.suspensoEm)) throw new ErroHttp(409, 'Este acesso já está revogado.');
+  await gravar(fs, [
+    wMerge(nome, { ativo: false, revogadoEm: fs.agora, revogadoPorUid: adminUid }, ['ativo', 'revogadoEm', 'revogadoPorUid', 'suspensoEm', 'suspensoPorUid'], { updateTime: doc.updateTime }),
+    wAuditoria(fs, 'USER_DISABLED', adminUid, { empresaId: usuario.empresaId, alvo: `usuariosFonte/${uid}`, antes: { ativo: usuario.ativo, suspenso: !!usuario.suspensoEm }, depois: { ativo: false, revogado: true }, motivo }),
+    ...writesSelo(fs, empDoc, usuarios, uid, false),
+  ]);
+  return json(200, { ok: true });
+}
+
+/** Suspender — reversível: a pessoa não publica, não altera e não vê as excluídas até ser reativada. */
+async function suspenderUsuario(fs: Fs, adminUid: string, corpo: any) {
+  const motivo = motivoObrigatorio(corpo.motivo);
+  const { nome, doc, usuario, empDoc, usuarios, uid } = await carregarUsuario(fs, corpo.uid);
+  if (usuario.revogadoEm || !usuario.ativo) throw new ErroHttp(409, usuario.suspensoEm ? 'Este acesso já está suspenso.' : 'Este acesso está revogado.');
+  await gravar(fs, [
+    wMerge(nome, { ativo: false, suspensoEm: fs.agora, suspensoPorUid: adminUid }, ['ativo', 'suspensoEm', 'suspensoPorUid'], { updateTime: doc.updateTime }),
+    wAuditoria(fs, 'USER_SUSPENDED', adminUid, { empresaId: usuario.empresaId, alvo: `usuariosFonte/${uid}`, antes: { ativo: true }, depois: { ativo: false, suspenso: true }, motivo }),
+    ...writesSelo(fs, empDoc, usuarios, uid, false),
+  ]);
+  return json(200, { ok: true });
+}
+
+async function reativarUsuario(fs: Fs, adminUid: string, corpo: any) {
+  const motivo = motivoObrigatorio(corpo.motivo);
+  const { nome, doc, usuario, empDoc, usuarios, uid } = await carregarUsuario(fs, corpo.uid);
+  if (usuario.ativo) throw new ErroHttp(409, 'Este acesso já está ativo.');
+  if (usuario.revogadoEm || !usuario.suspensoEm) throw new ErroHttp(409, 'Acesso revogado não é reativado: gere um novo convite para a pessoa.');
+  await gravar(fs, [
+    // suspensoEm/suspensoPorUid listados e ausentes = apagados.
+    wMerge(nome, { ativo: true }, ['ativo', 'suspensoEm', 'suspensoPorUid'], { updateTime: doc.updateTime }),
+    wAuditoria(fs, 'USER_REACTIVATED', adminUid, { empresaId: usuario.empresaId, alvo: `usuariosFonte/${uid}`, antes: { ativo: false, suspenso: true }, depois: { ativo: true }, motivo }),
+    ...writesSelo(fs, empDoc, usuarios, uid, true),
+  ]);
+  return json(200, { ok: true });
+}
+
+/** Troca o papel (Usuário ↔ Gerente) de quem entrou pelo convite. */
+async function alterarPapel(fs: Fs, adminUid: string, corpo: any) {
+  const motivo = motivoObrigatorio(corpo.motivo);
+  const papel = corpo.papel;
+  if (papel !== 'SOURCE_USER' && papel !== 'SOURCE_MANAGER') throw new ErroHttp(400, 'Papel inválido.');
+  const { nome, doc, usuario, uid } = await carregarUsuario(fs, corpo.uid);
+  if (usuario.revogadoEm) throw new ErroHttp(409, 'Este acesso está revogado.');
+  if (usuario.papel === papel) return json(200, { ok: true, semAlteracao: true });
+  await gravar(fs, [
+    wMerge(nome, { papel }, ['papel'], { updateTime: doc.updateTime }),
+    wAuditoria(fs, 'PERMISSION_CHANGED', adminUid, { empresaId: usuario.empresaId, alvo: `usuariosFonte/${uid}`, antes: { papel: usuario.papel }, depois: { papel }, motivo }),
+  ]);
   return json(200, { ok: true });
 }
 
@@ -391,6 +443,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       case 'gerarConvite': return await gerarConvite(fs, admin.uid, corpo, new URL(request.url).origin);
       case 'cancelarConvite': return await cancelarConvite(fs, admin.uid, corpo);
       case 'revogarUsuario': return await revogarUsuario(fs, admin.uid, corpo);
+      case 'suspenderUsuario': return await suspenderUsuario(fs, admin.uid, corpo);
+      case 'reativarUsuario': return await reativarUsuario(fs, admin.uid, corpo);
+      case 'alterarPapel': return await alterarPapel(fs, admin.uid, corpo);
       case 'listar': return await listar(fs);
       case 'adicionarAuditor': return await adicionarAuditor(fs, admin.uid, corpo);
       case 'removerAuditor': return await removerAuditor(fs, admin.uid, corpo);

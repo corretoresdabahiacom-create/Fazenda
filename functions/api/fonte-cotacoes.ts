@@ -90,6 +90,7 @@ function wPermissoes(usuDoc: Doc | null | undefined, empDoc: Doc | null | undefi
 }
 
 const MSG_PERMISSOES = 'Suas permissões mudaram; tente de novo.';
+export const MSG_CONTA_BLOQUEADA = 'Sua conta está bloqueada pelo administrador do Agro Gestão: publicar e alterar cotações não é permitido.';
 export const MSG_CONFIRMAR_EMAIL = 'Confirme o seu e-mail antes de publicar ou alterar cotações: abra o link que enviamos para ele (em "Minhas cotações (fonte)" dá para pedir o e-mail de novo).';
 
 /**
@@ -400,6 +401,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return json(403, { error: MSG_CONFIRMAR_EMAIL, precisaConfirmarEmail: true });
     }
     const s: Sessao = { fs: await abrirFirestore(request, env), uid: auth.uid, ehAdmin };
+    // Conta BLOQUEADA pelo admin (Painel Admin → Usuários → Bloquear) também
+    // não publica nem altera. Os outros status de assinatura (teste vencido,
+    // cancelada, suspensa por pagamento) não pesam: a fonte não paga para publicar.
+    if ((acao === 'criar' || acao === 'atualizar' || acao === 'restaurar') && !ehAdmin) {
+      const nSub = nomeDoc(s.fs, 'subscriptions', auth.uid);
+      const sub = (await lerDocs(s.fs, [nSub])).get(nSub);
+      if (sub?.dados.status === 'Bloqueada') return json(403, { error: MSG_CONTA_BLOQUEADA });
+    }
     if (acao === 'minhaEmpresa') return await minhaEmpresa(s);
     if (acao === 'criar') return await criar(s, corpo);
     if (acao === 'atualizar') return await atualizar(s, corpo);

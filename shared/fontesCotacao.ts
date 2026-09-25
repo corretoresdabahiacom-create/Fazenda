@@ -77,6 +77,8 @@ export interface UsuarioFonte {
   termoAceitoEm?: string;
   criadoEm: string;
   revogadoEm?: string; revogadoPorUid?: string;
+  /** Suspensão (reversível) pelo admin: ativo=false enquanto durar. Revogação é definitiva. */
+  suspensoEm?: string; suspensoPorUid?: string;
 }
 
 export interface ConviteFonte {
@@ -163,7 +165,9 @@ export type EventoAuditoria =
   | 'COMPANY_VERIFIED' | 'COMPANY_INACTIVATED'
   // Produto/praça do catálogo criado, alterado ou apagado (muda o que as
   // empresas podem publicar); auditores habilitados/revogados.
-  | 'CATALOG_CHANGED' | 'AUDITOR_ADDED' | 'AUDITOR_REMOVED';
+  | 'CATALOG_CHANGED' | 'AUDITOR_ADDED' | 'AUDITOR_REMOVED'
+  // Acesso de um usuário de fonte suspenso (reversível) e reativado.
+  | 'USER_SUSPENDED' | 'USER_REACTIVATED';
 
 /** Perfil AUDITOR: só lê (empresas, convites, usuários, cotações, histórico e auditoria). */
 export interface AuditorFonte {
