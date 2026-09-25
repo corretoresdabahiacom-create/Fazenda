@@ -10,9 +10,9 @@
 // pública da empresa diz que ela está verificada.
 
 import { useEffect, useMemo, useState } from 'react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, orderBy, limit } from 'firebase/firestore';
 import { BadgeCheck, ChevronDown, ChevronUp, SlidersHorizontal, LineChart as IconeGrafico } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db, auth } from '../lib/firebase';
 import {
   ROTULO_FOB_CIF, ROTULO_INSPECAO, type CotacaoFonte, type EmpresaFontePublica, type RegimeInspecao,
 } from '../../shared/fontesCotacao';
@@ -20,6 +20,9 @@ import {
   filtrarCotacoesFonte, mediasParaPublico, empresaAtiva, FILTROS_VAZIOS, textoVista, textoPrazo, dataHoraBR, rotuloTipo, brl,
   sufixoUnidade, type FiltrosCotacaoFonte, type CondicaoFiltro, type PrazoFiltro, type ResumoPreco,
 } from '../lib/cotacoesFonteFiltros';
+
+/** Quantas cotações ativas (as atualizadas por último) a tela baixa. */
+export const LIMITE_COTACOES_PUBLICAS = 500;
 import { ufDeTexto } from './AdminNotificationsBanner';
 import { useVersoesCotacao, GraficoHistoricoFonte } from './HistoricoCotacaoFonte';
 
@@ -35,18 +38,27 @@ export default function CotacoesFontesVerificadas() {
   const [aberto, setAberto] = useState(true);
   const [mostrarFiltros, setMostrarFiltros] = useState(false);
   const [graficoDe, setGraficoDe] = useState<string>('');
+  const [noLimite, setNoLimite] = useState(false);
+
+  // Sem login no Firebase (modo demonstração) as regras recusam a leitura:
+  // o bloco simplesmente não aparece, em vez de um erro vermelho.
+  const logado = !!auth.currentUser;
 
   useEffect(() => {
-    const u1 = onSnapshot(collection(db, 'cotacoesFonte'), s => {
-      setCotacoes(s.docs.map(d => ({ ...(d.data() as CotacaoFonte), id: d.id })).filter(c => !c.excluidoEm)
-        .sort((a, b) => (b.atualizadoEm || '').localeCompare(a.atualizadoEm || '')));
+    if (!logado) return;
+    // Só as ativas (as regras não deixam o público ler excluídas), as mais
+    // recentes primeiro, com teto — não baixa a coleção inteira.
+    const q = query(collection(db, 'cotacoesFonte'), where('ativa', '==', true), orderBy('atualizadoEm', 'desc'), limit(LIMITE_COTACOES_PUBLICAS));
+    const u1 = onSnapshot(q, s => {
+      setCotacoes(s.docs.map(d => ({ ...(d.data() as CotacaoFonte), id: d.id })).filter(c => !c.excluidoEm));
+      setNoLimite(s.size >= LIMITE_COTACOES_PUBLICAS);
       setCarregando(false); setErro(null);
     }, () => { setCarregando(false); setErro('Não foi possível carregar as cotações das fontes verificadas.'); });
     const u2 = onSnapshot(collection(db, 'fontesCotacaoPublico'), s => {
       setPublicas(new Map(s.docs.map(d => [d.id, { ...(d.data() as EmpresaFontePublica), id: d.id }])));
     }, () => setPublicas(new Map()));
     return () => { u1(); u2(); };
-  }, []);
+  }, [logado]);
 
   const uf = (e: string) => ufDeTexto(e) || e;
 
@@ -54,6 +66,9 @@ export default function CotacoesFontesVerificadas() {
   const opcoes = useMemo(() => {
     const produtos = new Map<string, string>(), estados = new Set<string>(), pracas = new Map<string, string>(), empresas = new Map<string, string>();
     for (const c of cotacoes) {
+      // Empresa escondida pelo filtro de status não vira opção (escolhê-la
+      // daria uma lista vazia).
+      if (!f.incluirNaoVerificadas && !empresaAtiva(c.empresaId, publicas)) continue;
       produtos.set(c.produtoId, c.produtoNome);
       estados.add(c.estado);
       if (!f.estado || c.estado === f.estado) pracas.set(c.localizacaoId, `${c.praca} — ${uf(c.estado)}`);
@@ -61,27 +76,29 @@ export default function CotacoesFontesVerificadas() {
     }
     const ord = (m: Map<string, string>) => [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]));
     return { produtos: ord(produtos), estados: [...estados].sort(), pracas: ord(pracas), empresas: ord(empresas) };
-  }, [cotacoes, publicas, f.estado]);
+  }, [cotacoes, publicas, f.estado, f.incluirNaoVerificadas]);
 
   const filtradas = useMemo(() => filtrarCotacoesFonte(cotacoes, f, publicas), [cotacoes, f, publicas]);
   const resumo = useMemo(() => mediasParaPublico(filtradas, f), [filtradas, f]);
-  const medias = resumo.disponivel ? resumo.medias : null;
+  const grupos = resumo.disponivel ? resumo.grupos : [];
   const cotGrafico = filtradas.find(c => c.id === graficoDe) || null;
   const { versoes } = useVersoesCotacao(cotGrafico ? cotGrafico.id : null, cotGrafico?.versao ?? 0);
 
-  // Nada publicado ainda e sem erro: não ocupa a tela de Cotações.
-  if (!carregando && !erro && cotacoes.length === 0) return null;
+  // Nada publicado ainda e sem erro (ou sem login): não ocupa a tela.
+  if (!logado || (!carregando && !erro && cotacoes.length === 0)) return null;
 
   const set = <K extends keyof FiltrosCotacaoFonte>(k: K, v: FiltrosCotacaoFonte[K]) => setF(prev => ({ ...prev, [k]: v }));
   const filtrosAtivos = JSON.stringify(f) !== JSON.stringify(FILTROS_VAZIOS);
-  const unidadeUnica = medias && medias.unidades.length === 1 ? medias.unidades[0] : '';
+  // "Só à vista" / "Só a prazo": o cartão e as médias mostram só essa condição.
+  const mostraVista = f.condicao !== 'prazo';
+  const mostraPrazo = f.condicao !== 'vista';
 
-  const Resumo = ({ titulo, r, extra }: { titulo: string; r: ResumoPreco | null; extra?: string }) => (
+  const Resumo = ({ titulo, r, extra, unidade }: { titulo: string; r: ResumoPreco | null; extra?: string; unidade: string }) => (
     <div className="bg-theme-secondary rounded-xl p-3">
       <p className="text-[10px] font-bold text-theme-secondary uppercase">{titulo}</p>
       {r ? (
         <>
-          <p className="text-base font-bold text-theme-primary">{brl(r.media)}{unidadeUnica ? sufixoUnidade(unidadeUnica) : ''}</p>
+          <p className="text-base font-bold text-theme-primary">{brl(r.media)}{unidade ? sufixoUnidade(unidade) : ''}</p>
           <p className="text-[10px] text-theme-secondary">{r.n} cotação(ões) · mín. {brl(r.min)} · máx. {brl(r.max)}</p>
           {extra && <p className="text-[10px] text-theme-secondary">{extra}</p>}
         </>
@@ -197,20 +214,23 @@ export default function CotacoesFontesVerificadas() {
                 </p>
               ) : (
                 <>
-                  {!resumo.disponivel || !medias ? (
-                    <p className="text-xs text-theme-secondary bg-theme-secondary rounded-xl p-3">{resumo.disponivel ? '' : resumo.motivo}</p>
+                  {!resumo.disponivel ? (
+                    <p className="text-xs text-theme-secondary bg-theme-secondary rounded-xl p-3">{resumo.motivo}</p>
                   ) : (<>
-                  {resumo.nPracas > 1 && <p className="text-[11px] text-theme-secondary">Média de {resumo.nPracas} praças — escolha uma praça para comparar num lugar só.</p>}
-                  <div className="grid sm:grid-cols-2 gap-2">
-                    <Resumo titulo="Média à vista" r={medias.vista} />
-                    <Resumo titulo="Média a prazo" r={medias.prazo}
-                      extra={medias.prazosDias.length > 1 ? `Mistura prazos diferentes (${medias.prazosDias.join(', ')} dias) — filtre por prazo para comparar.` : medias.prazosDias.length === 1 ? `Prazo de ${medias.prazosDias[0]} dias.` : undefined} />
-                  </div>
+                  {grupos.length > 1 && <p className="text-[11px] text-theme-secondary">Este produto tem cotações em unidades diferentes; cada unidade tem a sua média.</p>}
+                  {grupos.map(g => (
+                    <div key={g.unidade} className="space-y-1">
+                      {grupos.length > 1 && <p className="text-[11px] font-bold text-theme-primary">Em {g.unidade || 'unidade não informada'}</p>}
+                      {g.nPracas > 1 && <p className="text-[11px] text-theme-secondary">Média de {g.nPracas} praças — escolha uma praça para comparar num lugar só.</p>}
+                      <div className="grid sm:grid-cols-2 gap-2">
+                        {mostraVista && <Resumo titulo="Média à vista" r={g.medias.vista} unidade={g.unidade} />}
+                        {mostraPrazo && <Resumo titulo="Média a prazo" r={g.medias.prazo} unidade={g.unidade}
+                          extra={g.medias.prazosDias.length > 1 ? `Mistura prazos diferentes (${g.medias.prazosDias.join(', ')} dias) — filtre por prazo para comparar.` : g.medias.prazosDias.length === 1 ? `Prazo de ${g.medias.prazosDias[0]} dias.` : undefined} />}
+                      </div>
+                    </div>
+                  ))}
                   {f.incluirNaoVerificadas && <p className="text-[11px] text-amber-700 dark:text-amber-400">A média inclui fontes suspensas ou não verificadas, porque você escolheu mostrá-las.</p>}
                   </>)}
-                  {medias && medias.unidades.length > 1 && (
-                    <p className="text-[11px] text-amber-700 dark:text-amber-400">Há unidades diferentes neste filtro ({medias.unidades.join(', ')}). Filtre por produto para a média fazer sentido.</p>
-                  )}
 
                   <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
                     {filtradas.map(c => {
@@ -226,8 +246,8 @@ export default function CotacoesFontesVerificadas() {
                           )}
                           <p className="font-bold text-sm text-theme-primary uppercase">{c.produtoNome}</p>
                           <p className="text-xs text-theme-secondary">{c.praca} — {uf(c.estado)}</p>
-                          {vista && <p className="text-sm font-semibold text-theme-primary pt-1">{vista}</p>}
-                          {prazo && <p className="text-sm font-semibold text-theme-primary">{prazo}</p>}
+                          {mostraVista && vista && <p className="text-sm font-semibold text-theme-primary pt-1">{vista}</p>}
+                          {mostraPrazo && prazo && <p className="text-sm font-semibold text-theme-primary">{prazo}</p>}
                           {c.fobCif !== 'NAO_INFORMADO' && <p className="text-xs text-theme-secondary">{ROTULO_FOB_CIF[c.fobCif]}</p>}
                           {c.inspecao !== 'NAO_INFORMADO' && <p className="text-xs text-theme-secondary">{c.inspecao === 'NAO_SE_APLICA' ? 'Inspeção: não se aplica' : ROTULO_INSPECAO[c.inspecao]}</p>}
                           <p className="text-xs text-theme-secondary">Fonte: {pub?.nomeFantasia || c.empresaNome}{pub ? ` (${rotuloTipo(pub.tipo)})` : ''}</p>
@@ -257,6 +277,7 @@ export default function CotacoesFontesVerificadas() {
                   )}
                 </>
               )}
+              {noLimite && <p className="text-[10px] text-theme-secondary">Mostrando as {LIMITE_COTACOES_PUBLICAS} cotações atualizadas mais recentemente.</p>}
               <p className="text-[10px] text-theme-secondary">
                 À vista e a prazo são mostrados e calculados separados. FOB/CIF e inspeção são informações à parte, informadas pela empresa. O selo "Fonte verificada" segue critérios objetivos — veja na Ajuda.
               </p>

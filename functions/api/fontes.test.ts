@@ -90,10 +90,11 @@ async function fetchFalso(url: string, init: any = {}): Promise<Response> {
     { const f = antesDoCommit; antesDoCommit = null; f?.(); }
     const copia = new Map(docs);
     for (const w of corpo.writes) {
-      const n = w.update.name, atual = copia.get(n), pre = w.currentDocument;
+      const n = w.update?.name ?? w.delete, atual = copia.get(n), pre = w.currentDocument;
       if (pre?.exists === false && atual) return resposta(409, { error: { status: 'ALREADY_EXISTS' } });
       if (pre?.exists === true && !atual) return resposta(404, { error: { status: 'NOT_FOUND' } });
       if (pre?.updateTime && atual?.updateTime !== pre.updateTime) return resposta(400, { error: { status: 'FAILED_PRECONDITION' } });
+      if (w.delete) { copia.delete(n); continue; }
       let fields: Record<string, any>;
       if (w.updateMask) {
         fields = { ...(atual?.fields || {}) };
@@ -237,7 +238,7 @@ describe('fonte-cotacoes: criar', () => {
 
   it('preço fora do padrão exige confirmação; confirmado, grava com alerta', async () => {
     for (const [i, v] of [300, 305, 298].entries()) {
-      semear(`cotacoesFonte/r${i}`, { produtoId: 'p1', localizacaoId: 'l1', precoVista: v, precoPrazo: null, atualizadoEm: AGORA, empresaId: 'B' });
+      semear(`cotacoesFonte/r${i}`, { produtoId: 'p1', localizacaoId: 'l1', unidade: 'R$/@', precoVista: v, precoPrazo: null, atualizadoEm: AGORA, empresaId: 'B' });
     }
     const primeiro = await criarComo('uA', { ...dadosOk, precoVista: 3000 });
     expect(primeiro.res.status).toBe(200);
@@ -264,7 +265,7 @@ describe('fonte-cotacoes: criar', () => {
 
   it('amostra de anomalia: consulta ordenada por atualizadoEm (índice); sem o índice, cai na consulta antiga', async () => {
     for (const [i, v] of [300, 305, 298].entries()) {
-      semear(`cotacoesFonte/r${i}`, { produtoId: 'p1', localizacaoId: 'l1', precoVista: v, precoPrazo: null, atualizadoEm: AGORA, empresaId: 'B' });
+      semear(`cotacoesFonte/r${i}`, { produtoId: 'p1', localizacaoId: 'l1', unidade: 'R$/@', precoVista: v, precoPrazo: null, atualizadoEm: AGORA, empresaId: 'B' });
     }
     const consultas = () => vi.mocked(fetch).mock.calls.filter(c => String(c[0]).endsWith(':runQuery')).map(c => JSON.parse((c[1] as any).body).structuredQuery);
     expect((await criarComo('uA', { ...dadosOk, precoVista: 3000 })).corpo.precisaConfirmar).toBe(true);
@@ -282,6 +283,31 @@ describe('fonte-cotacoes: criar', () => {
     const r = await criarComo('uA', { ...dadosOk, precoVista: 3000 });
     expect(r.res.status).toBe(200);
     expect(r.corpo.precisaConfirmar).toBe(true);
+  });
+  it('e-mail não confirmado: não publica (403 precisaConfirmarEmail); excluir continua liberado', async () => {
+    const ok = await criarComo('uA');
+    expect(ok.corpo.cotacao.ativa).toBe(true);
+    sessao.atual = { uid: 'uA', email: 'uA@x.com', email_verified: false };
+    const res = await chamar(cotacoesPost, { acao: 'criar', dados: { ...dadosOk, produtoId: 'p1', localizacaoId: 'l1' } });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ precisaConfirmarEmail: true });
+    const upd = await chamar(cotacoesPost, { acao: 'atualizar', cotacaoId: ok.corpo.cotacao.id, dados: { precoVista: 301 } });
+    expect(upd.status).toBe(403);
+    const exc = await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: ok.corpo.cotacao.id, motivo: 'Preço errado' });
+    expect(exc.status).toBe(200);
+    expect(ler(`cotacoesFonte/${ok.corpo.cotacao.id}`)!.ativa).toBe(false);
+  });
+
+  it('ABORTED no commit (disputa momentânea): tenta de novo uma vez e grava', async () => {
+    let vezes = 0;
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url: any, init: any) => {
+      if (String(url).endsWith(':commit') && vezes++ === 0) return resposta(409, { error: { status: 'ABORTED' } });
+      return original(url, init);
+    });
+    const { res } = await criarComo('uA');
+    expect(res.status).toBe(200);
+    expect(vezes).toBe(2);
   });
 });
 
@@ -399,6 +425,7 @@ describe('fonte-cotacoes: atualizar / excluir / restaurar', () => {
     const c = ler(`cotacoesFonte/${id}`)!;
     expect(c.excluidoEm).toBeUndefined();
     expect(c.versao).toBe(3);
+    expect(c.ativa).toBe(true);
     expect(tipos()).toEqual(expect.arrayContaining(['PRICE_DELETED', 'PRICE_RESTORED']));
   });
 
@@ -602,6 +629,28 @@ describe('admin-fontes', () => {
   it('só admin entra', async () => {
     comoUsuario('uA');
     expect((await chamar(adminPost, { acao: 'listar' })).status).toBe(403);
+  });
+
+  it('CNPJ único de verdade: guarda fontesCnpj criada no mesmo commit; troca de CNPJ move a guarda', async () => {
+    comoAdmin();
+    docs.delete(`${BASE}/fontesCotacao/B`); // libera o CNPJ usado no teste
+    const r1 = await chamar(adminPost, { acao: 'salvarEmpresa', empresa: empresaNova });
+    expect(r1.status).toBe(200);
+    const { empresa } = await r1.json() as any;
+    expect(ler('fontesCnpj/11444777000161')).toEqual({ empresaId: empresa.id });
+    // Outro cadastro simultâneo com o mesmo CNPJ: a consulta não vê (ainda
+    // não gravado), mas a guarda existe → recusado.
+    docs.delete(`${BASE}/fontesCotacao/${empresa.id}`);
+    expect((await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...empresaNova, razaoSocial: 'Outra Ltda' } })).status).toBe(409);
+    // Empresa antiga sem guarda ganha a guarda ao ser salva; trocar o CNPJ apaga a antiga.
+    const a = ler('fontesCotacao/A')!;
+    const r2 = await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...a, id: 'A', cnpj: '11222333000181', telefone: '71 9999-0000' } });
+    expect(r2.status).toBe(200);
+    expect(ler('fontesCnpj/11222333000181')).toEqual({ empresaId: 'A' });
+    const r3 = await chamar(adminPost, { acao: 'salvarEmpresa', empresa: { ...a, id: 'A', cnpj: '19131243000197' } });
+    expect(r3.status).toBe(200);
+    expect(ler('fontesCnpj/11222333000181')).toBeNull();
+    expect(ler('fontesCnpj/19131243000197')).toEqual({ empresaId: 'A' });
   });
 
   it('cria empresa PENDING com autoria do servidor, projeção pública e auditoria', async () => {

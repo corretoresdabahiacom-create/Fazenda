@@ -76,8 +76,9 @@ async function negar(s: Sessao, usuario: UsuarioFonte | null, motivo: string, ex
     try {
       await gravar(s.fs, [wNegado(s.fs, s.uid, { ...extras, motivo })]);
     } catch (e) {
-      // Já há registro deste usuário neste minuto (pré-condição) — ok.
-      if (!(e instanceof ConflitoFirestore)) console.warn('fonte-cotacoes: não consegui registrar ACCESS_DENIED:', e);
+      // Já há registro deste usuário neste minuto (exists:false) — ok.
+      // Qualquer outra falha é registrada no log.
+      if (!(e instanceof ConflitoFirestore && e.message === 'ALREADY_EXISTS')) console.warn('fonte-cotacoes: não consegui registrar ACCESS_DENIED:', e);
     }
   }
   return json(403, { error: motivo });
@@ -89,6 +90,7 @@ function wPermissoes(usuDoc: Doc | null | undefined, empDoc: Doc | null | undefi
 }
 
 const MSG_PERMISSOES = 'Suas permissões mudaram; tente de novo.';
+export const MSG_CONFIRMAR_EMAIL = 'Confirme o seu e-mail antes de publicar ou alterar cotações: abra o link que enviamos para ele (em "Minhas cotações (fonte)" dá para pedir o e-mail de novo).';
 
 /**
  * Amostra para o aviso de anomalia: as cotações mais recentes (últimos
@@ -191,7 +193,7 @@ async function criar(s: Sessao, corpo: any) {
   if (existente) throw new ErroHttp(409, MSG_DUPLICADA, { cotacaoIdExistente: existente.id });
 
   const aviso = avisoAnomalia(
-    { precoVista: dados.precoVista ?? null, precoPrazo: dados.precoPrazo ?? null },
+    { precoVista: dados.precoVista ?? null, precoPrazo: dados.precoPrazo ?? null, unidade: dados.unidade, prazoDias: dados.precoPrazo == null ? null : (dados.prazoDias ?? null) },
     await recentes(fs, dados.produtoId!, dados.localizacaoId!),
   );
   if (aviso && corpo.confirmarAnomalia !== true) return json(200, { precisaConfirmar: true, aviso });
@@ -214,6 +216,7 @@ async function criar(s: Sessao, corpo: any) {
     inspecao: dados.inspecao!,
     observacao: dados.observacao,
     versao: 1,
+    ativa: true,
     alertaAnomalia: aviso ?? undefined,
     criadoPorUid: uid, criadoEm: fs.agora,
     atualizadoPorUid: uid, atualizadoEm: fs.agora,
@@ -294,16 +297,20 @@ async function atualizar(s: Sessao, corpo: any) {
   if (mudouPreco) {
     const mudou = (c: string) => alteracoes.some(a => a.campo === c);
     aviso = avisoAnomalia(
-      { precoVista: mudou('precoVista') ? novo.precoVista ?? null : null, precoPrazo: mudou('precoPrazo') ? novo.precoPrazo ?? null : null },
+      {
+        precoVista: mudou('precoVista') ? novo.precoVista ?? null : null, precoPrazo: mudou('precoPrazo') ? novo.precoPrazo ?? null : null,
+        unidade: novo.unidade, prazoDias: novo.prazoDias ?? null,
+      },
       await recentes(fs, atual.produtoId, atual.localizacaoId, atual.id),
     );
     if (aviso && corpo.confirmarAnomalia !== true) return json(200, { precisaConfirmar: true, aviso });
   }
 
   const n = (Number(atual.versao) || 1) + 1;
-  const cotacao: CotacaoFonte = { ...atual, versao: n, atualizadoPorUid: uid, atualizadoEm: fs.agora };
+  // ativa: true regrava o campo em cotações criadas antes dele existir.
+  const cotacao: CotacaoFonte = { ...atual, ativa: true, versao: n, atualizadoPorUid: uid, atualizadoEm: fs.agora };
   for (const a of alteracoes) (cotacao as any)[a.campo] = (novo as any)[a.campo] ?? (a.campo === 'observacao' ? undefined : null);
-  const campos = [...alteracoes.map(a => a.campo), 'versao', 'atualizadoPorUid', 'atualizadoEm'];
+  const campos = [...alteracoes.map(a => a.campo), 'ativa', 'versao', 'atualizadoPorUid', 'atualizadoEm'];
   if (mudouPreco) { cotacao.alertaAnomalia = aviso ?? undefined; campos.push('alertaAnomalia'); }
 
   const antes: Record<string, unknown> = {}, depois: Record<string, unknown> = {};
@@ -357,7 +364,7 @@ async function excluirOuRestaurar(s: Sessao, corpo: any, acao: 'excluir' | 'rest
   }
 
   const n = (Number(atual.versao) || 1) + 1;
-  const cotacao: CotacaoFonte = { ...atual, versao: n, atualizadoPorUid: uid, atualizadoEm: fs.agora };
+  const cotacao: CotacaoFonte = { ...atual, ativa: acao !== 'excluir', versao: n, atualizadoPorUid: uid, atualizadoEm: fs.agora };
   if (acao === 'excluir') Object.assign(cotacao, { excluidoEm: fs.agora, excluidoPorUid: uid, motivoExclusao: motivo });
   else { delete cotacao.excluidoEm; delete cotacao.excluidoPorUid; delete cotacao.motivoExclusao; }
   const alteracoes = [{ campo: 'excluido', antes: acao !== 'excluir', depois: acao === 'excluir' }];
@@ -368,7 +375,7 @@ async function excluirOuRestaurar(s: Sessao, corpo: any, acao: 'excluir' | 'rest
   const extras = { empresaId: atual.empresaId, alvo: `cotacoesFonte/${atual.id}`, cotacaoId: atual.id };
   const writes = [
     ...precondicoes,
-    wMerge(doc.nome, cotacao, ['excluidoEm', 'excluidoPorUid', 'motivoExclusao', 'versao', 'atualizadoPorUid', 'atualizadoEm'], { updateTime: doc.updateTime }),
+    wMerge(doc.nome, cotacao, ['excluidoEm', 'excluidoPorUid', 'motivoExclusao', 'ativa', 'versao', 'atualizadoPorUid', 'atualizadoEm'], { updateTime: doc.updateTime }),
     wSet(nomeSubDoc(fs, 'cotacoesFonte', atual.id, 'versoes', String(n)), versao, { exists: false }),
     wAuditoria(fs, acao === 'excluir' ? 'PRICE_DELETED' : 'PRICE_RESTORED', uid, { ...extras, motivo }),
   ];
@@ -385,7 +392,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const corpo = await lerCorpo(request, 16 * 1024);
     const acao = corpo.acao;
     if (!['minhaEmpresa', 'criar', 'atualizar', 'excluir', 'restaurar'].includes(acao)) return json(400, { error: 'Ação inválida.' });
-    const s: Sessao = { fs: await abrirFirestore(request, env), uid: auth.uid, ehAdmin: isAdminEmail(auth.email, auth.email_verified) };
+    const ehAdmin = isAdminEmail(auth.email, auth.email_verified);
+    // Publicar exige e-mail confirmado: o convite circula por WhatsApp e a
+    // conta nasce com e-mail NÃO confirmado. Excluir não exige (tirar do ar
+    // um preço errado não pode esperar a confirmação).
+    if ((acao === 'criar' || acao === 'atualizar' || acao === 'restaurar') && auth.email_verified !== true && !ehAdmin) {
+      return json(403, { error: MSG_CONFIRMAR_EMAIL, precisaConfirmarEmail: true });
+    }
+    const s: Sessao = { fs: await abrirFirestore(request, env), uid: auth.uid, ehAdmin };
     if (acao === 'minhaEmpresa') return await minhaEmpresa(s);
     if (acao === 'criar') return await criar(s, corpo);
     if (acao === 'atualizar') return await atualizar(s, corpo);

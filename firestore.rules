@@ -866,13 +866,28 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Cotações publicadas e o histórico de versões: qualquer logado lê.
+    // Cotações publicadas e o histórico de versões: qualquer logado lê as
+    // ATIVAS; as excluídas, só a própria empresa e o admin (abaixo).
+    // Cotação EXCLUÍDA (ativa != true) só é lida pela própria empresa
+    // (usuário de fonte vinculado a ela) e pelo admin; o público só lê as
+    // ativas — a consulta pública filtra ativa == true.
+    function ehDaEmpresaFonte(empresaId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/usuariosFonte/$(request.auth.uid))
+        && get(/databases/$(database)/documents/usuariosFonte/$(request.auth.uid)).data.ativo == true
+        && get(/databases/$(database)/documents/usuariosFonte/$(request.auth.uid)).data.empresaId == empresaId;
+    }
+
     match /cotacoesFonte/{id} {
-      allow get, list: if isSignedIn();
+      allow get, list: if isSignedIn()
+        && (resource.data.ativa == true || isBootstrapAdminEmail() || ehDaEmpresaFonte(resource.data.empresaId));
       allow write: if false;
 
       match /versoes/{v} {
-        allow get, list: if isSignedIn();
+        allow get, list: if isSignedIn()
+          && (get(/databases/$(database)/documents/cotacoesFonte/$(id)).data.ativa == true
+            || isBootstrapAdminEmail()
+            || ehDaEmpresaFonte(get(/databases/$(database)/documents/cotacoesFonte/$(id)).data.empresaId));
         allow write: if false;
       }
     }

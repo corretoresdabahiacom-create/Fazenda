@@ -99,6 +99,22 @@ describe('avisoAnomalia', () => {
     expect(avisoAnomalia({ precoVista: null, precoPrazo: 3100 }, rec)).toBeNull(); // só 2 valores a prazo
     expect(avisoAnomalia({ precoVista: 302, precoPrazo: null }, rec)).toBeNull();
   });
+  it('só compara a mesma unidade e, a prazo, o mesmo prazo em dias', () => {
+    const mistas = [
+      { precoVista: 300, precoPrazo: 310, unidade: 'R$/@', prazoDias: 30 },
+      { precoVista: 305, precoPrazo: 312, unidade: 'R$/@', prazoDias: 30 },
+      { precoVista: 298, precoPrazo: 309, unidade: 'R$/@', prazoDias: 30 },
+      { precoVista: 20, precoPrazo: 21, unidade: 'R$/kg', prazoDias: 30 },
+      { precoVista: 21, precoPrazo: 22, unidade: 'R$/kg', prazoDias: 30 },
+      { precoVista: 20.5, precoPrazo: 21.5, unidade: 'R$/kg', prazoDias: 30 },
+    ];
+    // 20,80 R$/kg é normal para kg; sem o filtro a mediana misturada (~160) acusaria.
+    expect(avisoAnomalia({ precoVista: 20.8, precoPrazo: null, unidade: 'R$/kg' }, mistas)).toBeNull();
+    expect(avisoAnomalia({ precoVista: 450, precoPrazo: null, unidade: 'R$/@' }, mistas)).toMatch(/acima/);
+    // Prazo de 60 dias não se compara com os de 30: só há 0 valores comparáveis.
+    expect(avisoAnomalia({ precoVista: null, precoPrazo: 900, unidade: 'R$/@', prazoDias: 60 }, mistas)).toBeNull();
+    expect(avisoAnomalia({ precoVista: null, precoPrazo: 900, unidade: 'R$/@', prazoDias: 30 }, mistas)).toMatch(/preço a prazo/);
+  });
   it('com menos de 3 cotações recentes não avisa', () => {
     expect(avisoAnomalia({ precoVista: 9999, precoPrazo: null }, rec.slice(0, 2))).toBeNull();
   });

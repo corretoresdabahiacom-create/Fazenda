@@ -120,9 +120,9 @@ export default function AtivarConviteFonte({ token, onConcluir, onIrParaLogin }:
     if (u && !u.emailVerified) {
       try {
         await sendEmailVerification(u);
-        texto = `Acesso ativado! Enviamos um e-mail de confirmação para ${u.email || 'o seu e-mail'}. Abra o e-mail e toque no link para confirmar o endereço.`;
+        texto = `Acesso ativado! Enviamos um e-mail de confirmação para ${u.email || 'o seu e-mail'}. Abra o e-mail e toque no link para confirmar o endereço — publicar cotações só é liberado depois disso.`;
       } catch {
-        texto = 'Acesso ativado! Não conseguimos enviar agora o e-mail de confirmação — você pode pedir de novo mais tarde.';
+        texto = 'Acesso ativado! Não conseguimos enviar agora o e-mail de confirmação. Em "Minhas cotações (fonte)" há um botão para enviar de novo; publicar só é liberado com o e-mail confirmado.';
       }
     }
     setAvisoVerificacao(texto);

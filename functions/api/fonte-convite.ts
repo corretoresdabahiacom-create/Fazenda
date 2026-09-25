@@ -62,7 +62,8 @@ async function criarConta(fs: Fs, email: string, senha: string, nome: string): P
     method: 'POST',
     headers: { Authorization: `Bearer ${fs.token}`, 'Content-Type': 'application/json' },
     // emailVerified: false — o link circula por WhatsApp, ninguém provou ser
-    // dono da caixa de e-mail; o app pede a verificação depois do login.
+    // dono da caixa de e-mail. O app manda o e-mail de confirmação depois da
+    // ativação, e publicar só é aceito com o e-mail confirmado (fonte-cotacoes).
     body: JSON.stringify({ email, password: senha, emailVerified: false, displayName: nome }),
   });
   const texto = await res.text();

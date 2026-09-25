@@ -12,8 +12,9 @@ import type { FormEvent } from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import { BadgeCheck, Plus, Edit3, Trash2, History, RotateCcw, AlertTriangle, X } from 'lucide-react';
-import { db } from '../lib/firebase';
-import { fonteCotacoes, type MinhaEmpresaFonte, type RespostaGravarCotacao } from '../lib/fontesApi';
+import { sendEmailVerification } from 'firebase/auth';
+import { db, auth } from '../lib/firebase';
+import { fonteCotacoes, ErroFontesApi, type MinhaEmpresaFonte, type RespostaGravarCotacao } from '../lib/fontesApi';
 import { mensagemDeErro } from '../lib/mensagemErro';
 import { useCatalogoCotacoes } from '../lib/useCatalogoCotacoes';
 import {
@@ -83,6 +84,45 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
   const [historicoDe, setHistoricoDe] = useState<string | null>(null);
   const [acaoMotivo, setAcaoMotivo] = useState<{ tipo: 'excluir' | 'restaurar'; cot: CotacaoFonte } | null>(null);
   const [motivo, setMotivo] = useState('');
+  // Publicar exige e-mail confirmado (o servidor confere no token).
+  const [emailConfirmado, setEmailConfirmado] = useState(() => auth.currentUser?.emailVerified !== false);
+  const [avisoEmail, setAvisoEmail] = useState<string | null>(null);
+  const [conferindoEmail, setConferindoEmail] = useState(false);
+
+  const reenviarConfirmacao = async () => {
+    const u = auth.currentUser;
+    if (!u || conferindoEmail) return;
+    setConferindoEmail(true); setAvisoEmail(null);
+    try {
+      await sendEmailVerification(u);
+      setAvisoEmail(`Enviamos o e-mail de confirmação para ${u.email || 'o seu e-mail'}. Abra e toque no link; depois volte aqui e toque em "Já confirmei".`);
+    } catch (err) {
+      setAvisoEmail(mensagemDeErro(err, 'Não foi possível enviar agora. Espere alguns minutos e tente de novo.'));
+    } finally {
+      setConferindoEmail(false);
+    }
+  };
+
+  // Relê a conta e renova o token: sem isso o servidor ainda veria o
+  // e-mail como não confirmado.
+  const jaConfirmei = async () => {
+    const u = auth.currentUser;
+    if (!u || conferindoEmail) return;
+    setConferindoEmail(true); setAvisoEmail(null);
+    try {
+      await u.reload();
+      if (auth.currentUser?.emailVerified) {
+        await auth.currentUser.getIdToken(true);
+        setEmailConfirmado(true);
+      } else {
+        setAvisoEmail('O e-mail ainda não aparece como confirmado. Abra o link do e-mail que enviamos (confira a caixa de spam) e tente de novo.');
+      }
+    } catch (err) {
+      setAvisoEmail(mensagemDeErro(err, 'Não foi possível conferir agora. Tente de novo.'));
+    } finally {
+      setConferindoEmail(false);
+    }
+  };
 
   useEffect(() => {
     let vivo = true;
@@ -111,7 +151,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
   // vez só. Suspensão/reativação pelo admin aparece sem recarregar.
   const statusEmpresa = publica?.status ?? minha?.status;
   const termoEmDia = usuario.termoVersao === TERMO_FONTE_VERSAO;
-  const podePublicarEmGeral = statusEmpresa === 'VERIFIED' && termoEmDia && usuario.ativo;
+  const podePublicarEmGeral = statusEmpresa === 'VERIFIED' && termoEmDia && usuario.ativo && emailConfirmado;
 
   const produtosPermitidos = useMemo(
     () => minha ? produtos.filter(p => minha.produtosAutorizados.includes(p.id)) : produtos,
@@ -201,6 +241,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
       }
       setModo('lista'); setEditando(null); setAvisoAnomalia(null);
     } catch (err) {
+      if (err instanceof ErroFontesApi && err.corpo.precisaConfirmarEmail) setEmailConfirmado(false);
       setMensagem({ tipo: 'erro', texto: mensagemDeErro(err, 'Não foi possível publicar. Tente de novo.') });
     } finally {
       setEnviando(false);
@@ -217,6 +258,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
       setMensagem({ tipo: 'ok', texto: acaoMotivo.tipo === 'excluir' ? 'Cotação excluída (o histórico foi mantido).' : 'Cotação restaurada.' });
       setAcaoMotivo(null); setMotivo('');
     } catch (err) {
+      if (err instanceof ErroFontesApi && err.corpo.precisaConfirmarEmail) setEmailConfirmado(false);
       setMensagem({ tipo: 'erro', texto: mensagemDeErro(err, 'Não foi possível concluir. Tente de novo.') });
     } finally {
       setEnviando(false);
@@ -259,6 +301,16 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
               <summary className="cursor-pointer font-semibold">Ler o termo atual</summary>
               <div className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-theme-primary">{TERMO_FONTE_TEXTO}</div>
             </details>
+          </div>
+        )}
+        {!emailConfirmado && (
+          <div className="text-sm text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-3 space-y-2">
+            <p>Confirme o seu e-mail ({auth.currentUser?.email || 'da sua conta'}) para publicar e alterar cotações. Excluir uma cotação errada continua liberado.</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={reenviarConfirmacao} disabled={conferindoEmail} className="text-xs font-bold px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 disabled:opacity-50">Enviar o e-mail de confirmação</button>
+              <button type="button" onClick={jaConfirmei} disabled={conferindoEmail} className="text-xs font-bold px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 disabled:opacity-50">{conferindoEmail ? 'Conferindo...' : 'Já confirmei'}</button>
+            </div>
+            {avisoEmail && <p role="status" className="text-xs">{avisoEmail}</p>}
           </div>
         )}
         {erroMinha && (
@@ -459,7 +511,7 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
             </p>
           )}
           {visiveis.map(c => {
-            const bloqueio = motivoParaNaoAlterar(ctxPara(c), c);
+            const bloqueio = emailConfirmado ? motivoParaNaoAlterar(ctxPara(c), c) : 'Confirme o seu e-mail para alterar ou restaurar.';
             // Excluir não depende de a empresa estar VERIFIED: o autor (ou o
             // gerente da mesma empresa) pode tirar do ar um preço errado
             // mesmo com a empresa suspensa. O servidor confere de novo.

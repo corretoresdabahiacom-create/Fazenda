@@ -8,7 +8,7 @@ import { requireAdmin, GoogleServiceAccountEnv } from './_googleAuth';
 import {
   json, ErroHttp, credenciaisOk, abrirFirestore, Fs, nomeDoc, idValido, lerDocs, consultar, gravar, filtroIgual, filtroE,
   wSet, wMerge, wAuditoria, idAleatorio, base64Url, sha256Hex, lerCorpo, respostaDeErro, empresaDeDoc, usuarioDeDoc,
-  usuariosDaEmpresa, temUsuarioComTermo, projecaoPublica, wPublico, emailValido, Doc, wTocarEmpresa,
+  usuariosDaEmpresa, temUsuarioComTermo, projecaoPublica, wPublico, emailValido, Doc, wTocarEmpresa, wApagar, ConflitoFirestore,
 } from './_fontesFirestore';
 import {
   EmpresaFonte, StatusEmpresa, PapelFonte, ConviteFonte, TIPOS_EMPRESA, VALIDADE_CONVITE_DIAS, soDigitos, validarCnpj,
@@ -94,6 +94,8 @@ const CAMPOS_EMPRESA: (keyof EntradaEmpresa)[] = ['razaoSocial', 'nomeFantasia',
   'cidade', 'endereco', 'telefone', 'site', 'tipo', 'responsavel'];
 const igual = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
+const nomeGuardaCnpj = (fs: Fs, cnpj: string) => nomeDoc(fs, 'fontesCnpj', cnpj);
+
 // ---------- Ações ----------
 async function salvarEmpresa(fs: Fs, adminUid: string, corpo: any) {
   const entrada = corpo.empresa;
@@ -110,8 +112,12 @@ async function salvarEmpresa(fs: Fs, adminUid: string, corpo: any) {
   // Uma leitura em lote: catálogo autorizado + empresa atual.
   const nomesProd = dados.produtosAutorizados.map(p => nomeDoc(fs, 'cotacoesManuais_produtos', p));
   const nomesLoc = dados.pracasAutorizadas.map(p => nomeDoc(fs, 'cotacoesManuais_localizacoes', p));
+  // CNPJ único de verdade: o documento-guarda fontesCnpj/{cnpj} é criado com
+  // exists:false no MESMO commit da empresa (a consulta sozinha não impede
+  // dois cadastros simultâneos). A consulta continua para empresas antigas.
+  const nomeGuarda = nomeGuardaCnpj(fs, dados.cnpj);
   const [lidos, mesmoCnpj, usuarios] = await Promise.all([
-    lerDocs(fs, [...nomesProd, ...nomesLoc, ...(novo ? [] : [nomeEmp])]),
+    lerDocs(fs, [...nomesProd, ...nomesLoc, nomeGuarda, ...(novo ? [] : [nomeEmp])]),
     consultar(fs, { from: [{ collectionId: 'fontesCotacao' }], where: filtroIgual('cnpj', dados.cnpj), limit: 5 }),
     novo ? Promise.resolve([]) : usuariosDaEmpresa(fs, id),
   ]);
@@ -128,7 +134,8 @@ async function salvarEmpresa(fs: Fs, adminUid: string, corpo: any) {
   const novoLocFalta = faltaLoc.filter(x => !eraDaEmpresa(atual?.pracasAutorizadas)(x));
   if (novoProdFalta.length) throw new ErroHttp(400, `Produto(s) não encontrado(s) no catálogo: ${novoProdFalta.join(', ')}.`);
   if (novoLocFalta.length) throw new ErroHttp(400, `Praça(s) não encontrada(s) no catálogo: ${novoLocFalta.join(', ')}.`);
-  if (mesmoCnpj.some(d => d.id !== id)) throw new ErroHttp(409, 'Já existe uma empresa cadastrada com este CNPJ.');
+  const guarda = lidos.get(nomeGuarda);
+  if (mesmoCnpj.some(d => d.id !== id) || (guarda && guarda.dados.empresaId !== id)) throw new ErroHttp(409, 'Já existe uma empresa cadastrada com este CNPJ.');
   const avisos: string[] = [];
   if (faltaProd.length) {
     dados.produtosAutorizados = dados.produtosAutorizados.filter(x => !faltaProd.includes(x));
@@ -174,7 +181,20 @@ async function salvarEmpresa(fs: Fs, adminUid: string, corpo: any) {
     wSet(nomeEmp, gravavel, novo ? { exists: false } : { updateTime: atualDoc!.updateTime }),
     wPublico(fs, empresa, temUsuarioComTermo(usuarios)),
   );
-  await gravar(fs, writes);
+  // Guarda do CNPJ: cria se não existe (inclusive para empresa antiga) e,
+  // se o CNPJ mudou, apaga a guarda do CNPJ anterior desta empresa.
+  if (!guarda) writes.push(wSet(nomeGuarda, { empresaId: id }, { exists: false }));
+  if (atual && atual.cnpj !== dados.cnpj && /^\d{14}$/.test(String(atual.cnpj))) {
+    const nomeVelha = nomeGuardaCnpj(fs, atual.cnpj);
+    const velha = (await lerDocs(fs, [nomeVelha])).get(nomeVelha);
+    if (velha && velha.dados.empresaId === id) writes.push(wApagar(nomeVelha, { updateTime: velha.updateTime }));
+  }
+  try {
+    await gravar(fs, writes);
+  } catch (e) {
+    if (e instanceof ConflitoFirestore) throw new ErroHttp(409, 'Outra gravação aconteceu ao mesmo tempo, ou este CNPJ acabou de ser cadastrado em outra empresa. Recarregue e confira.');
+    throw e;
+  }
   return json(200, { ok: true, empresa, publico: projecaoPublica(empresa, temUsuarioComTermo(usuarios)), ...(avisos.length ? { avisos } : {}) });
 }
 

@@ -113,6 +113,8 @@ export interface CotacaoFonte {
   alertaAnomalia?: string;    // texto do aviso mostrado ao publicar, se houve
   criadoPorUid: string; criadoEm: string;
   atualizadoPorUid: string; atualizadoEm: string;
+  /** Mantido pelo servidor: true = não excluída. A leitura pública só vê as ativas (regras). */
+  ativa?: boolean;
   excluidoEm?: string; excluidoPorUid?: string; motivoExclusao?: string;
 }
 
@@ -298,7 +300,16 @@ export function motivoParaNaoExcluir(ctx: ContextoPermissao, cot: Pick<CotacaoFo
  * Aviso de possível erro de digitação: compara com a mediana das cotações
  * recentes do mesmo produto+praça, SEPARANDO à vista e a prazo. Não bloqueia.
  */
-export function avisoAnomalia(novo: { precoVista: number | null; precoPrazo: number | null }, recentes: { precoVista: number | null; precoPrazo: number | null }[], limite = 0.25): string | null {
+/**
+ * Compara o preço novo com a mediana das cotações recentes da mesma praça.
+ * Só entra na comparação o que é comparável: mesma unidade (R$/@ não se
+ * compara com R$/kg) e, para o preço a prazo, o mesmo prazo em dias.
+ * Sem unidade/prazo informados (chamadas antigas), não filtra.
+ */
+type PrecoComparavel = { precoVista: number | null; precoPrazo: number | null; unidade?: string; prazoDias?: number | null };
+export function avisoAnomalia(novo: PrecoComparavel, recentes: PrecoComparavel[], limite = 0.25): string | null {
+  const mesmaUnidade = (r: PrecoComparavel) => novo.unidade === undefined || r.unidade === novo.unidade;
+  const mesmoPrazo = (r: PrecoComparavel) => novo.prazoDias === undefined || (r.prazoDias ?? null) === (novo.prazoDias ?? null);
   const mediana = (l: number[]) => { const s = [...l].sort((a, b) => a - b); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
   const partes: string[] = [];
   const checar = (nome: string, valor: number | null, lista: (number | null)[]) => {
@@ -308,7 +319,7 @@ export function avisoAnomalia(novo: { precoVista: number | null; precoPrazo: num
     const dif = (valor - med) / med;
     if (Math.abs(dif) > limite) partes.push(`o ${nome} está significativamente ${dif > 0 ? 'acima' : 'abaixo'} dos valores recentes desta praça (mediana ${med.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })})`);
   };
-  checar('preço à vista', novo.precoVista, recentes.map(r => r.precoVista));
-  checar('preço a prazo', novo.precoPrazo, recentes.map(r => r.precoPrazo));
+  checar('preço à vista', novo.precoVista, recentes.filter(mesmaUnidade).map(r => r.precoVista));
+  checar('preço a prazo', novo.precoPrazo, recentes.filter(r => mesmaUnidade(r) && mesmoPrazo(r)).map(r => r.precoPrazo));
   return partes.length ? `Atenção: ${partes.join('; ')}. Confirme se o preço está correto.` : null;
 }

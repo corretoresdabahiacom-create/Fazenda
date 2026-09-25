@@ -4,9 +4,32 @@
       "collectionGroup": "cotacoesFonte",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "produtoId", "order": "ASCENDING" },
-        { "fieldPath": "localizacaoId", "order": "ASCENDING" },
-        { "fieldPath": "atualizadoEm", "order": "DESCENDING" }
+        {
+          "fieldPath": "produtoId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "localizacaoId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "atualizadoEm",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "cotacoesFonte",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "ativa",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "atualizadoEm",
+          "order": "DESCENDING"
+        }
       ]
     }
   ],

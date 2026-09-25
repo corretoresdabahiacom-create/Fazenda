@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   filtrarCotacoesFonte, mediasSeparadas, serieHistorico, lerPreco, FILTROS_VAZIOS, textoVista, textoPrazo,
-  unidadePadrao, problemaSenha, empresaVerificada, jsonCurto, mediasParaPublico,
+  unidadePadrao, problemaSenha, empresaVerificada, jsonCurto, mediasParaPublico, valorCampoTexto, rotuloCampo,
 } from './cotacoesFonteFiltros';
 import type { CotacaoFonte, EmpresaFontePublica, VersaoCotacao } from '../../shared/fontesCotacao';
 
@@ -104,7 +104,7 @@ describe('filtrarCotacoesFonte', () => {
     // Filtrar "a prazo" (a nova não tem) não traz a velha de volta.
     expect(filtrarCotacoesFonte(dup, { ...f, condicao: 'prazo', empresaId: 'e1' }, publicas, AGORA).map(c => c.id)).toEqual([]);
     const m = mediasParaPublico(filtrarCotacoesFonte(dup, f, publicas, AGORA), { produtoId: 'boi' });
-    expect(m.disponivel && m.medias.vista).toMatchObject({ n: 2, media: 305 });
+    expect(m.disponivel && m.grupos[0].medias.vista).toMatchObject({ n: 2, media: 305 });
   });
 });
 
@@ -120,9 +120,19 @@ describe('mediasParaPublico', () => {
       cot({ produtoId: 'vaca', precoVista: 999 }),
     ], { produtoId: 'boi' });
     if (!r.disponivel) throw new Error('esperava médias');
-    expect(r.nPracas).toBe(2);
-    expect(r.medias.vista?.media).toBe(300);
-    expect(r.medias.prazo?.media).toBe(330);
+    expect(r.grupos).toHaveLength(1);
+    expect(r.grupos[0].nPracas).toBe(2);
+    expect(r.grupos[0].medias.vista?.media).toBe(300);
+    expect(r.grupos[0].medias.prazo?.media).toBe(330);
+  });
+  it('unidades diferentes nunca entram na mesma média: um grupo por unidade', () => {
+    const r = mediasParaPublico([
+      cot({ precoVista: 300, unidade: 'R$/@', localizacaoId: 'l1' }),
+      cot({ precoVista: 310, unidade: 'R$/@', localizacaoId: 'l2' }),
+      cot({ precoVista: 20, unidade: 'R$/kg', localizacaoId: 'l3' }),
+    ], { produtoId: 'boi' });
+    if (!r.disponivel) throw new Error('esperava médias');
+    expect(r.grupos.map(g => [g.unidade, g.medias.vista?.media])).toEqual([['R$/@', 305], ['R$/kg', 20]]);
   });
 });
 
@@ -147,6 +157,18 @@ describe('formatação e entrada', () => {
     expect(lerPreco('R$ 1.000')).toBe(1000);
     expect(lerPreco('')).toBeNull();
     expect(lerPreco('abc')).toBeNaN();
+    expect(lerPreco('350.50')).toBe(350.5);
+    expect(lerPreco('1234,5')).toBe(1234.5);
+    // Formato americano e 3 casas decimais: recusados, não reinterpretados.
+    expect(lerPreco('1,350.50')).toBeNaN();
+    expect(lerPreco('12,345')).toBeNaN();
+    expect(lerPreco('12.3456')).toBeNaN();
+    expect(lerPreco('1.23,45')).toBeNaN();
+  });
+  it('histórico: exclusão/restauração em texto, não true/false', () => {
+    expect(rotuloCampo('excluido')).toBe('Situação');
+    expect(valorCampoTexto('excluido', true)).toBe('Excluída');
+    expect(valorCampoTexto('excluido', false)).toBe('Ativa');
   });
   it('textos do card', () => {
     expect(textoVista(cot({ precoVista: 350 }))).toBe(`À vista ${(350).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}/@`);

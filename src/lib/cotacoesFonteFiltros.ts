@@ -36,10 +36,16 @@ export function dataHoraBR(iso: string | undefined | null, comHora = true): stri
 export function lerPreco(texto: string): number | null {
   const t = String(texto ?? '').replace(/R\$/gi, '').replace(/\s/g, '');
   if (!t) return null;
-  let normal = t;
-  if (t.includes(',')) normal = t.replace(/\./g, '').replace(',', '.');
-  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) normal = t.replace(/\./g, '');
-  if (!/^\d+(\.\d+)?$/.test(normal)) return NaN;
+  // Só formato brasileiro, sem adivinhar: "1.234,56", "1234,56", "350",
+  // "1.000" (milhar) ou "350.5" (ponto decimal, até 2 casas). "1,350.50"
+  // (americano) e "12,345" (3 casas) são recusados — antes viravam 1,35 e 12,35.
+  let normal: string;
+  if (t.includes(',')) {
+    if (!/^(\d{1,3}(\.\d{3})+|\d+),\d{1,2}$/.test(t)) return NaN;
+    normal = t.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(t)) normal = t.replace(/\./g, '');
+  else normal = t;
+  if (!/^\d+(\.\d{1,2})?$/.test(normal)) return NaN;
   return Math.round(Number(normal) * 100) / 100;
 }
 
@@ -211,15 +217,27 @@ export function mediasSeparadas(cotacoes: Pick<CotacaoFonte, 'precoVista' | 'pre
  * (misturar boi e vaca, ou R$/@ com R$/sc, daria um número sem sentido).
  * À vista e a prazo continuam separadas.
  */
+export interface GrupoMedias { unidade: string; medias: MediasSeparadas; nPracas: number }
 export type ResumoMediasPublico =
   | { disponivel: false; motivo: string }
-  | { disponivel: true; medias: MediasSeparadas; nPracas: number };
+  | { disponivel: true; grupos: GrupoMedias[] };
 
+/**
+ * Um grupo por unidade: R$/@ e R$/kg nunca entram na mesma média (dariam
+ * um número que não existe). Com uma unidade só, há um grupo só.
+ */
 export function mediasParaPublico(filtradas: CotacaoFonte[], f: Pick<FiltrosCotacaoFonte, 'produtoId'>): ResumoMediasPublico {
   if (!f.produtoId) return { disponivel: false, motivo: 'Escolha um produto para ver a média.' };
   const doProduto = filtradas.filter(c => c.produtoId === f.produtoId);
-  const nPracas = new Set(doProduto.map(c => c.localizacaoId)).size;
-  return { disponivel: true, medias: mediasSeparadas(doProduto), nPracas };
+  const porUnidade = new Map<string, CotacaoFonte[]>();
+  for (const c of doProduto) {
+    const u = c.unidade || '';
+    porUnidade.set(u, [...(porUnidade.get(u) || []), c]);
+  }
+  const grupos = [...porUnidade.entries()]
+    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+    .map(([unidade, lista]) => ({ unidade, medias: mediasSeparadas(lista), nPracas: new Set(lista.map(c => c.localizacaoId)).size }));
+  return { disponivel: true, grupos };
 }
 
 // ---------- Histórico ----------
@@ -243,7 +261,7 @@ export function serieHistorico(versoes: VersaoCotacao[]): PontoHistorico[] {
 
 const ROTULO_CAMPO: Record<string, string> = {
   unidade: 'Unidade', precoVista: 'Preço à vista', precoPrazo: 'Preço a prazo', prazoDias: 'Prazo (dias)',
-  fobCif: 'Condição', inspecao: 'Inspeção', observacao: 'Observação',
+  fobCif: 'Condição', inspecao: 'Inspeção', observacao: 'Observação', excluido: 'Situação',
 };
 
 export function rotuloCampo(campo: string): string {
@@ -256,6 +274,7 @@ export function valorCampoTexto(campo: string, v: unknown): string {
   if (campo === 'prazoDias' && typeof v === 'number') return `${v} dias`;
   if (campo === 'fobCif') return (ROTULO_FOB_CIF as Record<string, string>)[String(v)] || String(v);
   if (campo === 'inspecao') return (ROTULO_INSPECAO as Record<string, string>)[String(v)] || String(v);
+  if (campo === 'excluido' && typeof v === 'boolean') return v ? 'Excluída' : 'Ativa';
   return String(v);
 }
 

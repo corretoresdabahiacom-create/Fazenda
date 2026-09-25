@@ -178,18 +178,30 @@ export function wTocarEmpresa(fs: Fs, empresaDoc: Doc) {
   return wMerge(empresaDoc.nome, { projecaoRequestId: fs.requestId }, ['projecaoRequestId'], { updateTime: empresaDoc.updateTime });
 }
 
-/** Commit atômico: tudo ou nada. Pré-condição falha → ConflitoFirestore. */
+/**
+ * Commit atômico: tudo ou nada. Pré-condição falha → ConflitoFirestore.
+ * ABORTED (disputa momentânea no Firestore) não aplicou nada: tenta de novo
+ * uma vez antes de tratar como conflito.
+ */
 export async function gravar(fs: Fs, writes: any[]): Promise<void> {
   if (!writes.length) return;
-  const res = await chamar(fs, ':commit', { writes });
-  if (res.ok) return;
-  const texto = await res.text();
-  let status = '';
-  try { status = String(JSON.parse(texto)?.error?.status || ''); } catch { /* corpo não-JSON */ }
-  if (res.status === 409 || ['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'ABORTED', 'NOT_FOUND'].includes(status)) {
-    throw new ConflitoFirestore(status || String(res.status));
+  for (let tentativa = 1; ; tentativa++) {
+    const res = await chamar(fs, ':commit', { writes });
+    if (res.ok) return;
+    const texto = await res.text();
+    let status = '';
+    try { status = String(JSON.parse(texto)?.error?.status || ''); } catch { /* corpo não-JSON */ }
+    if (status === 'ABORTED' && tentativa < 2) continue;
+    if (res.status === 409 || ['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'ABORTED', 'NOT_FOUND'].includes(status)) {
+      throw new ConflitoFirestore(status || String(res.status));
+    }
+    throw new Error(`Falha ao gravar no Firestore (${res.status}): ${texto.slice(0, 200)}`);
   }
-  throw new Error(`Falha ao gravar no Firestore (${res.status}): ${texto.slice(0, 200)}`);
+}
+
+/** Apaga um documento (com pré-condição, se dada). */
+export function wApagar(nome: string, pre?: Precondicao) {
+  return { delete: nome, ...(pre ? { currentDocument: pre } : {}) };
 }
 
 // ---------- Ids, hash e corpo ----------
