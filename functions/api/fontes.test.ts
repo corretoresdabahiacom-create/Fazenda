@@ -63,6 +63,7 @@ function casa(filtro: any, dados: Record<string, any>): boolean {
   const f = filtro.fieldFilter;
   const valor = deCampos({ v: f.value }).v, campo = dados[f.field.fieldPath];
   if (f.op === 'GREATER_THAN_OR_EQUAL') return campo !== undefined && String(campo) >= String(valor);
+  if (f.op === 'LESS_THAN') return campo !== undefined && String(campo) < String(valor);
   if (f.op === 'ARRAY_CONTAINS') return Array.isArray(campo) && campo.some(x => JSON.stringify(x) === JSON.stringify(valor));
   return f.op === 'EQUAL' && JSON.stringify(campo) === JSON.stringify(valor);
 }
@@ -919,5 +920,37 @@ describe('Histórico público pelo servidor', () => {
     await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Preço errado' });
     comoUsuario('qualquer');
     expect((await chamar(historicoPost, { cotacaoId: id })).status).toBe(404);
+  });
+});
+
+// ====================================================================
+describe('Backup e limpeza (admin)', () => {
+  it('só admin; página repassa os documentos do Firestore; cursor fora do banco é recusado', async () => {
+    const { onRequestPost: backupPost } = await import('./admin-backup');
+    comoUsuario('uA');
+    expect((await chamar(backupPost, { acao: 'colecoes' })).status).toBe(403);
+    comoAdmin();
+    const r = await chamar(backupPost, { acao: 'pagina', colecao: 'fontesCotacao' });
+    expect(r.status).toBe(200);
+    const linhas = await r.json() as any[];
+    expect(linhas.map(l => l.document.name.split('/').pop()).sort()).toEqual(['A', 'B', 'S']);
+    expect(linhas[0].document.fields).toBeDefined(); // formato do Firestore, sem decodificar
+    expect((await chamar(backupPost, { acao: 'pagina', colecao: 'fontesCotacao', depois: 'projects/outro/x' })).status).toBe(400);
+    expect((await chamar(backupPost, { acao: 'pagina', colecao: '../x' })).status).toBe(400);
+  });
+
+  it('limpar contadores apaga só os vencidos', async () => {
+    const { onRequestPost: backupPost } = await import('./admin-backup');
+    docs.set(`${BASE}/limiteConvite/velho`, { fields: { expiraEm: { timestampValue: '2020-01-01T00:00:00Z' }, n: { integerValue: '3' } }, updateTime: novoTempo() });
+    docs.set(`${BASE}/limiteConvite/novo`, { fields: { expiraEm: { timestampValue: '2999-01-01T00:00:00Z' }, n: { integerValue: '1' } }, updateTime: novoTempo() });
+    semear('usoIA/u_2020-01-01', { uid: 'u', dia: '2020-01-01', usos: 5 });
+    semear('usoIA/u_2999-01-01', { uid: 'u', dia: '2999-01-01', usos: 1 });
+    comoAdmin();
+    const r = await chamar(backupPost, { acao: 'limparContadores' });
+    expect(await r.json()).toMatchObject({ ok: true, apagados: 2 });
+    expect(docs.has(`${BASE}/limiteConvite/velho`)).toBe(false);
+    expect(docs.has(`${BASE}/limiteConvite/novo`)).toBe(true);
+    expect(ler('usoIA/u_2020-01-01')).toBeNull();
+    expect(ler('usoIA/u_2999-01-01')).not.toBeNull();
   });
 });

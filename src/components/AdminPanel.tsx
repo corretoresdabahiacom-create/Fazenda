@@ -26,6 +26,7 @@ import { ptBR } from 'date-fns/locale';
 import { compressImageIfNeeded, fileToDataUrl } from '../lib/imageCompression';
 import CotacoesManuais from './CotacoesManuais';
 import AdminFontesVerificadas from './AdminFontesVerificadas';
+import AdminBackup from './AdminBackup';
 import { authFetch } from '../lib/authFetch';
 import { testeVencido } from '../../shared/acessoAssinatura';
 import { correspondeAoFiltro, ufDeTexto } from './AdminNotificationsBanner';
@@ -46,7 +47,7 @@ function nomeDoMes(m: number) {
   return nome.charAt(0).toUpperCase() + nome.slice(1);
 }
 
-type Tab = 'visao_geral' | 'usuarios' | 'notificacoes' | 'anuncios' | 'avisos_erro' | 'despesas' | 'fontes_cotacoes' | 'cotacoes_manuais' | 'fontes_verificadas';
+type Tab = 'visao_geral' | 'usuarios' | 'notificacoes' | 'anuncios' | 'avisos_erro' | 'despesas' | 'fontes_cotacoes' | 'cotacoes_manuais' | 'fontes_verificadas' | 'backup';
 
 // Remove campos com valor undefined antes de gravar no Firestore — ele
 // recusa a gravação inteira se qualquer campo vier como undefined.
@@ -71,6 +72,7 @@ const TABS: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'fontes_cotacoes', label: 'Fontes de Cotações', icon: Database },
   { id: 'cotacoes_manuais', label: 'Cotações Manuais', icon: Edit3 },
   { id: 'fontes_verificadas', label: 'Fontes Verificadas', icon: BadgeCheck },
+  { id: 'backup', label: 'Backup', icon: Database },
 ];
 
 export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
@@ -212,6 +214,7 @@ export default function AdminPanel({ adminEmail }: { adminEmail: string }) {
       {tab === 'fontes_cotacoes' && <FontesCotacoesTab />}
       {tab === 'cotacoes_manuais' && <CotacoesManuais />}
       {tab === 'fontes_verificadas' && <AdminFontesVerificadas />}
+      {tab === 'backup' && <AdminBackup />}
     </div>
   );
 }
