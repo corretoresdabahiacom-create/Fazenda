@@ -208,8 +208,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
     const fs = await abrirFirestore(request, env, [ESCOPO_FIRESTORE, ESCOPO_AUTH]);
     // Limite por IP (o endpoint não tem login). O IP vira hash; o contador
-    // guarda só a hora e quando pode ser apagado (política de TTL no campo
-    // expiraEm, se configurada no Firebase). Falha ao contar não bloqueia.
+    // guarda só a hora e a data "expiraEm". Apagar sozinho (TTL no campo
+    // expiraEm) exige o plano pago do Firebase; sem ele, os contadores
+    // (um por IP por hora, poucos bytes) ficam. Falha ao contar não bloqueia.
     const agora = Date.parse(fs.agora);
     const hora = new Date(agora).toISOString().slice(0, 13);
     const ipHash = (await sha256Hex(request.headers.get('CF-Connecting-IP') || 'sem-ip')).slice(0, 32);
