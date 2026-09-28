@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import { 
   initializeFirestore,
   persistentLocalCache,
@@ -38,14 +38,15 @@ console.log('🔥 Firebase Config Loaded:', {
 export const app = initializeApp(firebaseConfig);
 
 // App Check: prova, a cada chamada ao Firebase, que o pedido vem do app de
-// verdade (reCAPTCHA v3), e não de um script usando a chave pública.
+// verdade (reCAPTCHA Enterprise / Fraud Defense — o
+// reCAPTCHA v3 clássico foi descontinuado), e não de um script usando a chave pública.
 // Só liga quando a chave do site existir (VITE_RECAPTCHA_SITE_KEY no
 // Cloudflare). Depois de ver as métricas limpas no Console do Firebase,
 // ative "Aplicar" (enforce) para Firestore e Authentication.
 const CHAVE_RECAPTCHA = import.meta.env.VITE_RECAPTCHA_SITE_KEY as string | undefined;
 if (CHAVE_RECAPTCHA && typeof window !== 'undefined') {
   try {
-    initializeAppCheck(app, { provider: new ReCaptchaV3Provider(CHAVE_RECAPTCHA), isTokenAutoRefreshEnabled: true });
+    initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(CHAVE_RECAPTCHA), isTokenAutoRefreshEnabled: true });
   } catch (e) {
     console.warn('App Check não iniciou:', e);
   }
