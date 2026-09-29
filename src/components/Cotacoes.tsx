@@ -61,6 +61,24 @@ const AIBA_KEYWORDS: Record<string, RegExp> = {
   arroz: /arroz/i,
 };
 
+// CNA (cnabrasil.org.br/apicna/precos): NOME_PRODUTO exatamente como a
+// fonte publica (conferido na resposta real de 25/09/2026).
+const CNA_KEYWORDS: Record<string, RegExp> = {
+  boi_gordo: /^boi gordo$/i,
+  soja: /^soja$/i,
+  milho: /^milho$/i,
+  arroz: /^arroz$/i,
+  trigo: /^trigo/i,
+  algodao: /^algod[ãa]o$/i,
+  acucar: /^a[çc][úu]car$/i,
+  suinos: /^su[íi]no$/i,
+  cafe_arabica: /^caf[ée] ar[áa]bica$/i,
+  cafe_conilon: /^caf[ée] robusta$/i,
+  laranja: /^laranja/i,
+};
+
+interface LinhaCnaTela { produto: string; unidade: string; uf: string; praca: string; data: string; valor: number; variacaoSemanal: number | null; variacaoMensal: number | null; variacaoAnual: number | null }
+
 const PRODUCTS: ProductDef[] = [
   { id: 'boi_gordo', label: 'Boi Gordo', backendKey: 'boi_gordo', filter: /indicador do boi\b|\bboi gordo\b/i },
   { id: 'vaca', label: 'Vaca', backendKey: 'boi_gordo', filter: /indicador da vaca\b|vaca gorda/i },
@@ -441,6 +459,7 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
   // `dataReferencia`: data do levantamento publicada pela AIBA (item 7
   // da auditoria — antes NENHUMA linha vinha com data, e a tela mostrava
   // só " · -0,68%" com o separador solto onde deveria estar a data).
+  const [cnaData, setCnaData] = useState<{ rows: LinhaCnaTela[]; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [aibaData, setAibaData] = useState<{ rows: { produto: string; unidade: string; preco: string; variacaoPct: string; data: string }[]; dataReferencia?: string; sourceUrl?: string; fetchedAt?: string } | null>(null);
   const [datagroData, setDatagroData] = useState<{ precos: Record<string, string>; titulo: string | null; dataPublicada?: string | null; sourceUrl: string; fetchedAt: string } | null>(null);
   const [scotPracasData, setScotPracasData] = useState<{ pracas: any[]; estadosCobertos: string[]; fechamento: string | null; sourceUrl: string; fetchedAt: string } | null>(null);
@@ -560,6 +579,13 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
     fetch('/api/epagri-sc')
       .then(res => res.json())
       .then(json => { if (!json.error) setEpagriData(json); })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/cna-precos')
+      .then(res => res.json())
+      .then(json => { if (!json.error && Array.isArray(json.rows)) setCnaData(json); })
       .catch(() => {});
   }, []);
 
@@ -1479,6 +1505,41 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
                     </div>
                     {aibaAnomaly && <p className="text-[10px] text-red-600 font-semibold mt-1">⚠️ Valor fora da faixa esperada — confira a fonte.</p>}
                     {aibaData.sourceUrl && <VerFonte fonte="AIBA (Associação de Agricultores e Irrigantes da Bahia)" dataCotacao={row.data || aibaData.dataReferencia || null} dataHora={aibaData.fetchedAt ? new Date(aibaData.fetchedAt).toLocaleString('pt-BR') : undefined} url={aibaData.sourceUrl} />}
+                  </div>
+                );
+              })()}
+              {(() => {
+                // CNA: várias praças em vários estados. Com estado
+                // escolhido, mostra só as praças daquele estado; sem
+                // estado, mostra todas. Sem praça no estado = não mostra.
+                const keyword = CNA_KEYWORDS[produto];
+                if (!keyword || !cnaData) return null;
+                const uf = estado ? UF_POR_ESTADO[estado] : null;
+                const linhas: LinhaCnaTela[] = cnaData.rows.filter((r: LinhaCnaTela) => keyword.test(r.produto) && (!uf || r.uf === uf));
+                if (linhas.length === 0) return null;
+                const pct = (v: number | null) => v === null ? '—' : `${v > 0 ? '+' : ''}${v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+                const datas: string[] = Array.from(new Set<string>(linhas.map(r => r.data))).sort();
+                const dataRef = datas[datas.length - 1];
+                // Trigo e laranja têm dois tipos na CNA; unidade pode
+                // variar. Quando houver mais de um, cada linha mostra o seu.
+                const variosProdutos = new Set(linhas.map(r => r.produto)).size > 1;
+                const variasUnidades = new Set(linhas.map(r => r.unidade)).size > 1;
+                return (
+                  <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-2xl p-3">
+                    <p className="text-[10px] font-bold text-blue-800 dark:text-blue-200">📊 CNA (Confederação da Agricultura e Pecuária do Brasil) {variosProdutos ? '' : `— ${linhas[0].produto}`}</p>
+                    <p className="text-[9px] text-blue-700 dark:text-blue-300 mb-1">Preço do dia por praça · variação semanal / mensal{variasUnidades ? '' : ` · ${linhas[0].unidade}`}</p>
+                    <table className="w-full text-[11px] text-blue-900 dark:text-blue-100">
+                      <tbody>
+                        {linhas.map(r => (
+                          <tr key={`${r.uf}-${r.praca}-${r.produto}`} className="border-t border-blue-100 dark:border-blue-900">
+                            <td className="py-1 pr-2">{variosProdutos && <span className="font-semibold">{r.produto} · </span>}{r.praca} <span className="text-[9px] opacity-70">{r.uf}</span>{r.data !== dataRef && <span className="text-[9px] opacity-70"> · {formatarDataBR(r.data)}</span>}</td>
+                            <td className="py-1 pr-2 text-right font-bold whitespace-nowrap">{formatarPreco(r.valor)}{variasUnidades && <span className="block text-[9px] font-normal opacity-70">{r.unidade}</span>}</td>
+                            <td className="py-1 text-right text-[10px] whitespace-nowrap">{pct(r.variacaoSemanal)} / {pct(r.variacaoMensal)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {cnaData.sourceUrl && <VerFonte fonte="CNA — Preços de Commodities" dataCotacao={dataRef || null} dataHora={cnaData.fetchedAt ? new Date(cnaData.fetchedAt).toLocaleString('pt-BR') : undefined} url={cnaData.sourceUrl} />}
                   </div>
                 );
               })()}

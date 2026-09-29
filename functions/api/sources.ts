@@ -85,6 +85,11 @@ const FONTES: DefinicaoFonte[] = [
     extrair: (j) => ({ itens: j?.rows?.length || 0, dataPublicada: j?.rows?.[0]?.data || j?.dataReferencia || null }),
   },
   {
+    nome: 'CNA', tipo: 'mercado', cobertura: 'Praças em vários estados — boi, grãos, café, açúcar, suíno, laranja',
+    endpoint: '/api/cna-precos',
+    extrair: (j) => ({ itens: j?.rows?.length || 0, dataPublicada: j?.dataMaisRecente || null }),
+  },
+  {
     nome: 'Datagro (via Giro do Boi)', tipo: 'mercado', cobertura: 'Boi gordo — 10 estados',
     endpoint: '/api/datagro-girodoboi',
     extrair: (j) => ({ itens: Object.keys(j?.precos || {}).length, dataPublicada: j?.dataPublicada || null }),

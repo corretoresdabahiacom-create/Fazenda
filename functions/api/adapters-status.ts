@@ -72,7 +72,10 @@ export const DATAGRO_ADAPTER: AdapterInfo = {
   proximoPasso: 'Contratar o Datagro Markets e obter credenciais de API/feed junto à empresa.',
 };
 
-export const PREPARED_ADAPTERS: AdapterInfo[] = [CNA_ADAPTER, SCOT_GRANULAR_ADAPTER, DATAGRO_ADAPTER];
+// CNA saiu da lista em 29/09/2026: o endpoint interno foi capturado no
+// navegador (GET /apicna/precos, JSON público) e agora é consumido por
+// functions/api/cna-precos.ts. CNA_ADAPTER fica só como histórico.
+export const PREPARED_ADAPTERS: AdapterInfo[] = [SCOT_GRANULAR_ADAPTER, DATAGRO_ADAPTER];
 
 export const onRequestGet: PagesFunction = async () => {
   return new Response(JSON.stringify({

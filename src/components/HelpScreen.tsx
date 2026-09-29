@@ -329,7 +329,7 @@ const SECTIONS: Section[] = [
       `Encontrou algo errado? Avise pelo rodapé de qualquer tela, ou escreva para ${EMAIL_SUPORTE}. Cada aviso ajuda a corrigir mais rápido.`,
       'A plataforma, seus criadores, desenvolvedores e parceiros NÃO se responsabilizam por perdas, prejuízos ou decisões tomadas com base nas informações exibidas. O uso é por sua conta e risco.',
       'As informações do aplicativo são apoio à decisão, não aconselhamento profissional — não substituem avaliação de agrônomo, veterinário, contador, advogado ou consultor financeiro.',
-      'Os dados de mercado vêm de fontes públicas de terceiros (CEPEA/ESALQ, B3, Banco Central, Scot Consultoria, Datagro, IEA-SP, Incaper, AIBA, entre outras). Falhas, atrasos ou imprecisões nessas fontes aparecem no aplicativo sem que isso seja defeito do serviço.',
+      'Os dados de mercado vêm de fontes públicas de terceiros (CEPEA/ESALQ, B3, Banco Central, Scot Consultoria, Datagro, IEA-SP, Incaper, AIBA, CNA, entre outras). Falhas, atrasos ou imprecisões nessas fontes aparecem no aplicativo sem que isso seja defeito do serviço.',
       'Os Termos de Uso e a Política de Privacidade completos estão na tela de login, no link "Termos e Condições", e continuam valendo integralmente nesta versão de testes. Sempre que os Termos forem atualizados, o app mostra a nova versão e só continua depois de um novo aceite.',
     ],
   },
