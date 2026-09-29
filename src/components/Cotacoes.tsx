@@ -978,12 +978,13 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
           // As quatro consultas são assíncronas: enquanto nenhuma
           // respondeu, a tela não pode afirmar que ninguém está
           // publicando — seria uma afirmação falsa no primeiro render.
-          const respondeu = ieaData !== null || incaperData !== null || epagriData !== null || aibaData !== null;
+          const respondeu = ieaData !== null || incaperData !== null || epagriData !== null || aibaData !== null || cnaData !== null;
           const oficiaisComDado = [
             ieaData?.recebidosPelosProdutores?.length ? 'São Paulo (IEA-SP)' : null,
             incaperData?.precos?.length ? 'Espírito Santo (Incaper)' : null,
             (epagriData?.boiGordo || epagriData?.vacaGorda) ? 'Santa Catarina (Epagri/Cepa)' : null,
             aibaData?.rows?.length ? 'Bahia — grãos do Oeste (AIBA)' : null,
+            cnaData?.rows?.length ? 'Praças em vários estados (CNA)' : null,
           ].filter(Boolean) as string[];
           return (
             <p className="text-[10px] text-theme-secondary">

@@ -558,8 +558,8 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
   function selo(u: UserDirectoryEntry, sub?: Subscription) {
     const fase = trialPhase(sub);
     const texto = u.deleted ? 'Excluído'
-      : fase === 'free' ? `Teste ${DIAS_GRATIS} dias`
-      : fase === 'extended' ? 'Teste 7 dias'
+      : fase === 'free' ? 'Teste grátis'
+      : fase === 'extended' ? 'Teste estendido'
       : fase === 'vencido' ? 'Teste (vencido)'
       : sub?.status || '—';
     const cor = fase === 'vencido' ? 'bg-gray-200 text-gray-700' : (statusColor[sub?.status || ''] || 'bg-gray-100 text-gray-500');
