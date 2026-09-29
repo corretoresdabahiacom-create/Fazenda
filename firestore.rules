@@ -98,7 +98,7 @@ service cloud.firestore {
     // Transcrição de canceladaAindaComAcesso() em
     // shared/acessoAssinatura.ts: quem cancela mantém o acesso até o fim
     // do período já pago (último pagamento + 1 mês; fim da fatura no
-    // Stripe; ou o resto dos 10 dias de teste). Aqui "1 mês" vira 32
+    // Stripe; ou o resto dos 14 dias de teste). Aqui "1 mês" vira 32
     // dias e a comparação é pelo DIA escrito na data: o Mercado Pago
     // grava a hora local com fuso (ex. "...T21:00:00-04:00"), que em UTC
     // já é o dia seguinte. Com 32 dias a regra fica de 1 a 4 dias mais
@@ -112,7 +112,7 @@ service cloud.firestore {
         diaDoCampoAPartirDe(sub, 'lastPaymentDate', diaIso(request.time - duration.value(32, 'd')))
         || (sub.get('gateway', '') == 'stripe'
             && diaDoCampoAPartirDe(sub, 'currentPeriodEnd', diaIso(request.time)))
-        || diaDoCampoAPartirDe(sub, 'createdAt', diaIso(request.time - duration.value(10, 'd')))
+        || diaDoCampoAPartirDe(sub, 'createdAt', diaIso(request.time - duration.value(14, 'd')))
       );
     }
 
@@ -154,7 +154,7 @@ service cloud.firestore {
           && !diaDoCampoAPartirDe(sub, 'lastPaymentDate', diaIso(request.time - duration.value(36, 'd')))
           && sub.get('createdAt', '') is string
           && sub.get('createdAt', '').size() >= 10
-          && sub.get('createdAt', '').split('T')[0] < diaIso(request.time - duration.value(10, 'd'));
+          && sub.get('createdAt', '').split('T')[0] < diaIso(request.time - duration.value(14, 'd')); // DIAS_DE_TESTE
     }
 
     function diaIso(t) {

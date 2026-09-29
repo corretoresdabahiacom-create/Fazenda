@@ -13,7 +13,7 @@ import {
   CreditCard, CheckCircle2, AlertTriangle, XCircle, Gift, Bell, Wallet, Beef, CloudSun, Sparkles,
 } from 'lucide-react';
 import { format } from 'date-fns';
-import { canceladaAindaComAcesso, fimDoAcessoAposCancelamento } from '../../shared/acessoAssinatura';
+import { canceladaAindaComAcesso, fimDoAcessoAposCancelamento, DIAS_GRATIS, DIAS_DE_TESTE } from '../../shared/acessoAssinatura';
 
 // "R$ 29,90" (antes "R$ 29.90", com ponto).
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -129,14 +129,14 @@ export default function MinhaAssinatura({ uid }: { uid: string }) {
   // Em teste, só pagamento CONFIRMADO conta (e ele muda o status para
   // Ativa). Um id de checkout aberto e abandonado não é forma de pagamento.
   const hasPaymentMethodOnFile = false;
-  const inFreePhase = isTrial && trialDaysUsed < 3 && !hasPaymentMethodOnFile;
-  const inExtendedTrial = isTrial && trialDaysUsed >= 3 && !hasPaymentMethodOnFile;
-  const daysLeftFree = Math.max(0, 3 - trialDaysUsed);
-  const daysLeftExtended = Math.max(0, 10 - trialDaysUsed);
+  const inFreePhase = isTrial && trialDaysUsed < DIAS_GRATIS && !hasPaymentMethodOnFile;
+  const inExtendedTrial = isTrial && trialDaysUsed >= DIAS_GRATIS && !hasPaymentMethodOnFile;
+  const daysLeftFree = Math.max(0, DIAS_GRATIS - trialDaysUsed);
+  const daysLeftExtended = Math.max(0, DIAS_DE_TESTE - trialDaysUsed);
 
   let info = statusInfo[sub.status] || statusInfo[SubscriptionStatus.ATIVA];
   if (inFreePhase) {
-    info = { color: 'text-[var(--primary)] bg-[var(--primary-soft)] border-[var(--primary)]/30', icon: Gift, label: `Você está no seu teste grátis de 3 dias — restam ${daysLeftFree} dia(s), sem precisar de cartão.` };
+    info = { color: 'text-[var(--primary)] bg-[var(--primary-soft)] border-[var(--primary)]/30', icon: Gift, label: `Você está no seu teste grátis de ${DIAS_GRATIS} dias — restam ${daysLeftFree} dia(s), sem precisar de cartão.` };
   } else if (inExtendedTrial) {
     info = { color: 'text-amber-700 bg-amber-50 border-amber-200', icon: AlertTriangle, label: `Assine um plano para ganhar mais 7 dias de teste grátis, podendo cancelar a qualquer momento sem cobrança — restam ${daysLeftExtended} dia(s) para a conta passar a somente leitura (seus dados continuam disponíveis para consulta).` };
   }

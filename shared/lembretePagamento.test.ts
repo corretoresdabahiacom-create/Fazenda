@@ -6,7 +6,7 @@ const haDias = (n: number) => new Date(Date.parse(AGORA) - n * 86_400_000).toISO
 
 describe('Lembrete de pagamento', () => {
   it('teste vencido sem pagamento: primeiro lembrete', () => {
-    expect(proximoLembrete({ status: 'Teste', createdAt: haDias(11) }, AGORA)).toBe(1);
+    expect(proximoLembrete({ status: 'Teste', createdAt: haDias(15) }, AGORA)).toBe(1);
   });
 
   it('checkout aberto e abandonado também recebe (era o caso que ficava livre para sempre)', () => {
@@ -15,7 +15,7 @@ describe('Lembrete de pagamento', () => {
     expect(textoDoLembrete(sub, 1).mensagem).toContain('pagamento não foi confirmado');
   });
 
-  it('ainda dentro dos 10 dias: nada', () => {
+  it('ainda dentro dos 14 dias: nada', () => {
     expect(proximoLembrete({ status: 'Teste', createdAt: haDias(5) }, AGORA)).toBeNull();
   });
 

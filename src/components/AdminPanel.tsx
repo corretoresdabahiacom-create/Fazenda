@@ -28,7 +28,7 @@ import CotacoesManuais from './CotacoesManuais';
 import AdminFontesVerificadas from './AdminFontesVerificadas';
 import AdminBackup from './AdminBackup';
 import { authFetch } from '../lib/authFetch';
-import { testeVencido } from '../../shared/acessoAssinatura';
+import { testeVencido, DIAS_GRATIS, DIAS_DE_TESTE } from '../../shared/acessoAssinatura';
 import { correspondeAoFiltro, ufDeTexto } from './AdminNotificationsBanner';
 
 // Assinatura com o id do DOCUMENTO (subscriptions/{uid}). O webhook pode
@@ -247,7 +247,7 @@ function VisaoGeralTab({ users, subscriptions, appExpenses, erroDespesas }: {
 
   const countByStatus = (status: SubscriptionStatus) => subscriptions.filter(s => s.status === status).length;
   const active = countByStatus(SubscriptionStatus.ATIVA);
-  // O status continua "Teste" depois dos 10 dias — quem decide se venceu é
+  // O status continua "Teste" depois dos 14 dias — quem decide se venceu é
   // a mesma regra que o app e o Firestore aplicam (testeVencido).
   const trial = subscriptions.filter(s => emTeste(s) && !testeVencido(s)).length;
   const trialVencido = subscriptions.filter(s => emTeste(s) && testeVencido(s)).length;
@@ -275,7 +275,7 @@ function VisaoGeralTab({ users, subscriptions, appExpenses, erroDespesas }: {
     { label: 'Contas cadastradas (não desativadas)', value: totalUsers, icon: Users, color: 'text-blue-600 bg-blue-50' },
     { label: 'Abriram o app nos últimos 30 dias', value: acessaram30, icon: Users, color: 'text-blue-600 bg-blue-50' },
     { label: 'Assinaturas ativas', value: active, icon: CheckCircle2, color: 'text-green-600 bg-green-50' },
-    { label: 'Em teste grátis (no prazo de 10 dias)', value: trial, icon: ShieldAlert, color: 'text-amber-600 bg-amber-50' },
+    { label: `Em teste grátis (no prazo de ${DIAS_DE_TESTE} dias)`, value: trial, icon: ShieldAlert, color: 'text-amber-600 bg-amber-50' },
     { label: 'Teste vencido (somente leitura)', value: trialVencido, icon: ShieldOff, color: 'text-gray-600 bg-gray-100' },
     { label: 'Inadimplentes (atrasados)', value: overdue, icon: TrendingDown, color: 'text-red-600 bg-red-50' },
     { label: 'Cancelados', value: canceled, icon: X, color: 'text-gray-600 bg-gray-100' },
@@ -321,7 +321,7 @@ function VisaoGeralTab({ users, subscriptions, appExpenses, erroDespesas }: {
         Receita = valor do último pagamento aprovado de cada assinatura, quando a data dele cai neste mês, como informado
         pelo Mercado Pago, Stripe ou PayPal ao app. Estornos e taxas do meio de pagamento não são descontados.
         {' '}"Abriram o app" usa o registro de último acesso de cada conta, gravado quando o app abre com a conta conectada.
-        {' '}Teste vencido = status "Teste" criado há 10 dias ou mais, sem pagamento aprovado nos últimos 35 dias (a mesma regra que põe a conta em somente leitura).
+        {' '}Teste vencido = status "Teste" criado há {DIAS_DE_TESTE} dias ou mais, sem pagamento aprovado nos últimos 35 dias (a mesma regra que põe a conta em somente leitura).
       </p>
     </div>
   );
@@ -403,12 +403,12 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
   function trialPhase(sub?: Subscription): 'free' | 'extended' | 'vencido' | null {
     if (!emTeste(sub)) return null;
     // Mesma regra que põe a conta em somente leitura (o status não muda
-    // sozinho depois dos 10 dias).
+    // sozinho depois dos 14 dias).
     if (testeVencido(sub)) return 'vencido';
     const d = daysSince(sub!.createdAt);
     if (d === null) return null;
-    if (d < 3) return 'free';
-    if (d < 10) return 'extended';
+    if (d < DIAS_GRATIS) return 'free';
+    if (d < DIAS_DE_TESTE) return 'extended';
     return null;
   }
 
@@ -558,7 +558,7 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
   function selo(u: UserDirectoryEntry, sub?: Subscription) {
     const fase = trialPhase(sub);
     const texto = u.deleted ? 'Excluído'
-      : fase === 'free' ? 'Teste 3 dias'
+      : fase === 'free' ? `Teste ${DIAS_GRATIS} dias`
       : fase === 'extended' ? 'Teste 7 dias'
       : fase === 'vencido' ? 'Teste (vencido)'
       : sub?.status || '—';
@@ -627,7 +627,7 @@ function UsuariosTab({ users, subscriptions, adminEmail }: {
           <option value="todos">Todos os status</option>
           {Object.values(SubscriptionStatus).map(s => <option key={s} value={s}>{s}</option>)}
           <option value="excluido">Excluídos</option>
-          <option value="teste_3d">Em teste grátis (3 dias)</option>
+          <option value="teste_3d">Em teste grátis ({DIAS_GRATIS} dias)</option>
           <option value="teste_7d">Em teste estendido (7 dias)</option>
           <option value="teste_vencido">Teste vencido (somente leitura)</option>
           <option value="inativo_30">Inativo há 30+ dias</option>

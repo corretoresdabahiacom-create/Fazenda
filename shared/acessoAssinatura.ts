@@ -41,8 +41,10 @@ export interface AssinaturaParaAcesso {
   canceledBy?: string | null;
 }
 
-/** Dias de teste antes de exigir assinatura (3 grátis + 7 com cartão). */
-export const DIAS_DE_TESTE = 10;
+/** Dias de uso grátis, sem cartão (era 3 até 29/09/2026). */
+export const DIAS_GRATIS = 7;
+/** Dias de teste antes de exigir assinatura (7 grátis + 7 com cartão). */
+export const DIAS_DE_TESTE = DIAS_GRATIS + 7;
 
 /** Pagamento aprovado há menos que isto impede o teste de "vencer". */
 export const DIAS_PAGAMENTO_RECENTE = 35;
@@ -112,7 +114,7 @@ function somarUmMes(ms: number): number {
  *     do período da fatura paga. No Mercado Pago o mesmo campo recebe
  *     `auto_recurring.end_date`, que é o fim da assinatura inteira (pode
  *     ser daqui a anos), e por isso é ignorado;
- *   - o fim dos 10 dias de teste: quem cancela durante o teste fica com o
+ *   - o fim dos 14 dias de teste: quem cancela durante o teste fica com o
  *     que resta do teste que já tinha.
  * Todos esses campos são gravados pelo servidor (webhooks) ou na criação
  * da conta, e as regras do Firestore impedem o próprio usuário de

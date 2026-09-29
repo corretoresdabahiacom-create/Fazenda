@@ -17,13 +17,13 @@ const AGORA = '2026-09-22T12:00:00.000Z';
 const haDias = (n: number) => new Date(Date.parse(AGORA) - n * 86_400_000).toISOString();
 
 describe('Teste grátis', () => {
-  it('dentro dos 10 dias, acesso completo', () => {
-    expect(modoDeAcesso({ status: 'Teste', createdAt: haDias(9) }, AGORA)).toBe('completo');
+  it('dentro dos 14 dias, acesso completo', () => {
+    expect(modoDeAcesso({ status: 'Teste', createdAt: haDias(DIAS_DE_TESTE - 1) }, AGORA)).toBe('completo');
   });
 
-  it('no 10º dia já vence', () => {
+  it('no 14º dia já vence', () => {
     expect(testeVencido({ status: 'Teste', createdAt: haDias(DIAS_DE_TESTE) }, AGORA)).toBe(true);
-    expect(modoDeAcesso({ status: 'Teste', createdAt: haDias(10) }, AGORA)).toBe('somente_leitura');
+    expect(modoDeAcesso({ status: 'Teste', createdAt: haDias(DIAS_DE_TESTE) }, AGORA)).toBe('somente_leitura');
   });
 
   it('checkout aberto e abandonado (id no gateway, pagamento não confirmado) NÃO segura o teste', () => {
@@ -44,7 +44,7 @@ describe('Teste grátis', () => {
     expect(modoDeAcesso({ status: 'Teste', createdAt: haDias(200), lastPaymentDate: haDias(60) }, AGORA)).toBe('somente_leitura');
   });
 
-  it('dentro dos 10 dias, checkout pendente não muda nada: acesso completo', () => {
+  it('dentro dos 14 dias, checkout pendente não muda nada: acesso completo', () => {
     expect(modoDeAcesso(
       { status: 'Teste', createdAt: haDias(4), externalSubscriptionId: 'mp-pendente-123' },
       AGORA,
@@ -162,7 +162,7 @@ describe('Motivo mostrado ao usuário', () => {
     expect(motivoDoBloqueio({ status: 'Bloqueada' }, AGORA)).toContain('bloqueada');
     expect(motivoDoBloqueio({ status: 'Cancelada' }, AGORA)).toContain('cancelada');
     expect(motivoDoBloqueio({ status: 'Suspensa' }, AGORA)).toContain('suspensa');
-    expect(motivoDoBloqueio({ status: 'Teste', createdAt: haDias(12) }, AGORA)).toContain('teste terminou');
+    expect(motivoDoBloqueio({ status: 'Teste', createdAt: haDias(DIAS_DE_TESTE + 2) }, AGORA)).toContain('teste terminou');
   });
 
   it('não inventa motivo quando está tudo certo', () => {
@@ -218,7 +218,7 @@ describe('Cancelamento respeita o período já pago', () => {
 
   it('cancelou no meio do teste: fica com o resto do teste', () => {
     expect(modoDeAcesso({ status: 'Cancelada', createdAt: haDias(4) }, AGORA)).toBe('completo');
-    expect(modoDeAcesso({ status: 'Cancelada', createdAt: haDias(11) }, AGORA)).toBe('somente_leitura');
+    expect(modoDeAcesso({ status: 'Cancelada', createdAt: haDias(DIAS_DE_TESTE + 1) }, AGORA)).toBe('somente_leitura');
   });
 
   it('só Cancelada ganha o período: Suspensa e Bloqueada continuam somente leitura', () => {

@@ -133,6 +133,7 @@ import { APP_VERSAO, EM_BETA } from './lib/versao';
 import RodapeAviso from './components/RodapeAviso';
 import {
   modoDeAcesso, motivoDoBloqueio, telaLiberada, mostrarFaixaDePerfilLimitado, mostrarFaixasDeAssinatura, type ModoDeAcesso,
+  DIAS_GRATIS, DIAS_DE_TESTE,
 } from '../shared/acessoAssinatura';
 
 type View = 'dashboard' | 'payments' | 'expenses' | 'inventory' | 'animals' | 'pastures' | 'map' | 'tasks' | 'reports' | 'settings' | 'weighing' | 'nutrition';
@@ -784,6 +785,10 @@ export default function App() {
             </button>
           </div>
 
+          <p className="mt-4 text-center text-xs text-theme-secondary bg-[var(--primary)]/10 border border-[var(--primary)]/30 rounded-xl px-3 py-2">
+            🎁 <strong className="text-[var(--primary)]">{DIAS_GRATIS} dias grátis</strong> com acesso completo, sem cadastrar cartão. Veja os detalhes nos Termos e Condições de Uso.
+          </p>
+
           <div className="relative my-6">
             <div className="absolute inset-0 flex items-center">
               <div className="w-full border-t border-theme"></div>
@@ -823,7 +828,7 @@ export default function App() {
               onClick={() => setIsPlansOpen(true)}
               className="w-full flex items-center justify-center gap-3 bg-[var(--primary)]/10 border border-dashed border-[#2d6a4f]/50 hover:bg-[var(--primary)]/20 text-[var(--primary)] py-3.5 px-6 rounded-xl font-bold transition-all shadow-sm active:scale-95 text-xs cursor-pointer"
             >
-              Grátis por 3 dias — Ver Planos e Assinar
+              Grátis por {DIAS_GRATIS} dias — Ver Planos e Assinar
             </button>
           </div>
 
@@ -1150,10 +1155,10 @@ export default function App() {
     }
   };
 
-  // Novo fluxo de teste: 3 dias grátis sem precisar de cartão, depois um
-  // convite pra cadastrar pagamento e testar por mais 7 dias (10 no
-  // total). Pagamento confirmado muda o status para "Ativa"; enquanto
-  // estiver em "Teste", o prazo de 10 dias vale — mesmo com um checkout
+  // Fluxo de teste: DIAS_GRATIS (7) dias grátis sem cartão, depois um
+  // convite pra cadastrar pagamento e testar por mais 7 dias (DIAS_DE_TESTE
+  // = 14 no total). Pagamento confirmado muda o status para "Ativa"; enquanto
+  // estiver em "Teste", o prazo de 14 dias vale — mesmo com um checkout
   // aberto no gateway (ver testeVencido em shared/acessoAssinatura.ts).
   const trialDaysUsed = mySubscription?.status === SubscriptionStatus.TRIAL
     ? Math.floor((Date.now() - dataLocal(mySubscription.createdAt).getTime()) / (1000 * 60 * 60 * 24))
@@ -1193,7 +1198,7 @@ export default function App() {
       />
     );
   }
-  const inExtendedTrialWindow = trialDaysUsed >= 3 && trialDaysUsed < 10 && !hasPaymentMethodOnFile;
+  const inExtendedTrialWindow = trialDaysUsed >= DIAS_GRATIS && trialDaysUsed < DIAS_DE_TESTE && !hasPaymentMethodOnFile;
 
   return (
     <div
@@ -1574,7 +1579,7 @@ export default function App() {
           {!isBootstrapAdmin && !somenteLeitura && inExtendedTrialWindow && faixasDeAssinatura && (
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-4 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-xs text-amber-800 font-semibold">
-                🎁 Seus 3 dias grátis acabaram. O acesso completo continua até o 10º dia do teste — faltam {10 - trialDaysUsed} dia(s). Para a conta não passar a somente leitura depois disso, assine um plano: a primeira mensalidade só é cobrada no fim do teste e dá para cancelar antes sem pagar nada (seus dados continuam disponíveis para consulta de qualquer forma).
+                🎁 Seus {DIAS_GRATIS} dias grátis acabaram. O acesso completo continua até o {DIAS_DE_TESTE}º dia do teste — faltam {DIAS_DE_TESTE - trialDaysUsed} dia(s). Para a conta não passar a somente leitura depois disso, assine um plano: a primeira mensalidade só é cobrada no fim do teste e dá para cancelar antes sem pagar nada (seus dados continuam disponíveis para consulta de qualquer forma).
               </p>
               <button onClick={() => setActiveView('minha-assinatura')} className="text-xs font-bold text-amber-800 underline shrink-0">
                 Assinar plano

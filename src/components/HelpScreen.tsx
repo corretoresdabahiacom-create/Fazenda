@@ -227,9 +227,9 @@ const SECTIONS: Section[] = [
     icon: CreditCard,
     title: 'Minha Assinatura',
     content: [
-      'Toda conta nova tem 3 dias de acesso completo e grátis, sem precisar cadastrar nenhum pagamento.',
-      'Depois dos 3 dias, esta tela convida você a assinar um plano para ganhar mais 7 dias de teste (10 no total) — nesses 7 dias você pode cancelar a qualquer momento sem pagar nada. Se não cancelar até lá, a primeira mensalidade é debitada automaticamente.',
-      'Se os 10 dias passarem sem uma forma de pagamento cadastrada, a conta passa a somente leitura: tudo o que você cadastrou continua visível e exportável, mas não dá para cadastrar nem alterar nada, e as telas de Cotações e Consultor Rural IA ficam fechadas até você assinar um plano. Isso vale também para quem abriu o pagamento e não concluiu: sem pagamento confirmado, o prazo do teste vale normalmente. Nesse caso você recebe um lembrete no app (e no celular, se ativou as notificações) — no máximo 3, com uma semana de intervalo.',
+      'Toda conta nova tem 7 dias de acesso completo e grátis, sem precisar cadastrar nenhum pagamento.',
+      'Depois dos 7 dias, esta tela convida você a assinar um plano para ganhar mais 7 dias de teste (14 no total) — nesses 7 dias você pode cancelar a qualquer momento sem pagar nada. Se não cancelar até lá, a primeira mensalidade é debitada automaticamente.',
+      'Se os 14 dias passarem sem uma forma de pagamento cadastrada, a conta passa a somente leitura: tudo o que você cadastrou continua visível e exportável, mas não dá para cadastrar nem alterar nada, e as telas de Cotações e Consultor Rural IA ficam fechadas até você assinar um plano. Isso vale também para quem abriu o pagamento e não concluiu: sem pagamento confirmado, o prazo do teste vale normalmente. Nesse caso você recebe um lembrete no app (e no celular, se ativou as notificações) — no máximo 3, com uma semana de intervalo.',
       'Mostra seu plano atual, valor mensal, data de validade e último pagamento, além de recomendar os outros planos disponíveis.',
       'Você pode cancelar sua assinatura a qualquer momento por aqui. A cobrança é cancelada na hora no meio de pagamento (Mercado Pago, Stripe ou PayPal), e o acesso completo continua até o fim do período já pago (a tela mostra a data); só depois a conta passa a somente leitura.',
       'Se sua conta ficar "Suspensa" ou "Bloqueada" pelo administrador, ela também passa a somente leitura (sem Cotações e Consultor Rural IA) até a situação ser regularizada.',
@@ -280,7 +280,7 @@ const SECTIONS: Section[] = [
     title: 'Painel Admin (visível só para administradores)',
     content: [
       '"Visão Geral" mostra usuários ativos, assinaturas por status, receita e despesas do aplicativo.',
-      '"Usuários" lista todas as contas, com busca, filtro por status (incluindo teste grátis 3 dias, teste estendido 7 dias, e inatividade de 30/60/90 dias), e botões para ativar, suspender, bloquear, cancelar ou excluir qualquer uma. O botão "Sincronizar todos os usuários do Firebase" traz de uma vez todas as contas já cadastradas, mesmo as que nunca apareceram na lista antes.',
+      '"Usuários" lista todas as contas, com busca, filtro por status (incluindo teste grátis 7 dias, teste estendido 7 dias, e inatividade de 30/60/90 dias), e botões para ativar, suspender, bloquear, cancelar ou excluir qualquer uma. O botão "Sincronizar todos os usuários do Firebase" traz de uma vez todas as contas já cadastradas, mesmo as que nunca apareceram na lista antes.',
       '"Notificações" envia avisos para todos os usuários, para um usuário específico, ou filtrado por cidade, região ou mês de aniversário — chegam tanto dentro do app quanto por notificação push (se configurada).',
       '"Publicidade" cadastra os anúncios do carrossel exibido no Painel dos usuários — banner com imagem (upload direto, comprimida automaticamente), vídeo, texto, texto com link ou imagem com link.',
       '"Despesas do App" é um registro manual dos custos do próprio negócio (hospedagem, taxas etc.), usado para calcular o resultado financeiro do aplicativo.',
