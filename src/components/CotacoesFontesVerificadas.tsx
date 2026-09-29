@@ -25,6 +25,8 @@ import {
 export const LIMITE_COTACOES_PUBLICAS = 500;
 import { ufDeTexto } from './AdminNotificationsBanner';
 import { useHistoricoPublico, GraficoHistoricoFonte } from './HistoricoCotacaoFonte';
+import { fimPublicacaoFonte, estaPublicado, textoFimPublicacao, DIAS_PUBLICACAO } from '../../shared/validadePublicacao';
+import { useAgoraPublicacao } from '../lib/usePublicacao';
 
 const sel = 'w-full px-2.5 py-2 rounded-xl border border-theme bg-theme-card text-theme-primary text-xs';
 const rot = 'block text-[10px] font-bold text-theme-secondary uppercase mb-0.5';
@@ -47,8 +49,12 @@ export default function CotacoesFontesVerificadas() {
   useEffect(() => {
     if (!logado) return;
     // Só as ativas (as regras não deixam o público ler excluídas), as mais
-    // recentes primeiro, com teto — não baixa a coleção inteira.
-    const q = query(collection(db, 'cotacoesFonte'), where('ativa', '==', true), orderBy('atualizadoEm', 'desc'), limit(LIMITE_COTACOES_PUBLICAS));
+    // recentes primeiro, com teto — não baixa a coleção inteira. E só as
+    // mexidas nos últimos 8 dias: um preço fica no ar no máximo 7 dias
+    // (shared/validadePublicacao.ts), então nada mais velho pode estar no
+    // ar. O corte exato (23:59:59 do 7º dia) é feito logo abaixo.
+    const corte = new Date(Date.now() - (DIAS_PUBLICACAO + 1) * 86_400_000).toISOString();
+    const q = query(collection(db, 'cotacoesFonte'), where('ativa', '==', true), where('atualizadoEm', '>=', corte), orderBy('atualizadoEm', 'desc'), limit(LIMITE_COTACOES_PUBLICAS));
     const u1 = onSnapshot(q, s => {
       setCotacoes(s.docs.map(d => ({ ...(d.data() as CotacaoFonte), id: d.id })).filter(c => !c.excluidoEm));
       setNoLimite(s.size >= LIMITE_COTACOES_PUBLICAS);
@@ -62,10 +68,15 @@ export default function CotacoesFontesVerificadas() {
 
   const uf = (e: string) => ufDeTexto(e) || e;
 
+  // Prazo de publicação: passado o 7º dia, o preço some — inclusive com a
+  // tela aberta (o relógio re-renderiza no instante do vencimento).
+  const agora = useAgoraPublicacao(cotacoes.map(fimPublicacaoFonte));
+  const noAr = useMemo(() => cotacoes.filter(c => estaPublicado(fimPublicacaoFonte(c), agora)), [cotacoes, agora]);
+
   // Opções dos filtros saem das cotações que existem (nada de opção vazia).
   const opcoes = useMemo(() => {
     const produtos = new Map<string, string>(), estados = new Set<string>(), pracas = new Map<string, string>(), empresas = new Map<string, string>();
-    for (const c of cotacoes) {
+    for (const c of noAr) {
       // Empresa escondida pelo filtro de status não vira opção (escolhê-la
       // daria uma lista vazia).
       if (!f.incluirNaoVerificadas && !empresaAtiva(c.empresaId, publicas)) continue;
@@ -76,16 +87,16 @@ export default function CotacoesFontesVerificadas() {
     }
     const ord = (m: Map<string, string>) => [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]));
     return { produtos: ord(produtos), estados: [...estados].sort(), pracas: ord(pracas), empresas: ord(empresas) };
-  }, [cotacoes, publicas, f.estado, f.incluirNaoVerificadas, f.regiao]);
+  }, [noAr, publicas, f.estado, f.incluirNaoVerificadas, f.regiao]);
 
-  const filtradas = useMemo(() => filtrarCotacoesFonte(cotacoes, f, publicas), [cotacoes, f, publicas]);
+  const filtradas = useMemo(() => filtrarCotacoesFonte(noAr, f, publicas), [noAr, f, publicas]);
   const resumo = useMemo(() => mediasParaPublico(filtradas, f), [filtradas, f]);
   const grupos = resumo.disponivel ? resumo.grupos : [];
   const cotGrafico = filtradas.find(c => c.id === graficoDe) || null;
   const { versoes, erro: erroHistorico } = useHistoricoPublico(cotGrafico ? cotGrafico.id : null, cotGrafico?.versao ?? 0);
 
   // Nada publicado ainda e sem erro (ou sem login): não ocupa a tela.
-  if (!logado || (!carregando && !erro && cotacoes.length === 0)) return null;
+  if (!logado || (!carregando && !erro && noAr.length === 0)) return null;
 
   const set = <K extends keyof FiltrosCotacaoFonte>(k: K, v: FiltrosCotacaoFonte[K]) => setF(prev => ({ ...prev, [k]: v }));
   const filtrosAtivos = JSON.stringify(f) !== JSON.stringify(FILTROS_VAZIOS);
@@ -258,7 +269,7 @@ export default function CotacoesFontesVerificadas() {
                           {c.fobCif !== 'NAO_INFORMADO' && <p className="text-xs text-theme-secondary">{ROTULO_FOB_CIF[c.fobCif]}</p>}
                           {c.inspecao !== 'NAO_INFORMADO' && <p className="text-xs text-theme-secondary">{c.inspecao === 'NAO_SE_APLICA' ? 'Inspeção: não se aplica' : ROTULO_INSPECAO[c.inspecao]}</p>}
                           <p className="text-xs text-theme-secondary">Fonte: {pub?.nomeFantasia || c.empresaNome}{pub ? ` (${rotuloTipo(pub.tipo)})` : ''}</p>
-                          <p className="text-[11px] text-theme-secondary">Atualizado em {dataHoraBR(c.atualizadoEm)}</p>
+                          <p className="text-[11px] text-theme-secondary">Publicado em {dataHoraBR(c.publicadoEm || c.atualizadoEm)} · no ar até {textoFimPublicacao(fimPublicacaoFonte(c)!)}</p>
                           {c.observacao && <p className="text-[11px] text-theme-secondary italic">{c.observacao}</p>}
                           {pub?.verificada === true
                             ? <p className="text-xs font-bold text-green-700 dark:text-green-400">✓ Fonte verificada</p>

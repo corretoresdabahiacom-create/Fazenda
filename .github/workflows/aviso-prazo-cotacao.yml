@@ -1,0 +1,48 @@
+name: Aviso de prazo das cotacoes das fontes
+
+# Todo dia de manha, avisa a fonte (no app e por push) quando comeca o
+# ULTIMO DIA UTIL do prazo de 7 dias de um preco dela. Regra em
+# shared/validadePublicacao.ts e shared/avisoPrazoCotacao.ts; o painel da
+# fonte ja mostra o aviso desde a 00:00 desse dia.
+#
+# PRECISA dos mesmos tres segredos do lembrete de pagamento:
+#   FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY
+
+on:
+  schedule:
+    # 10:00 UTC = 07:00 em Brasilia: inicio do dia util, sem acordar ninguem
+    # de madrugada. O GitHub pode atrasar alguns minutos.
+    - cron: '0 10 * * *'
+  workflow_dispatch:
+    inputs:
+      simular:
+        description: 'So listar quem receberia, sem enviar nada'
+        type: boolean
+        default: true
+
+concurrency:
+  group: aviso-prazo-cotacao
+  cancel-in-progress: false
+
+jobs:
+  avisar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Enviar avisos
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_CLIENT_EMAIL: ${{ secrets.FIREBASE_CLIENT_EMAIL }}
+          FIREBASE_PRIVATE_KEY: ${{ secrets.FIREBASE_PRIVATE_KEY }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.simular }}" = "true" ]; then
+            npx tsx scripts/aviso-prazo-cotacao.ts --simular
+          else
+            npx tsx scripts/aviso-prazo-cotacao.ts
+          fi

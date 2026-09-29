@@ -1034,3 +1034,87 @@ describe('Equipe pelo gerente, permissão por pessoa, troca de e-mail e sessões
     expect((await chamar(cotacoesPost, { acao: 'sessao', evento: 'OUTRO' })).status).toBe(400);
   });
 });
+
+// ====================================================================
+describe('Prazo de publicação de 7 dias (fontes)', () => {
+  const VELHO = '2020-01-06T11:00:00.000Z';
+  const envelhecer = (id: string) => semear(`cotacoesFonte/${id}`, { ...ler(`cotacoesFonte/${id}`)!, publicadoEm: VELHO, atualizadoEm: VELHO });
+
+  it('criar e alterar gravam publicadoEm (alterar renova o prazo)', async () => {
+    const { corpo } = await criarComo('uA');
+    const id = corpo.cotacao.id;
+    expect(ler(`cotacoesFonte/${id}`)!.publicadoEm).toBe(ler(`cotacoesFonte/${id}`)!.criadoEm);
+    envelhecer(id);
+    comoUsuario('uA');
+    expect((await chamar(cotacoesPost, { acao: 'atualizar', cotacaoId: id, dados: { precoVista: 301 } })).status).toBe(200);
+    expect(ler(`cotacoesFonte/${id}`)!.publicadoEm).not.toBe(VELHO);
+  });
+
+  it('"confirmar preço" renova sem mudar o preço, com versão e auditoria próprias', async () => {
+    const { corpo } = await criarComo('uA');
+    const id = corpo.cotacao.id;
+    envelhecer(id);
+    comoUsuario('uA');
+    const r = await chamar(cotacoesPost, { acao: 'republicar', cotacaoId: id });
+    expect(r.status).toBe(200);
+    const c = ler(`cotacoesFonte/${id}`)!;
+    expect(c.publicadoEm).not.toBe(VELHO);
+    expect(c.precoVista).toBe(300);
+    expect(c.versao).toBe(2);
+    expect(ler(`cotacoesFonte/${id}/versoes/2`)).toMatchObject({ operacao: 'REPUBLICACAO', alteracoes: [] });
+    expect(tipos()).toContain('PRICE_REPUBLISHED');
+  });
+
+  it('confirmar preço de outra empresa é negado; de cotação excluída, recusado', async () => {
+    const { corpo } = await criarComo('uA');
+    const id = corpo.cotacao.id;
+    comoUsuario('uB');
+    expect((await chamar(cotacoesPost, { acao: 'republicar', cotacaoId: id })).status).toBe(403);
+    comoUsuario('uA');
+    await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Preço errado' });
+    expect((await chamar(cotacoesPost, { acao: 'republicar', cotacaoId: id })).status).toBe(409);
+  });
+
+  it('excluir e restaurar NÃO renovam o prazo', async () => {
+    const { corpo } = await criarComo('uA');
+    const id = corpo.cotacao.id;
+    envelhecer(id);
+    comoUsuario('uA');
+    await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Preço errado' });
+    await chamar(cotacoesPost, { acao: 'restaurar', cotacaoId: id, motivo: 'Estava certo' });
+    expect(ler(`cotacoesFonte/${id}`)!.publicadoEm).toBe(VELHO);
+  });
+
+  it('cotação antiga sem publicadoEm: restaurar guarda a data que valia (atualizadoEm)', async () => {
+    const { corpo } = await criarComo('uA');
+    const id = corpo.cotacao.id;
+    const { publicadoEm: _p, ...semCampo } = ler(`cotacoesFonte/${id}`)!;
+    semear(`cotacoesFonte/${id}`, { ...semCampo, atualizadoEm: VELHO });
+    comoUsuario('uA');
+    await chamar(cotacoesPost, { acao: 'excluir', cotacaoId: id, motivo: 'Preço errado' });
+    expect(ler(`cotacoesFonte/${id}`)!.publicadoEm).toBe(VELHO);
+  });
+
+  it('histórico público some quando o prazo termina', async () => {
+    const { corpo } = await criarComo('uA');
+    const id = corpo.cotacao.id;
+    envelhecer(id);
+    comoUsuario('qualquer');
+    const { onRequestPost: historicoPost } = await import('./historico-cotacao');
+    expect((await chamar(historicoPost, { cotacaoId: id })).status).toBe(404);
+  });
+});
+
+describe('Quem recebe o aviso do último dia útil', () => {
+  it('publicadoPorUid = quem publicou; correção do admin não troca o destinatário', async () => {
+    const { corpo } = await criarComo('uA');
+    const id = corpo.cotacao.id;
+    expect(ler(`cotacoesFonte/${id}`)!.publicadoPorUid).toBe('uA');
+    comoAdmin();
+    expect((await chamar(cotacoesPost, { acao: 'atualizar', cotacaoId: id, dados: { precoVista: 305 }, motivo: 'Correção do admin' })).status).toBe(200);
+    expect(ler(`cotacoesFonte/${id}`)!.publicadoPorUid).toBe('uA');
+    comoAdmin();
+    expect((await chamar(cotacoesPost, { acao: 'republicar', cotacaoId: id, motivo: 'Confirmado por telefone' })).status).toBe(200);
+    expect(ler(`cotacoesFonte/${id}`)!.publicadoPorUid).toBe('uA');
+  });
+});

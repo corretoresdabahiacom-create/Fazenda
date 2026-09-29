@@ -18,6 +18,8 @@ import { safeUrl } from '../lib/safeUrl';
 import { mencionaNome, mencionaUf } from '../lib/estadoMatch';
 import { dataDaTabela, dataParaIso, formatarDataBR, isLinhaRodape, resumirAtualidadeTabelas } from '../lib/dataCotacao';
 import { formatarPreco, precoComUnidade, precoTextoComMoeda, unidadeSemMoeda } from '../lib/formatoPreco';
+import { fimPublicacaoManual, estaPublicado } from '../../shared/validadePublicacao';
+import { useAgoraPublicacao } from '../lib/usePublicacao';
 import AdCarousel from './AdCarousel';
 import { authFetch } from '../lib/authFetch';
 import CotacoesFontesVerificadas from './CotacoesFontesVerificadas';
@@ -465,6 +467,9 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
   const [scotPracasData, setScotPracasData] = useState<{ pracas: any[]; estadosCobertos: string[]; fechamento: string | null; sourceUrl: string; fetchedAt: string } | null>(null);
   const [cooperfeiraData, setCooperfeiraData] = useState<{ praca: string; estado: string; preco: string; unidade: string; dataPublicacao?: string | null; sourceUrl: string; fetchedAt: string; aviso: string } | null>(null);
   const [precosManuais, setPrecosManuais] = useState<any[]>([]);
+  // Preço manual do Admin fica 7 dias no ar (shared/validadePublicacao.ts);
+  // o relógio re-renderiza no instante em que o próximo vence.
+  const agoraManuais = useAgoraPublicacao(precosManuais.map(fimPublicacaoManual));
   const [produtosManuais, setProdutosManuais] = useState<any[]>([]);
   const [localizacoesManuais, setLocalizacoesManuais] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1088,7 +1093,8 @@ export default function Cotacoes({ defaultRegion }: { defaultRegion?: string }) 
             if (produtoManual) {
               const locaisDoEstado = localizacoesManuais.filter((l: any) => l.estado === estadoEfetivo);
               const idsLocaisDoEstado = new Set(locaisDoEstado.map((l: any) => l.id));
-              let candidatos = precosManuais.filter((p: any) => p.produtoId === produtoManual.id && idsLocaisDoEstado.has(p.localizacaoId));
+              let candidatos = precosManuais.filter((p: any) => p.produtoId === produtoManual.id && idsLocaisDoEstado.has(p.localizacaoId)
+                && estaPublicado(fimPublicacaoManual(p), agoraManuais));
               if (cidade) {
                 const termo = cidade.toLowerCase();
                 const comCidade = candidatos.filter((p: any) => {

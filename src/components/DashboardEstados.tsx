@@ -25,6 +25,8 @@ import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firesto
 import { db } from '../lib/firebase';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { isAdminEmail } from '../../shared/adminEmails';
+import { fimPublicacaoManual, estaPublicado, textoFimPublicacao, DIAS_PUBLICACAO } from '../../shared/validadePublicacao';
+import { useAgoraPublicacao } from '../lib/usePublicacao';
 import '../styles/bandeirasEstados.css';
 import { formatarDataBR } from '../lib/dataCotacao';
 import { avisoDeDatas } from '../lib/avisoDatas';
@@ -129,7 +131,7 @@ function vazio(): FormularioAdminEstado {
 
 function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFechar }: {
   estadoNome: string;
-  itensManuais: { precoId: string; produtoId: string; produtoNome: string; icone: string; localizacaoId: string; praca: string; preco: number; unidade: string; prazoDias: number; tipoNegocio: string; dataCotacao?: string | null }[];
+  itensManuais: { precoId: string; produtoId: string; produtoNome: string; icone: string; localizacaoId: string; praca: string; preco: number; unidade: string; prazoDias: number; tipoNegocio: string; dataCotacao?: string | null; fimPublicacao: number | null; noAr: boolean }[];
   abrirComProduto?: any;
   onFechar: () => void;
 }) {
@@ -186,6 +188,8 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
         produtoId, localizacaoId,
         preco: Number(form.preco), unidade: form.unidade, prazoDias: form.prazoDias, tipoNegocio: form.tipoNegocio,
         dataCotacao: form.dataCotacao, atualizadoEm: agora,
+        // Salvar publica de novo: 7 dias no ar (shared/validadePublicacao.ts).
+        publicadoEm: agora,
       };
       // Bug real corrigido: "criadoEm: undefined" (ao editar) faz o
       // Firestore rejeitar o setDoc inteiro — ele nunca aceita
@@ -239,7 +243,10 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
                   a moeda que já vem na unidade. */}
               {(() => {
                 const { preco, unidade } = precoComUnidade(item.preco, item.unidade, 'BRL');
-                return <span>{item.icone} {item.produtoNome} — {item.praca}: <strong>{preco}</strong> {unidade} ({item.prazoDias === 0 ? 'à vista' : `${item.prazoDias}d`}{item.tipoNegocio !== 'nao_informado' ? `, ${item.tipoNegocio}` : ''}) · {formatarDataBR(item.dataCotacao) || 'sem data'}</span>;
+                return <span>{item.icone} {item.produtoNome} — {item.praca}: <strong>{preco}</strong> {unidade} ({item.prazoDias === 0 ? 'à vista' : `${item.prazoDias}d`}{item.tipoNegocio !== 'nao_informado' ? `, ${item.tipoNegocio}` : ''}) · {formatarDataBR(item.dataCotacao) || 'sem data'}
+                  {' · '}{item.noAr && item.fimPublicacao
+                    ? <span className="text-green-700 dark:text-green-400">no ar até {textoFimPublicacao(item.fimPublicacao)}</span>
+                    : <span className="text-amber-700 dark:text-amber-400 font-semibold">fora do ar — edite com a data de hoje para publicar</span>}</span>;
               })()}
               <div className="flex gap-1 shrink-0 ml-2">
                 <button onClick={() => abrirEdicao(item)} className="p-1 hover:bg-theme-secondary rounded"><Edit3 size={12} /></button>
@@ -281,6 +288,18 @@ function PainelAdminDoEstado({ estadoNome, itensManuais, abrirComProduto, onFech
               className="mt-0.5 w-full px-3 py-1.5 text-xs border border-theme rounded-lg bg-theme-card text-theme-primary"
             />
           </label>
+          {(() => {
+            const fim = fimPublicacaoManual({ publicadoEm: new Date().toISOString(), dataCotacao: form.dataCotacao });
+            if (!fim) return null;
+            const noAr = estaPublicado(fim, Date.now());
+            return (
+              <p className={`text-[10px] ${noAr ? 'text-theme-secondary' : 'text-amber-700 dark:text-amber-400 font-semibold'}`}>
+                {noAr
+                  ? `Ao salvar, fica no ar até ${textoFimPublicacao(fim)} (${DIAS_PUBLICACAO} dias contando a data da cotação).`
+                  : `Com esta data o preço já nasce fora do ar (mais de ${DIAS_PUBLICACAO} dias). Use a data de hoje para publicar.`}
+              </p>
+            );
+          })()}
           <div className="grid grid-cols-2 gap-2">
             <input type="number" value={form.prazoDias} onChange={e => setForm({ ...form, prazoDias: Number(e.target.value) })} placeholder="Prazo (dias, 0=à vista)" className="px-3 py-1.5 text-xs border border-theme rounded-lg bg-theme-card text-theme-primary placeholder:text-theme-secondary" />
             <select value={form.tipoNegocio} onChange={e => setForm({ ...form, tipoNegocio: e.target.value as any })} className="px-3 py-1.5 text-xs border border-theme rounded-lg bg-theme-card text-theme-primary">
@@ -528,6 +547,8 @@ function PainelEstado({ estado, onFechar, locaisBrutos, produtosBrutos, precosBr
   const [itensManuaisDetalhados, setItensManuaisDetalhados] = useState<any[]>([]);
   const [mostrarAdmin, setMostrarAdmin] = useState(false);
   const [produtoParaEditar, setProdutoParaEditar] = useState<any>(null);
+  // Preço manual fica 7 dias no ar; o relógio re-renderiza no vencimento.
+  const agora = useAgoraPublicacao(precosBrutos.map(fimPublicacaoManual));
 
   // Combina as três fontes sempre que qualquer uma mudar.
   useEffect(() => {
@@ -544,12 +565,16 @@ function PainelEstado({ estado, onFechar, locaisBrutos, produtosBrutos, precosBr
       if (!local) continue;
       const produto = produtosPorId.get(p.produtoId);
       if (!produto) continue;
+      const fimPublicacao = fimPublicacaoManual(p);
+      const noAr = estaPublicado(fimPublicacao, agora);
 
       // Normaliza o identificador na leitura, a partir do nome do
       // produto — faz os preços salvos com o id antigo
       // ("prod_boi_gordo") continuarem aparecendo.
       const idNormalizado = idCanonicoDoProduto(produto.nome);
-      encontrados.set(idNormalizado, { id: `manual_${idNormalizado}`, label: produto.nome, icone: produto.icone || '📦' });
+      // Fora do ar (passou o 7º dia): some da lista pública; o admin
+      // continua vendo no painel de edição, marcado "fora do ar".
+      if (noAr) encontrados.set(idNormalizado, { id: `manual_${idNormalizado}`, label: produto.nome, icone: produto.icone || '📦' });
       detalhados.push({
         precoId: p.id, produtoId: idNormalizado, produtoNome: produto.nome, icone: produto.icone || '📦',
         localizacaoId: p.localizacaoId, praca: local.local, preco: p.preco, unidade: p.unidade,
@@ -558,12 +583,13 @@ function PainelEstado({ estado, onFechar, locaisBrutos, produtosBrutos, precosBr
         // Sem isso a linha do preço manual aparecia com "não informada"
         // na coluna Data, mesmo tendo a data que o admin digitou.
         dataCotacao: p.dataCotacao || null,
+        fimPublicacao, noAr,
       });
     }
 
     setPrecosManuaisEstado(Array.from(encontrados.values()));
     setItensManuaisDetalhados(detalhados);
-  }, [locaisBrutos, produtosBrutos, precosBrutos, estado.nome]);
+  }, [locaisBrutos, produtosBrutos, precosBrutos, estado.nome, agora]);
 
   // Busca os produtos do estado escolhido. Só um painel existe por vez,
   // então nunca são 27 buscas de uma vez.
@@ -740,7 +766,7 @@ function PainelEstado({ estado, onFechar, locaisBrutos, produtosBrutos, precosBr
                   produtoId={p.id.replace('manual_', '')}
                   produtoLabel={p.label}
                   estado={estado.nome}
-                  itensManuaisDoProduto={itensManuaisDetalhados.filter(item => item.produtoId === p.id.replace('manual_', ''))}
+                  itensManuaisDoProduto={itensManuaisDetalhados.filter(item => item.noAr && item.produtoId === p.id.replace('manual_', ''))}
                 />
               )}
             </div>

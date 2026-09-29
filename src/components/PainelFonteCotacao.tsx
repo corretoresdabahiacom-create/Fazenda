@@ -11,7 +11,7 @@
 import type { FormEvent } from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
-import { BadgeCheck, Plus, Edit3, Trash2, History, RotateCcw, AlertTriangle, X } from 'lucide-react';
+import { BadgeCheck, Plus, Edit3, Trash2, History, RotateCcw, AlertTriangle, X, CalendarCheck } from 'lucide-react';
 import { sendEmailVerification } from 'firebase/auth';
 import { db, auth } from '../lib/firebase';
 import { fonteCotacoes, ErroFontesApi, type MinhaEmpresaFonte, type RespostaGravarCotacao } from '../lib/fontesApi';
@@ -31,6 +31,8 @@ import { ufDeTexto } from './AdminNotificationsBanner';
 import { useVersoesCotacao, ListaVersoesFonte } from './HistoricoCotacaoFonte';
 import ModalFonte from './ModalFonte';
 import EquipeFonte from './EquipeFonte';
+import { fimPublicacaoFonte, estaPublicado, textoFimPublicacao, DIAS_PUBLICACAO, noUltimoDiaUtil, ultimoDiaUtilDoPrazo, inicioDoDiaEmBrasilia } from '../../shared/validadePublicacao';
+import { useAgoraPublicacao } from '../lib/usePublicacao';
 
 const campo = 'w-full px-3 py-2 rounded-xl border border-theme bg-theme-card text-theme-primary text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]';
 const rotulo = 'block text-xs font-bold text-theme-secondary mb-1';
@@ -86,6 +88,14 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
   const [historicoDe, setHistoricoDe] = useState<string | null>(null);
   const [acaoMotivo, setAcaoMotivo] = useState<{ tipo: 'excluir' | 'restaurar'; cot: CotacaoFonte } | null>(null);
   const [motivo, setMotivo] = useState('');
+  // Relógio que re-renderiza quando algum preço sai do ar (7 dias).
+  // Também re-renderiza à 00:00 do último dia útil, quando o aviso aparece.
+  const agora = useAgoraPublicacao(cotacoes.filter(c => !c.excluidoEm).flatMap(c => {
+    const fim = fimPublicacaoFonte(c);
+    const dia = ultimoDiaUtilDoPrazo(fim);
+    return [fim, dia ? inicioDoDiaEmBrasilia(dia) : null];
+  }));
+  const noUltimoDia = cotacoes.filter(c => !c.excluidoEm && noUltimoDiaUtil(fimPublicacaoFonte(c), agora));
   // Publicar exige e-mail confirmado (o servidor confere no token).
   const [emailConfirmado, setEmailConfirmado] = useState(() => auth.currentUser?.emailVerified !== false);
   const [avisoEmail, setAvisoEmail] = useState<string | null>(null);
@@ -240,14 +250,32 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
         : await fonteCotacoes.criar(dados, confirmarAnomalia);
       if (r.precisaConfirmar) { setAvisoAnomalia(r.aviso || 'Confira o preço antes de publicar.'); return; }
       if (r.semAlteracao) {
-        setMensagem({ tipo: 'ok', texto: 'Nada mudou — a cotação continua igual.' });
+        setMensagem({ tipo: 'ok', texto: 'Nada mudou — a cotação continua igual. Para manter o mesmo preço no ar por mais 7 dias, use "Confirmar preço".' });
       } else {
-        setMensagem({ tipo: 'ok', texto: editando ? 'Cotação atualizada. A versão anterior ficou no histórico.' : 'Cotação publicada.' });
+        const fim = fimPublicacaoFonte({ publicadoEm: new Date().toISOString() });
+        const prazo = fim ? ` Fica no ar até ${textoFimPublicacao(fim)}, salvo se você alterar ou excluir antes.` : '';
+        setMensagem({ tipo: 'ok', texto: (editando ? 'Cotação atualizada. A versão anterior ficou no histórico.' : 'Cotação publicada.') + prazo });
       }
       setModo('lista'); setEditando(null); setAvisoAnomalia(null);
     } catch (err) {
       if (err instanceof ErroFontesApi && err.corpo.precisaConfirmarEmail) setEmailConfirmado(false);
       setMensagem({ tipo: 'erro', texto: mensagemDeErro(err, 'Não foi possível publicar. Tente de novo.') });
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  // Mesmo preço, publicado por mais 7 dias (sem mudar valores).
+  const confirmarPreco = async (c: CotacaoFonte) => {
+    if (enviando) return;
+    setEnviando(true); setMensagem(null);
+    try {
+      await fonteCotacoes.republicar(c.id);
+      const fim = fimPublicacaoFonte({ publicadoEm: new Date().toISOString() });
+      setMensagem({ tipo: 'ok', texto: `Preço confirmado: ${c.produtoNome} — ${c.praca} fica no ar até ${fim ? textoFimPublicacao(fim) : 'o fim do prazo'}.` });
+    } catch (err) {
+      if (err instanceof ErroFontesApi && err.corpo.precisaConfirmarEmail) setEmailConfirmado(false);
+      setMensagem({ tipo: 'erro', texto: mensagemDeErro(err, 'Não foi possível confirmar o preço. Tente de novo.') });
     } finally {
       setEnviando(false);
     }
@@ -463,6 +491,16 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
             <dt className="text-theme-secondary">Data:</dt><dd className="font-semibold">{dataHoraBR(new Date().toISOString(), false)}</dd>
             {dadosConf.observacao && (<><dt className="text-theme-secondary">Obs.:</dt><dd>{dadosConf.observacao}</dd></>)}
           </dl>
+          {(() => {
+            const fim = fimPublicacaoFonte({ publicadoEm: new Date(agora).toISOString() });
+            const diaUtil = ultimoDiaUtilDoPrazo(fim);
+            return fim && (
+              <p className="text-xs text-theme-primary bg-[var(--primary)]/10 border border-[var(--primary)]/30 rounded-xl p-3">
+                <strong>Prazo de publicação:</strong> este preço fica no ar por {DIAS_PUBLICACAO} dias — até <strong>{textoFimPublicacao(fim)}</strong> (horário de Brasília) —, salvo se você alterar ou excluir antes. Depois disso ele sai sozinho da tela pública.
+                {diaUtil && <> No último dia útil do prazo ({diaUtil.split('-').reverse().slice(0, 2).join('/')}) você recebe um aviso no app e, se ativou, no celular, para confirmar ou alterar o preço.</>}
+              </p>
+            );
+          })()}
           {editando && alteracoesDaEdicao.length > 0 && (
             <div className="text-xs text-theme-primary border-t border-theme pt-2">
               <p className="font-bold mb-1">O que vai mudar:</p>
@@ -509,6 +547,19 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
               )}
             </div>
           </div>
+          {!mostrarExcluidas && noUltimoDia.length > 0 && (
+            <div role="status" className="flex gap-2 text-sm text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-3">
+              <AlertTriangle size={18} className="shrink-0 mt-0.5" />
+              <p>
+                <strong>Último dia útil do prazo</strong> para {noUltimoDia.length === 1 ? '1 preço' : `${noUltimoDia.length} preços`} ({noUltimoDia.map(c => `${c.produtoNome} — ${c.praca}`).join('; ')}). Se o preço continua valendo, toque em "Confirmar preço"; se mudou, altere. Sem isso, ele sai do ar no fim do prazo.
+              </p>
+            </div>
+          )}
+          {!mostrarExcluidas && (
+            <p className="text-[11px] text-theme-secondary">
+              Cada preço fica {DIAS_PUBLICACAO} dias no ar, contando o dia da publicação, e sai sozinho às 23:59 (horário de Brasília) do {DIAS_PUBLICACAO}º dia. Alterar ou "Confirmar preço" publica por mais {DIAS_PUBLICACAO} dias; excluir tira do ar na hora. No último dia útil do prazo você recebe um aviso no app (e no celular, se ativou as notificações).
+            </p>
+          )}
           {erroLista && <p className="text-sm text-red-600 dark:text-red-400">{erroLista}</p>}
           {!erroLista && visiveis.length === 0 && (
             <p className="text-sm text-theme-secondary bg-theme-card border border-theme rounded-2xl p-4">
@@ -538,9 +589,18 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
                   {ROTULO_FOB_CIF[c.fobCif] || c.fobCif} · {ROTULO_INSPECAO[c.inspecao] || c.inspecao} · Atualizado em {dataHoraBR(c.atualizadoEm)}
                 </p>
                 {c.excluidoEm && <p className="text-xs text-red-600 dark:text-red-400">Excluída em {dataHoraBR(c.excluidoEm)}{c.motivoExclusao ? ` — ${c.motivoExclusao}` : ''}</p>}
+                {!c.excluidoEm && (() => {
+                  const fim = fimPublicacaoFonte(c);
+                  return estaPublicado(fim, agora)
+                    ? <p className={`text-xs font-semibold ${noUltimoDiaUtil(fim, agora) ? 'text-amber-700 dark:text-amber-400' : 'text-green-700 dark:text-green-400'}`}>No ar até {textoFimPublicacao(fim!)}{noUltimoDiaUtil(fim, agora) ? ' — último dia útil do prazo: confirme ou altere o preço' : ', salvo se você alterar ou excluir antes'}</p>
+                    : <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Fora do ar desde {fim ? textoFimPublicacao(fim) : 'sem data'} — o público não vê mais este preço (cada preço fica {DIAS_PUBLICACAO} dias no ar). Altere o preço ou use "Confirmar preço" para publicar de novo.</p>;
+                })()}
                 <div className="flex flex-wrap gap-2 pt-1">
                   {!c.excluidoEm && !bloqueio && (
                     <button onClick={() => editar(c)} className="flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-lg border border-theme text-theme-primary"><Edit3 size={13} /> Alterar</button>
+                  )}
+                  {!c.excluidoEm && !bloqueio && (
+                    <button onClick={() => confirmarPreco(c)} disabled={enviando} title={`O mesmo preço continua valendo: publica por mais ${DIAS_PUBLICACAO} dias`} className="flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-lg border border-theme text-theme-primary disabled:opacity-50"><CalendarCheck size={13} /> Confirmar preço</button>
                   )}
                   {!c.excluidoEm && !bloqueioExcluir && (
                     <button onClick={() => { setAcaoMotivo({ tipo: 'excluir', cot: c }); setMotivo(''); }} className="flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400"><Trash2 size={13} /> Excluir</button>
@@ -563,7 +623,11 @@ export default function PainelFonteCotacao({ uid, usuario }: { uid: string; usua
       {acaoMotivo && (
         <ModalFonte titulo={acaoMotivo.tipo === 'excluir' ? 'Excluir cotação' : 'Restaurar cotação'} onClose={() => { if (!enviando) { setAcaoMotivo(null); setMensagem(null); } }}>
             <p className="text-sm text-theme-secondary">
-              {acaoMotivo.cot.produtoNome} — {acaoMotivo.cot.praca}. {acaoMotivo.tipo === 'excluir' ? 'Ela sai da tela pública, mas o histórico continua guardado.' : 'Ela volta a aparecer na tela pública.'}
+              {acaoMotivo.cot.produtoNome} — {acaoMotivo.cot.praca}. {acaoMotivo.tipo === 'excluir'
+                ? 'Ela sai da tela pública, mas o histórico continua guardado.'
+                : estaPublicado(fimPublicacaoFonte(acaoMotivo.cot), agora)
+                  ? `Ela volta a aparecer na tela pública até ${textoFimPublicacao(fimPublicacaoFonte(acaoMotivo.cot)!)} (restaurar não renova o prazo de ${DIAS_PUBLICACAO} dias).`
+                  : `Ela volta para a sua lista, mas o prazo de ${DIAS_PUBLICACAO} dias no ar já terminou: para o público ver de novo, altere ou confirme o preço depois de restaurar.`}
             </p>
             <label className={rotulo} htmlFor="fc-motivo-acao">Motivo (obrigatório)</label>
             <p className="text-[11px] text-theme-secondary -mt-2">O motivo fica visível no histórico da cotação.</p>

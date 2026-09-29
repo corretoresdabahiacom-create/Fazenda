@@ -21,6 +21,8 @@ import {
 } from '../../shared/fontesCotacao';
 import { dataHoraBR, textoVista, textoPrazo, lerPreco, precoParaTexto } from '../lib/cotacoesFonteFiltros';
 import { useVersoesCotacao, ListaVersoesFonte } from './HistoricoCotacaoFonte';
+import { fimPublicacaoFonte, estaPublicado, textoFimPublicacao } from '../../shared/validadePublicacao';
+import { useAgoraPublicacao } from '../lib/usePublicacao';
 import Modal from './ModalFonte';
 
 const campo = 'w-full px-3 py-2 rounded-xl border border-theme bg-theme-card text-theme-primary text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]';
@@ -37,6 +39,7 @@ interface FormCorrecao {
 
 export default function AdminCotacoesFonte({ empresas, somenteLeitura, uidAtual }: { empresas: EmpresaFonte[]; somenteLeitura: boolean; uidAtual?: string }) {
   const [cotacoes, setCotacoes] = useState<CotacaoFonte[] | null>(null);
+  const agora = useAgoraPublicacao((cotacoes || []).filter(c => !c.excluidoEm).map(fimPublicacaoFonte));
   const [erroLista, setErroLista] = useState<string | null>(null);
   const [empresaId, setEmpresaId] = useState('');
   const [verExcluidas, setVerExcluidas] = useState(false);
@@ -150,6 +153,12 @@ export default function AdminCotacoesFonte({ empresas, somenteLeitura, uidAtual 
             <p className="text-xs text-theme-secondary">{ROTULO_FOB_CIF[c.fobCif] || c.fobCif} · {ROTULO_INSPECAO[c.inspecao] || c.inspecao}</p>
             {c.alertaAnomalia && <p className="text-[11px] text-amber-700 dark:text-amber-400">Alerta registrado: {c.alertaAnomalia}</p>}
             {c.excluidoEm && <p className="text-xs text-red-600 dark:text-red-400">Excluída em {dataHoraBR(c.excluidoEm)}{c.motivoExclusao ? ` — ${c.motivoExclusao}` : ''}</p>}
+            {!c.excluidoEm && (() => {
+              const fim = fimPublicacaoFonte(c);
+              return estaPublicado(fim, agora)
+                ? <p className="text-[11px] font-semibold text-green-700 dark:text-green-400">No ar para o público até {textoFimPublicacao(fim!)}</p>
+                : <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">Fora do ar (prazo de 7 dias terminou{fim ? ` — ${textoFimPublicacao(fim)}` : ''}). Só volta se a empresa alterar ou confirmar o preço.</p>;
+            })()}
             <div className="flex flex-wrap gap-1.5 pt-1">
               {!somenteLeitura && !c.excluidoEm && <button onClick={() => abrirCorrecao(c)} className={btnMini}><Edit3 size={12} /> Corrigir</button>}
               {!somenteLeitura && !c.excluidoEm && <button onClick={() => { setAcao({ tipo: 'excluir', cot: c }); setMotivo(''); setErro(null); setOk(null); }} className={btnMini}><Trash2 size={12} /> Excluir</button>}

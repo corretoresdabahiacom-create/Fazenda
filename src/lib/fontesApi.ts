@@ -175,6 +175,9 @@ export const fonteCotacoes = {
     postar<RespostaGravarCotacao>(COTACOES, { acao: 'criar', dados, confirmarAnomalia }, true),
   atualizar: (cotacaoId: string, dados: DadosCotacaoEntrada, motivo?: string, confirmarAnomalia = false) =>
     postar<RespostaGravarCotacao>(COTACOES, { acao: 'atualizar', cotacaoId, dados, motivo, confirmarAnomalia }, true),
+  /** "Confirmar preço": mesmo preço, publicado por mais 7 dias. */
+  republicar: (cotacaoId: string, motivo?: string) =>
+    postar<{ ok: true }>(COTACOES, { acao: 'republicar', cotacaoId, motivo }, true),
   excluir: (cotacaoId: string, motivo: string) =>
     postar<{ ok: true }>(COTACOES, { acao: 'excluir', cotacaoId, motivo }, true),
   restaurar: (cotacaoId: string, motivo: string) =>

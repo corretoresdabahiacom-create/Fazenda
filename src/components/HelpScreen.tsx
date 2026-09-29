@@ -47,7 +47,8 @@ const SECTIONS: Section[] = [
     icon: BadgeCheck,
     title: 'Fontes Verificadas de Cotação',
     content: [
-      'Na tela de Cotações, o bloco "Cotações de fontes cadastradas" mostra preços publicados pelas próprias empresas (frigoríficos, cooperativas, compradores), cada um com o nome da empresa, a praça e a data e hora da última atualização.',
+      'Na tela de Cotações, o bloco "Cotações de fontes cadastradas" mostra preços publicados pelas próprias empresas (frigoríficos, cooperativas, compradores), cada um com o nome da empresa, a praça e a data e hora em que foi publicado.',
+      'Cada preço fica 7 dias no ar, contando o dia em que foi publicado, e sai sozinho às 23:59 (horário de Brasília) do 7º dia — por exemplo, publicado na segunda às 8h, some no domingo às 23:59. Assim a tela nunca mostra preço velho. Se a empresa alterar o preço ou tocar em "Confirmar preço" (mesmo preço, ainda válido), ele fica no ar por mais 7 dias. Excluir e restaurar não renovam o prazo. A tela de publicar mostra até quando o preço fica no ar, e no último dia útil do prazo (segunda a sexta, fora feriados nacionais) quem publicou recebe um aviso no app — e no celular, se ativou as notificações — para confirmar ou alterar.',
       'O selo "✓ Fonte verificada" segue só critérios objetivos: a empresa foi cadastrada pelo administrador, tem CNPJ com dígitos válidos, tem um responsável identificado, pelo menos um usuário ativo da empresa aceitou a versão atual do Termo de Responsabilidade, e a empresa está com status "Verificada" (não aparece para empresa pendente, suspensa ou inativa). O selo NÃO garante o preço: é a empresa quem responde pelo que publica.',
       'Preço à vista e preço a prazo são mostrados separados, e as médias também são calculadas separadas — um nunca entra na conta do outro. O preço a prazo sempre vem com o prazo em dias.',
       'A média só aparece depois que você escolhe um produto (misturar produtos daria um número sem sentido); se o produto tiver cotações em unidades diferentes (R$/@ e R$/kg, por exemplo), cada unidade tem a sua média. Com várias praças, a tela avisa de quantas praças é a média. Cada empresa entra com uma cotação por produto e praça: a atualizada por último.',
@@ -294,7 +295,7 @@ const SECTIONS: Section[] = [
       'Aberta, os 27 estados aparecem numa grade compacta. Clique num deles e o painel com os produtos abre logo abaixo, em largura total.',
       'Dentro de cada produto, a tabela mostra preço, data e fonte de cada praça. O aviso "Atenção à data" avisa quando as linhas não são todas do mesmo dia — parte da diferença de preço pode ser só o tempo passado.',
       'Estado sem nenhum produto mostra quais fontes foram consultadas. Se alguma fonte não respondeu na hora, a tela avisa que ela está indisponível agora, em vez de dizer que não há produto. Nunca inventamos um número para preencher.',
-      'Administradores veem o botão "Admin" dentro de cada estado, para cadastrar um preço pesquisado localmente, com a data da cotação. Ele entra na mesma tabela, identificado como "Adicionado manualmente".',
+      'Administradores veem o botão "Admin" dentro de cada estado, para cadastrar um preço pesquisado localmente, com a data da cotação. Ele entra na mesma tabela, identificado como "Adicionado manualmente". Esse preço fica 7 dias no ar (contando a data da cotação) e some sozinho às 23:59 de Brasília do 7º dia; para mantê-lo, edite com a data de hoje e salve.',
     ],
   },
   {

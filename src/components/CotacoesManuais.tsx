@@ -13,6 +13,8 @@ import { useEffect, useState } from 'react';
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { hojeLocalISO } from '../lib/dataCotacao';
+import { fimPublicacaoManual, estaPublicado, textoFimPublicacao, DIAS_PUBLICACAO } from '../../shared/validadePublicacao';
+import { useAgoraPublicacao } from '../lib/usePublicacao';
 import { adminCatalogo } from '../lib/fontesApi';
 import { mensagemDeErro } from '../lib/mensagemErro';
 import { Plus, Trash2, Edit3, X, Save } from 'lucide-react';
@@ -44,6 +46,8 @@ export interface PrecoManual {
   observacao?: string;
   criadoEm: string;
   atualizadoEm: string;
+  /** Início dos 7 dias no ar (shared/validadePublicacao.ts). */
+  publicadoEm?: string;
 }
 
 const PRODUTOS_PADRAO: Omit<ProdutoManual, 'id'>[] = [
@@ -323,6 +327,7 @@ function AbaPrecos({ precos, produtos, localizacoes }: { precos: PrecoManual[]; 
     dataCotacao: hojeLocalISO(), observacao: '',
   };
   const [form, setForm] = useState(vazio);
+  const agora = useAgoraPublicacao(precos.map(fimPublicacaoManual));
 
   async function salvar() {
     if (!form.produtoId || !form.localizacaoId || form.preco <= 0) {
@@ -335,6 +340,9 @@ function AbaPrecos({ precos, produtos, localizacoes }: { precos: PrecoManual[]; 
       ...form,
       criadoEm: editando?.criadoEm || agora,
       atualizadoEm: agora,
+      // Salvar publica de novo: 7 dias no ar a partir de hoje — ou da data
+      // da cotação, se ela for anterior (shared/validadePublicacao.ts).
+      publicadoEm: agora,
     });
     setForm(vazio);
     setEditando(null);
@@ -368,6 +376,7 @@ function AbaPrecos({ precos, produtos, localizacoes }: { precos: PrecoManual[]; 
           <Plus size={14} /> Novo Preço
         </button>
       </div>
+      <p className="text-[11px] text-theme-secondary">Cada preço fica {DIAS_PUBLICACAO} dias no ar (contando a data da cotação) e sai sozinho às 23:59 de Brasília do {DIAS_PUBLICACAO}º dia. Para manter no ar, edite, ponha a data de hoje e salve.</p>
 
       {semCadastroBase && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-3">
@@ -427,6 +436,16 @@ function AbaPrecos({ precos, produtos, localizacoes }: { precos: PrecoManual[]; 
           <div>
             <label className="text-xs font-bold text-theme-secondary block mb-1">Data da cotação</label>
             <input type="date" value={form.dataCotacao} onChange={e => setForm({ ...form, dataCotacao: e.target.value })} className="w-full px-4 py-2 border border-theme rounded-xl bg-theme-card text-theme-primary placeholder:text-theme-secondary" />
+            {(() => {
+              const fim = fimPublicacaoManual({ publicadoEm: new Date(agora).toISOString(), dataCotacao: form.dataCotacao });
+              return fim && (
+                <p className={`text-[11px] mt-1 ${estaPublicado(fim, agora) ? 'text-theme-secondary' : 'text-amber-700 dark:text-amber-400 font-semibold'}`}>
+                  {estaPublicado(fim, agora)
+                    ? `Ao salvar, fica no ar até ${textoFimPublicacao(fim)} (${DIAS_PUBLICACAO} dias contando a data da cotação).`
+                    : `Com esta data o preço já nasce fora do ar (mais de ${DIAS_PUBLICACAO} dias). Use a data de hoje para publicar.`}
+                </p>
+              );
+            })()}
           </div>
 
           <div>
@@ -450,6 +469,7 @@ function AbaPrecos({ precos, produtos, localizacoes }: { precos: PrecoManual[]; 
                 <th className="text-left p-3 text-xs font-bold text-theme-primary">Prazo</th>
                 <th className="text-left p-3 text-xs font-bold text-theme-primary">Tipo</th>
                 <th className="text-left p-3 text-xs font-bold text-theme-primary">Data</th>
+                <th className="text-left p-3 text-xs font-bold text-theme-primary">No ar</th>
                 <th></th>
               </tr>
             </thead>
@@ -462,6 +482,14 @@ function AbaPrecos({ precos, produtos, localizacoes }: { precos: PrecoManual[]; 
                   <td className="p-3 text-theme-secondary">{p.prazoDias === 0 ? 'À vista' : `${p.prazoDias}d`}</td>
                   <td className="p-3 text-theme-secondary">{p.tipoNegocio === 'nao_informado' ? '—' : p.tipoNegocio}</td>
                   <td className="p-3 text-theme-secondary">{new Date(p.dataCotacao + 'T00:00:00').toLocaleDateString('pt-BR')}</td>
+                  <td className="p-3 text-xs">
+                    {(() => {
+                      const fim = fimPublicacaoManual(p);
+                      return estaPublicado(fim, agora)
+                        ? <span className="text-green-700 dark:text-green-400 font-semibold">até {textoFimPublicacao(fim!)}</span>
+                        : <span className="text-amber-700 dark:text-amber-400 font-semibold" title="Edite, ponha a data de hoje e salve para publicar de novo">Fora do ar</span>;
+                    })()}
+                  </td>
                   <td className="p-3">
                     <div className="flex gap-1">
                       <button onClick={() => abrirEdicao(p)} className="p-2 hover:bg-theme-secondary text-theme-secondary rounded-xl"><Edit3 size={14} /></button>

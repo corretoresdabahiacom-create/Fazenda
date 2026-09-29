@@ -7,6 +7,7 @@
 
 import { requireUser, GoogleServiceAccountEnv } from './_googleAuth';
 import { json, credenciaisOk, abrirFirestore, nomeDoc, idValido, lerDocs, lerCorpo, respostaDeErro, deCampos } from './_fontesFirestore';
+import { fimPublicacaoFonte, estaPublicado } from '../../shared/validadePublicacao';
 
 type Env = GoogleServiceAccountEnv;
 export const CAMPOS_PUBLICOS_VERSAO = ['versao', 'em', 'operacao', 'precoVista', 'precoPrazo', 'prazoDias'] as const;
@@ -24,6 +25,11 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const cot = (await lerDocs(fs, [nome])).get(nome);
     // Excluída não tem histórico público (a empresa e o admin leem direto).
     if (!cot || cot.dados.ativa !== true) return json(404, { error: 'Cotação não encontrada.' });
+    // Passados os 7 dias de publicação o preço sai do ar para o público —
+    // o histórico dele também (shared/validadePublicacao.ts).
+    if (!estaPublicado(fimPublicacaoFonte(cot.dados as any), Date.now())) {
+      return json(404, { error: 'Esta cotação não está mais publicada (o prazo de 7 dias terminou).' });
+    }
     const res = await fetch(`https://firestore.googleapis.com/v1/${nome}:runQuery`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${fs.token}`, 'Content-Type': 'application/json' },

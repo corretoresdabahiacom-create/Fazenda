@@ -243,6 +243,9 @@ async function criar(s: Sessao, corpo: any) {
     alertaAnomalia: aviso ?? undefined,
     criadoPorUid: uid, criadoEm: fs.agora,
     atualizadoPorUid: uid, atualizadoEm: fs.agora,
+    // Início dos 7 dias de publicação (shared/validadePublicacao.ts).
+    publicadoEm: fs.agora,
+    publicadoPorUid: uid,
   };
   const versao: VersaoCotacao = {
     versao: 1, ...snapshot(cotacao), alteracoes: [], operacao: 'CRIACAO', porUid: uid, empresaId: cotacao.empresaId, em: fs.agora,
@@ -331,9 +334,13 @@ async function atualizar(s: Sessao, corpo: any) {
 
   const n = (Number(atual.versao) || 1) + 1;
   // ativa: true regrava o campo em cotações criadas antes dele existir.
-  const cotacao: CotacaoFonte = { ...atual, ativa: true, versao: n, atualizadoPorUid: uid, atualizadoEm: fs.agora };
+  // Toda alteração publica de novo: novo prazo de 7 dias.
+  const cotacao: CotacaoFonte = {
+    ...atual, ativa: true, versao: n, atualizadoPorUid: uid, atualizadoEm: fs.agora, publicadoEm: fs.agora,
+    publicadoPorUid: override ? (atual.publicadoPorUid || atual.criadoPorUid) : uid,
+  };
   for (const a of alteracoes) (cotacao as any)[a.campo] = (novo as any)[a.campo] ?? (a.campo === 'observacao' ? undefined : null);
-  const campos = [...alteracoes.map(a => a.campo), 'ativa', 'versao', 'atualizadoPorUid', 'atualizadoEm'];
+  const campos = [...alteracoes.map(a => a.campo), 'ativa', 'versao', 'atualizadoPorUid', 'atualizadoEm', 'publicadoEm', 'publicadoPorUid'];
   if (mudouPreco) { cotacao.alertaAnomalia = aviso ?? undefined; campos.push('alertaAnomalia'); }
 
   const antes: Record<string, unknown> = {}, depois: Record<string, unknown> = {};
@@ -388,6 +395,10 @@ async function excluirOuRestaurar(s: Sessao, corpo: any, acao: 'excluir' | 'rest
 
   const n = (Number(atual.versao) || 1) + 1;
   const cotacao: CotacaoFonte = { ...atual, ativa: acao !== 'excluir', versao: n, atualizadoPorUid: uid, atualizadoEm: fs.agora };
+  // Excluir/restaurar NÃO renova o prazo de publicação. Cotação antiga,
+  // sem publicadoEm, guarda aqui a data que valia até agora (atualizadoEm),
+  // senão a restauração a republicaria por mais 7 dias.
+  cotacao.publicadoEm = atual.publicadoEm || atual.atualizadoEm;
   if (acao === 'excluir') Object.assign(cotacao, { excluidoEm: fs.agora, excluidoPorUid: uid, motivoExclusao: motivo });
   else { delete cotacao.excluidoEm; delete cotacao.excluidoPorUid; delete cotacao.motivoExclusao; }
   const alteracoes = [{ campo: 'excluido', antes: acao !== 'excluir', depois: acao === 'excluir' }];
@@ -398,11 +409,45 @@ async function excluirOuRestaurar(s: Sessao, corpo: any, acao: 'excluir' | 'rest
   const extras = { empresaId: atual.empresaId, alvo: `cotacoesFonte/${atual.id}`, cotacaoId: atual.id };
   const writes = [
     ...precondicoes,
-    wMerge(doc.nome, cotacao, ['excluidoEm', 'excluidoPorUid', 'motivoExclusao', 'ativa', 'versao', 'atualizadoPorUid', 'atualizadoEm'], { updateTime: doc.updateTime }),
+    wMerge(doc.nome, cotacao, ['excluidoEm', 'excluidoPorUid', 'motivoExclusao', 'ativa', 'versao', 'atualizadoPorUid', 'atualizadoEm', 'publicadoEm'], { updateTime: doc.updateTime }),
     wSet(nomeSubDoc(fs, 'cotacoesFonte', atual.id, 'versoes', String(n)), versao, { exists: false }),
     wAuditoria(fs, acao === 'excluir' ? 'PRICE_DELETED' : 'PRICE_RESTORED', uid, { ...extras, motivo }),
   ];
   if (override) writes.push(wAuditoria(fs, 'ADMIN_OVERRIDE', uid, { ...extras, motivo, depois: { acao, versao: n } }));
+  await gravarCotacao(fs, writes, doc);
+  return json(200, { ok: true, cotacao });
+}
+
+/**
+ * "Confirmar preço": o mesmo preço continua valendo — publica por mais 7
+ * dias sem mudar nenhum valor. Fica no histórico como versão própria
+ * (REPUBLICACAO) e na auditoria (PRICE_REPUBLISHED).
+ */
+async function republicar(s: Sessao, corpo: any) {
+  const { fs, uid } = s;
+  const motivo = motivoTexto(corpo.motivo);
+  const r = await carregarParaAlterar(s, corpo.cotacaoId, 'republicar');
+  if (r instanceof Response) return r;
+  const { cotacao: atual, doc, override, precondicoes } = r;
+  if (atual.excluidoEm) throw new ErroHttp(409, 'Esta cotação foi excluída. Restaure-a antes de confirmar o preço.');
+  if (override && (!motivo || motivo.length < 3)) throw new ErroHttp(400, 'Confirmação pelo administrador exige o motivo.');
+  const n = (Number(atual.versao) || 1) + 1;
+  const cotacao: CotacaoFonte = {
+    ...atual, ativa: true, versao: n, atualizadoPorUid: uid, atualizadoEm: fs.agora, publicadoEm: fs.agora,
+    publicadoPorUid: override ? (atual.publicadoPorUid || atual.criadoPorUid) : uid,
+  };
+  const versao: VersaoCotacao = {
+    versao: n, ...snapshot(cotacao), alteracoes: [], operacao: 'REPUBLICACAO', porUid: uid, empresaId: atual.empresaId, em: fs.agora,
+    motivo, adminOverride: override || undefined,
+  };
+  const extras = { empresaId: atual.empresaId, alvo: `cotacoesFonte/${atual.id}`, cotacaoId: atual.id };
+  const writes = [
+    ...precondicoes,
+    wMerge(doc.nome, cotacao, ['ativa', 'versao', 'atualizadoPorUid', 'atualizadoEm', 'publicadoEm', 'publicadoPorUid'], { updateTime: doc.updateTime }),
+    wSet(nomeSubDoc(fs, 'cotacoesFonte', atual.id, 'versoes', String(n)), versao, { exists: false }),
+    wAuditoria(fs, 'PRICE_REPUBLISHED', uid, { ...extras, motivo }),
+  ];
+  if (override) writes.push(wAuditoria(fs, 'ADMIN_OVERRIDE', uid, { ...extras, motivo, depois: { acao: 'republicar', versao: n } }));
   await gravarCotacao(fs, writes, doc);
   return json(200, { ok: true, cotacao });
 }
@@ -414,19 +459,20 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (!credenciaisOk(env)) return json(503, { error: 'Servidor sem as credenciais do Firebase.' });
     const corpo = await lerCorpo(request, 16 * 1024);
     const acao = corpo.acao;
-    if (!['minhaEmpresa', 'criar', 'atualizar', 'excluir', 'restaurar', 'sessao'].includes(acao)) return json(400, { error: 'Ação inválida.' });
+    if (!['minhaEmpresa', 'criar', 'atualizar', 'republicar', 'excluir', 'restaurar', 'sessao'].includes(acao)) return json(400, { error: 'Ação inválida.' });
     const ehAdmin = isAdminEmail(auth.email, auth.email_verified);
     // Publicar exige e-mail confirmado: o convite circula por WhatsApp e a
     // conta nasce com e-mail NÃO confirmado. Excluir não exige (tirar do ar
     // um preço errado não pode esperar a confirmação).
-    if ((acao === 'criar' || acao === 'atualizar' || acao === 'restaurar') && auth.email_verified !== true && !ehAdmin) {
+    const publica = acao === 'criar' || acao === 'atualizar' || acao === 'republicar' || acao === 'restaurar';
+    if (publica && auth.email_verified !== true && !ehAdmin) {
       return json(403, { error: MSG_CONFIRMAR_EMAIL, precisaConfirmarEmail: true });
     }
     const s: Sessao = { fs: await abrirFirestore(request, env), uid: auth.uid, ehAdmin };
     // Conta BLOQUEADA pelo admin (Painel Admin → Usuários → Bloquear) também
     // não publica nem altera. Os outros status de assinatura (teste vencido,
     // cancelada, suspensa por pagamento) não pesam: a fonte não paga para publicar.
-    if ((acao === 'criar' || acao === 'atualizar' || acao === 'restaurar') && !ehAdmin) {
+    if (publica && !ehAdmin) {
       const nSub = nomeDoc(s.fs, 'subscriptions', auth.uid);
       const sub = (await lerDocs(s.fs, [nSub])).get(nSub);
       if (sub?.dados.status === 'Bloqueada') return json(403, { error: MSG_CONTA_BLOQUEADA });
@@ -435,6 +481,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (acao === 'sessao') return await registrarSessao(s, corpo.evento);
     if (acao === 'criar') return await criar(s, corpo);
     if (acao === 'atualizar') return await atualizar(s, corpo);
+    if (acao === 'republicar') return await republicar(s, corpo);
     return await excluirOuRestaurar(s, corpo, acao);
   } catch (e) {
     return respostaDeErro(e, 'fonte-cotacoes');

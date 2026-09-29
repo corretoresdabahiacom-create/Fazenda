@@ -123,6 +123,13 @@ export interface CotacaoFonte {
   atualizadoPorUid: string; atualizadoEm: string;
   /** Mantido pelo servidor: true = não excluída. A leitura pública só vê as ativas (regras). */
   ativa?: boolean;
+  /** Quando o preço foi publicado (criação, alteração ou "confirmar preço").
+   *  O público só vê a cotação por 7 dias a partir daqui — regra em
+   *  shared/validadePublicacao.ts. Excluir/restaurar não mexe neste campo. */
+  publicadoEm?: string;
+  /** Quem publicou por último (recebe o aviso do último dia útil). Correção
+   *  do admin não troca: o aviso continua indo para a empresa. */
+  publicadoPorUid?: string;
   excluidoEm?: string; excluidoPorUid?: string; motivoExclusao?: string;
 }
 
@@ -154,7 +161,7 @@ export interface VersaoCotacao {
   unidade: string;
   observacao?: string;
   alteracoes: AlteracaoCampo[];     // vazio na versão 1
-  operacao: 'CRIACAO' | 'ALTERACAO' | 'EXCLUSAO' | 'RESTAURACAO';
+  operacao: 'CRIACAO' | 'ALTERACAO' | 'EXCLUSAO' | 'RESTAURACAO' | 'REPUBLICACAO';
   porUid: string; empresaId: string; em: string; motivo?: string;
   alertaAnomalia?: string;
   adminOverride?: boolean;
@@ -165,6 +172,8 @@ export type EventoAuditoria =
   | 'PERMISSION_CHANGED' | 'INVITE_CREATED' | 'INVITE_CANCELLED' | 'INVITE_ACCEPTED'
   | 'PASSWORD_CREATED' | 'TERM_ACCEPTED' | 'USER_CREATED' | 'USER_DISABLED'
   | 'PRICE_CREATED' | 'PRICE_UPDATED' | 'PRICE_DELETED' | 'PRICE_RESTORED' | 'ADMIN_OVERRIDE'
+  // Mesmo preço confirmado de novo: publica por mais 7 dias.
+  | 'PRICE_REPUBLISHED'
   | 'ACCESS_DENIED'
   // Primeira verificação (vinda de "pendente") e inativação têm nome próprio;
   // COMPANY_REACTIVATED é só a volta de suspensa/inativa.

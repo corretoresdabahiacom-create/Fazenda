@@ -303,7 +303,7 @@ export function valorCampoTexto(campo: string, v: unknown): string {
 }
 
 export const ROTULO_OPERACAO: Record<VersaoCotacao['operacao'], string> = {
-  CRIACAO: 'Criada', ALTERACAO: 'Alterada', EXCLUSAO: 'Excluída', RESTAURACAO: 'Restaurada',
+  CRIACAO: 'Criada', ALTERACAO: 'Alterada', EXCLUSAO: 'Excluída', RESTAURACAO: 'Restaurada', REPUBLICACAO: 'Preço confirmado',
 };
 
 /** JSON curto para a auditoria (antes → depois). */
