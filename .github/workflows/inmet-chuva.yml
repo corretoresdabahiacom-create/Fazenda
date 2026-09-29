@@ -77,7 +77,13 @@ jobs:
           set -euo pipefail
           for A in ${{ steps.anos.outputs.anos }}; do
             mkdir -p "/tmp/inmet/$A"
-            curl -fSL --retry 3 --retry-delay 20 -o "/tmp/inmet/$A.zip" \
+            # O portal do INMET derruba a conexao ("Connection reset") de quem
+            # nao se identifica como navegador — confirmado em 29/09/2026: sem
+            # User-Agent falha, com User-Agent de navegador baixa normalmente.
+            # --retry-all-errors: o --retry sozinho nao repete conexao derrubada.
+            curl -fSL --retry 4 --retry-delay 30 --retry-all-errors \
+              -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36" \
+              -o "/tmp/inmet/$A.zip" \
               "https://portal.inmet.gov.br/uploads/dadoshistoricos/$A.zip"
             ls -la "/tmp/inmet/$A.zip"
             unzip -q -o "/tmp/inmet/$A.zip" -d "/tmp/inmet/$A"
