@@ -233,6 +233,8 @@ const SECTIONS: Section[] = [
       'Se os 14 dias passarem sem uma forma de pagamento cadastrada, a conta passa a somente leitura: tudo o que você cadastrou continua visível e exportável, mas não dá para cadastrar nem alterar nada, e as telas de Cotações e Consultor Rural IA ficam fechadas até você assinar um plano. Isso vale também para quem abriu o pagamento e não concluiu: sem pagamento confirmado, o prazo do teste vale normalmente. Nesse caso você recebe um lembrete no app (e no celular, se ativou as notificações) — no máximo 3, com uma semana de intervalo.',
       'Mostra seu plano atual, valor mensal, data de validade e último pagamento, além de recomendar os outros planos disponíveis.',
       'Você pode cancelar sua assinatura a qualquer momento por aqui. A cobrança é cancelada na hora no meio de pagamento (Mercado Pago, Stripe ou PayPal), e o acesso completo continua até o fim do período já pago (a tela mostra a data); só depois a conta passa a somente leitura.',
+      'A assinatura é renovada automaticamente a cada período pelo valor do plano mostrado nesta tela, até você cancelar.',
+      `Reembolso: se você se arrepender, pode pedir o dinheiro de volta em até 7 dias corridos contados da primeira cobrança (direito de arrependimento, art. 49 do Código de Defesa do Consumidor). Escreva para ${EMAIL_SUPORTE} com o e-mail da sua conta; o valor integral é estornado no mesmo meio de pagamento, no prazo do próprio meio de pagamento.`,
       'Se sua conta ficar "Suspensa" ou "Bloqueada" pelo administrador, ela também passa a somente leitura (sem Cotações e Consultor Rural IA) até a situação ser regularizada.',
     ],
   },
@@ -331,7 +333,7 @@ const SECTIONS: Section[] = [
       'A plataforma, seus criadores, desenvolvedores e parceiros NÃO se responsabilizam por perdas, prejuízos ou decisões tomadas com base nas informações exibidas. O uso é por sua conta e risco.',
       'As informações do aplicativo são apoio à decisão, não aconselhamento profissional — não substituem avaliação de agrônomo, veterinário, contador, advogado ou consultor financeiro.',
       'Os dados de mercado vêm de fontes públicas de terceiros (CEPEA/ESALQ, B3, Banco Central, Scot Consultoria, Datagro, IEA-SP, Incaper, AIBA, CNA, entre outras). Falhas, atrasos ou imprecisões nessas fontes aparecem no aplicativo sem que isso seja defeito do serviço.',
-      'Os Termos de Uso e a Política de Privacidade completos estão na tela de login, no link "Termos e Condições", e continuam valendo integralmente nesta versão de testes. Sempre que os Termos forem atualizados, o app mostra a nova versão e só continua depois de um novo aceite.',
+      'Os Termos de Uso, a Política de Privacidade e a Política de Cookies completos estão nos links do rodapé de todas as telas (e na tela de login), e continuam valendo integralmente nesta versão de testes. Sempre que os Termos forem atualizados, o app mostra a nova versão e só continua depois de um novo aceite.',
     ],
   },
 ];

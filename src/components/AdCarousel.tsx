@@ -10,6 +10,7 @@ import { Advertisement, AdContentType, AdSlot } from '../types';
 import { ChevronLeft, ChevronRight, Pause } from 'lucide-react';
 import { safeUrl } from '../lib/safeUrl';
 import { anunciosDoSlot, hojeBR, urlDeImagemSegura, urlDeVideoSegura } from '../lib/anuncios';
+import { permiteTerceiros, ouvirConsentimento, abrirPreferenciasDeCookies } from '../lib/consentimentoCookies';
 
 const INTERVALO_MS = 6000;
 
@@ -37,6 +38,13 @@ export default function AdCarousel({ slot, className = '' }: Props) {
   const [sobDedo, setSobDedo] = useState(false);
   const [comFoco, setComFoco] = useState(false);
   const pausado = sobMouse || sobDedo || comFoco;
+
+  // Vídeo do YouTube/Vimeo pode gravar cookies do provedor: só carrega
+  // com consentimento para conteúdo de terceiros, ou quando a pessoa pede
+  // aquele vídeo específico ("Carregar vídeo", vale até sair da tela).
+  const [terceirosOk, setTerceirosOk] = useState(() => permiteTerceiros());
+  const [videosLiberados, setVideosLiberados] = useState<Set<string>>(() => new Set());
+  useEffect(() => ouvirConsentimento(() => setTerceirosOk(permiteTerceiros())), []);
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -84,7 +92,28 @@ export default function AdCarousel({ slot, className = '' }: Props) {
 
   const miolo = (
     <div className="p-4">
-      {video ? (
+      {video && !terceirosOk && !videosLiberados.has(ad.id) ? (
+        <div className="aspect-video w-full rounded-xl bg-theme-secondary flex flex-col items-center justify-center gap-2 p-4 text-center text-xs text-theme-secondary">
+          <p>Este anúncio é um vídeo de um site externo, que pode gravar cookies próprios.</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              // Dentro do link do anunciante: sem isto o toque abriria o site dele.
+              onClick={e => { e.preventDefault(); e.stopPropagation(); setVideosLiberados(v => new Set(v).add(ad.id)); }}
+              className="bg-[var(--primary)] text-white font-bold px-3 py-1.5 rounded-lg"
+            >
+              Carregar vídeo
+            </button>
+            <button
+              type="button"
+              onClick={e => { e.preventDefault(); e.stopPropagation(); abrirPreferenciasDeCookies(); }}
+              className="border border-theme font-bold px-3 py-1.5 rounded-lg"
+            >
+              Preferências de cookies
+            </button>
+          </div>
+        </div>
+      ) : video ? (
         <div className="aspect-video w-full rounded-xl overflow-hidden bg-black">
           <iframe
             src={video}

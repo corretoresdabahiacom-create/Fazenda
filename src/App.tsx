@@ -131,6 +131,7 @@ import { useFirebase } from './contexts/FirebaseContext';
 import { isAdminEmail } from '../shared/adminEmails';
 import { APP_VERSAO, EM_BETA } from './lib/versao';
 import RodapeAviso from './components/RodapeAviso';
+import { ModalDocumentoLegal, LinhaEmpresa, type DocumentoLegal } from './components/DocumentosLegais';
 import {
   modoDeAcesso, motivoDoBloqueio, telaLiberada, mostrarFaixaDePerfilLimitado, mostrarFaixasDeAssinatura, type ModoDeAcesso,
   DIAS_GRATIS, DIAS_DE_TESTE,
@@ -428,6 +429,8 @@ export default function App() {
   // Terms and Forgot Password States
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [isTermsOpen, setIsTermsOpen] = useState(false);
+  // Política de Privacidade / Cookies abertas a partir da tela de login.
+  const [docLegalLogin, setDocLegalLogin] = useState<DocumentoLegal | null>(null);
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
@@ -749,6 +752,14 @@ export default function App() {
                 >
                   Termos e Condições de Uso
                 </button>
+                {' '}e declaro que li a{' '}
+                <button
+                  type="button"
+                  onClick={() => setDocLegalLogin('privacidade')}
+                  className="text-[var(--primary)] hover:underline font-bold"
+                >
+                  Política de Privacidade
+                </button>
               </label>
             </div>
 
@@ -907,6 +918,16 @@ export default function App() {
               </div>
             )}
           </AnimatePresence>
+          {docLegalLogin && <ModalDocumentoLegal doc={docLegalLogin} onFechar={() => setDocLegalLogin(null)} />}
+
+          {/* Documentos e dados da empresa também antes do login: quem
+              ainda está decidindo se cria a conta precisa vê-los. */}
+          <nav aria-label="Documentos legais" className="mt-6 pt-4 border-t border-theme flex flex-wrap justify-center gap-x-4 gap-y-1 text-[11px]">
+            <button type="button" onClick={() => setIsTermsOpen(true)} className="text-theme-secondary hover:text-[var(--primary)] underline underline-offset-2">Termos de Uso</button>
+            <button type="button" onClick={() => setDocLegalLogin('privacidade')} className="text-theme-secondary hover:text-[var(--primary)] underline underline-offset-2">Política de Privacidade</button>
+            <button type="button" onClick={() => setDocLegalLogin('cookies')} className="text-theme-secondary hover:text-[var(--primary)] underline underline-offset-2">Política de Cookies</button>
+          </nav>
+          <LinhaEmpresa className="mt-2 text-[10px] text-theme-secondary text-center" />
         </motion.div>
       </div>
     );

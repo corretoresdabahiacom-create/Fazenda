@@ -25,6 +25,8 @@ import { authFetch } from '../lib/authFetch';
 import { AlertCircle, X, Check, Mail } from 'lucide-react';
 import { ErrorReport } from '../types';
 import { EMAIL_SUPORTE, APP_VERSAO } from '../lib/versao';
+import { ModalDocumentoLegal, LinhaEmpresa, type DocumentoLegal } from './DocumentosLegais';
+import { abrirPreferenciasDeCookies } from '../lib/consentimentoCookies';
 
 interface Props {
   /** Tela em que o usuário está — vai junto no aviso. */
@@ -50,6 +52,8 @@ export default function RodapeAviso({ tela, className = '' }: Props) {
   const [enviando, setEnviando] = useState(false);
   const [enviado, setEnviado] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
+  // Termos, Privacidade e Cookies ficam a um toque de qualquer tela.
+  const [documento, setDocumento] = useState<DocumentoLegal | null>(null);
 
   // Identifica a "sessão" de abertura do modal. Se a pessoa fechar
   // enquanto o envio está no ar, a resposta que chega depois pertence a
@@ -191,7 +195,17 @@ export default function RodapeAviso({ tela, className = '' }: Props) {
             <AlertCircle size={13} /> Encontrou um erro? Avise aqui
           </button>
         </div>
+        <nav aria-label="Documentos legais" className="flex flex-wrap items-center justify-center sm:justify-start gap-x-4 gap-y-1 pb-2 text-[11px]">
+          <button type="button" onClick={() => setDocumento('termos')} className="text-theme-secondary hover:text-[var(--primary)] underline underline-offset-2">Termos de Uso</button>
+          <button type="button" onClick={() => setDocumento('privacidade')} className="text-theme-secondary hover:text-[var(--primary)] underline underline-offset-2">Política de Privacidade</button>
+          <button type="button" onClick={() => setDocumento('cookies')} className="text-theme-secondary hover:text-[var(--primary)] underline underline-offset-2">Política de Cookies</button>
+          <button type="button" onClick={abrirPreferenciasDeCookies} className="text-theme-secondary hover:text-[var(--primary)] underline underline-offset-2">Preferências de cookies</button>
+        </nav>
+        {/* Razão social, CNPJ, endereço e contato (Decreto 7.962/2013). */}
+        <LinhaEmpresa className="pb-4 text-[10px] text-theme-secondary text-center sm:text-left" />
       </footer>
+
+      {documento && <ModalDocumentoLegal doc={documento} onFechar={() => setDocumento(null)} />}
 
       {aberto && (
         <div
