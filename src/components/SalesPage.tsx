@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import { PlanTier, PLAN_PRICES } from '../types';
 import Logo from './Logo';
+import { EMAIL_SUPORTE } from '../lib/versao';
+import { LinhaEmpresa } from './DocumentosLegais';
 
 interface Props {
   onClose: () => void;
@@ -96,6 +98,8 @@ const FAQS = [
   { q: 'Meus dados ficam seguros?', a: 'Sim. Cada conta é isolada e só você tem acesso aos seus dados. Não guardamos números de cartão nem dados bancários — o pagamento acontece direto na página segura do Mercado Pago, Stripe ou PayPal.' },
   { q: 'Posso cancelar quando quiser?', a: 'Sim, a qualquer momento, direto pelo aplicativo em "Minha Assinatura" — sem precisar ligar ou mandar e-mail para cancelar.' },
   { q: 'E se eu não gostar depois de assinar?', a: 'Você tem 7 dias de teste totalmente grátis, sem precisar cadastrar nenhum pagamento. Depois disso, se quiser continuar conhecendo o aplicativo, basta assinar um plano — você ganha mais 7 dias podendo cancelar a qualquer momento sem pagar nada. Só é cobrado se você não cancelar até o fim desse prazo.' },
+  { q: 'E se eu me arrepender depois da primeira cobrança?', a: `Você tem direito ao reembolso integral em até 7 dias corridos contados da primeira cobrança (direito de arrependimento, art. 49 do Código de Defesa do Consumidor). Basta escrever para ${EMAIL_SUPORTE} com o e-mail da sua conta: o valor é estornado no mesmo meio de pagamento.` },
+  { q: 'A assinatura renova sozinha? Por quanto?', a: 'Sim. Ela renova automaticamente a cada período pelo mesmo valor do plano que você escolheu, mostrado acima e na tela "Minha Assinatura", até você cancelar. Se o preço mudar, você é avisado antes, e o novo valor só vale a partir do período seguinte.' },
   { q: 'Funciona para qualquer tamanho de fazenda?', a: 'Sim — os planos variam pelo número de propriedades cadastradas, do produtor com uma fazenda até quem administra várias.' },
 ];
 
@@ -261,6 +265,17 @@ export default function SalesPage({ onClose, onStartTrial }: Props) {
           </button>
         </div>
       </section>
+
+      {/* Dados da empresa e documentos: quem vai assinar precisa ver
+          com quem está contratando (Decreto 7.962/2013). */}
+      <footer className="max-w-5xl mx-auto px-4 py-6 text-[11px] text-theme-secondary text-center space-y-2">
+        <nav aria-label="Documentos legais" className="flex flex-wrap justify-center gap-x-4 gap-y-1">
+          <a href="/termos" target="_blank" rel="noopener" className="underline hover:text-[var(--primary)]">Termos de Uso</a>
+          <a href="/privacidade" target="_blank" rel="noopener" className="underline hover:text-[var(--primary)]">Política de Privacidade</a>
+          <a href="/cookies" target="_blank" rel="noopener" className="underline hover:text-[var(--primary)]">Política de Cookies</a>
+        </nav>
+        <LinhaEmpresa />
+      </footer>
     </div>
   );
 }
