@@ -30,8 +30,6 @@ export const EMPRESA = {
   /** Encarregado pelo tratamento de dados (LGPD, art. 41). */
   encarregadoNome: '[NOME DO ENCARREGADO DE DADOS]',
   encarregadoEmail: '[E-MAIL DO ENCARREGADO DE DADOS]',
-  /** Cidade/UF do foro dos Termos (comarca do consumidor prevalece por lei). */
-  foro: '[CIDADE/UF DO FORO]',
 } as const;
 
 /** true quando o texto ainda é um marcador do tipo [ALGO]. */
